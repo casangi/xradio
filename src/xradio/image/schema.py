@@ -36,7 +36,6 @@ from typing import Literal
 import numpy
 import xarray
 
-from xradio.image._util.conventions import canonical_polarization_order
 from xradio.schema.bases import (
     dict_schema,
     xarray_dataarray_schema,
@@ -45,46 +44,50 @@ from xradio.schema.bases import (
 from xradio.schema.check import (
     SchemaIssue,
     SchemaIssues,
-    _matching_data_var_names,
-    check_array,
     check_dataset,
-    check_dict,
 )
 from xradio.schema.dataclass import (
     xarray_dataclass_to_array_schema,
     xarray_dataclass_to_dataset_schema,
-    xarray_dataclass_to_dict_schema,
+)
+from xradio.schema.dimensions import (
+    ZD,
+    CartesianPosLabel,
+    EllipsoidDirLabel,
+    EllipsoidDisLabel,
+    Frequency,
+    Polarization,
+    SkyDirLabel,
+    Time,
+)
+from xradio.schema.info import (
+    _check_referenced_variable,
+    check_data_groups,
+    matching_data_var_names,
 )
 from xradio.schema.measures import (
-    ZD,
     AllowedDopplerTypes,
     AllowedSkyCoordFrames,
     AllowedSpectralCoordFrames,
     AllowedTimeFormats,
     AllowedTimeScales,
-    CartesianPosLabel,
     Doppler,
-    EllipsoidDirLabel,
-    EllipsoidDisLabel,
-    Frequency,
     Location,
-    Polarization,
     PolarizationArray,
     QuantityInHertzArray,
     SkyCoord,
-    SkyDirLabel,
     SpectralCoord,
     SpectralCoordArray,
-    Time,
     UnitsHertz,
     UnitsOfDopplerShift,
     UnitsOfLocationInMetersOrRadians,
     UnitsOfSkyCoordInMetersOrRadians,
     UnitsRadians,
 )
+from xradio.schema.polarization import check_polarization_order
 from xradio.schema.typing import Attr, Coord, Coordof, Data, Dataof
 
-IMAGE_SCHEMA_VERSION = "0.0.2"
+IMAGE_SCHEMA_VERSION = "0.0.3"
 """ Current version of the image schema (semantic versioning, see the
 documentation's schema versioning section). Image datasets carry it in their
 ``schema_version`` attribute, and the documentation takes it from here. """
@@ -483,6 +486,11 @@ class DataGroupDict:
     at center to ~0 at the edges. Name of the primary beam variable of the
     group, for example 'PRIMARY_BEAM'. On plane tangential to celestial
     sphere. """
+    voltage_pattern: str | None
+    """ The complex far-field voltage pattern of an antenna, a Jones matrix
+    per direction, see :py:class:`VoltagePatternArray`. Name of the voltage
+    pattern variable of the group, for example 'VOLTAGE_PATTERN'. On plane
+    tangential to celestial sphere. """
     mask: str | None
     """ A boolean image defining the region(s) where the deconvolution
     algorithm is allowed to place clean components. Name of the deconvolution
@@ -720,6 +728,48 @@ class PrimaryBeamArray:
     description: Attr[str] | None = None
     sub_type: Attr[str] | None = None
     """ Sub image type, derived from the casacore image type, if known. """
+    allow_multiple_versions: Attr[bool] | None = True
+
+
+@xarray_dataarray_schema
+class VoltagePatternArray:
+    """The complex far-field voltage pattern of an antenna projected onto the
+    sky: the response of each receptor to each polarization of the incident
+    field, a Jones matrix per direction (for example from a physical-optics
+    simulation or ray tracing of the antenna). The polarization labels name
+    the elements by receptor and polarization, so that ``XX, XY, YX, YY``
+    (or ``RR, RL, LR, LL``) are the elements of the Jones matrix in row order
+    and ``XY`` is the response of receptor X to polarization Y.
+
+    The pattern of an antenna in its mount frame has the reference direction
+    of ``coordinate_system_info`` in the ``altaz`` frame at the beam centre:
+    l then increases towards increasing azimuth and m towards increasing
+    elevation."""
+
+    data: Data[
+        tuple[Time, Frequency, Polarization, L, M],
+        numpy.complex64 | numpy.complex128,
+    ]
+    """ Complex voltage pattern. """
+
+    time: Coordof[TimeCoordArray]
+    frequency: Coordof[FrequencyCoordArray]
+    polarization: Coordof[PolarizationArray]
+    l: Coordof[LCoordArray]  # noqa: E741
+    m: Coordof[MCoordArray]
+
+    type: Attr[str] = "voltage_pattern"
+    """ Image type. Should be ``"voltage_pattern"``, or
+    ``"voltage_pattern_<suffix>"`` for versioned variables (the loader stamps
+    the lower case variable name). """
+    units: Attr[str] | None = None
+    telescope: Attr[TelescopeDict] | None = None
+    observer: Attr[str] | None = None
+    obsdate: Attr[TimeMeasureArray] | None = None
+    pointing_center: Attr[SkyDirectionArray] | None = None
+    object_name: Attr[str] | None = None
+    user: Attr[UserDict] | None = None
+    description: Attr[str] | None = None
     allow_multiple_versions: Attr[bool] | None = True
 
 
@@ -1008,6 +1058,8 @@ class ImageXds:
     """ Deconvolution mask. """
     PRIMARY_BEAM: Dataof[PrimaryBeamArray] | None = None
     """ Primary beam response. """
+    VOLTAGE_PATTERN: Dataof[VoltagePatternArray] | None = None
+    """ Complex voltage pattern of an antenna, a Jones matrix per direction. """
     POINT_SPREAD_FUNCTION: Dataof[PointSpreadFunctionArray] | None = None
     """ Point spread function. """
     VISIBILITY_NORMALIZATION: Dataof[VisibilityNormalizationArray] | None = None
@@ -1039,6 +1091,7 @@ DATA_GROUP_ROLE_SCHEMAS = {
     "flag": FlagArray,
     "point_spread_function": PointSpreadFunctionArray,
     "primary_beam": PrimaryBeamArray,
+    "voltage_pattern": VoltagePatternArray,
     "mask": MaskArray,
     "beam_fit_params_sky": BeamFitParamsArray,
     "beam_fit_params_point_spread_function": BeamFitParamsArray,
@@ -1072,7 +1125,8 @@ def check_image(image_xds: xarray.Dataset) -> SchemaIssues:
       :py:class:`DataGroupDict`, and has no unknown roles;
     * every data variable referenced by a data group role exists and
       conforms to the array schema of its role (see
-      ``DATA_GROUP_ROLE_SCHEMAS``), whatever its name;
+      ``DATA_GROUP_ROLE_SCHEMAS``), whatever its name (these two with
+      :py:func:`~xradio.schema.info.check_data_groups`);
     * the ``flag`` and ``beam_fit_params`` attributes of sky images, and the
       ``beam_fit_params`` attribute of point spread functions, name existing
       data variables that conform to :py:class:`FlagArray` and
@@ -1113,119 +1167,15 @@ def check_image(image_xds: xarray.Dataset) -> SchemaIssues:
     checked = {}
     for data_var_schema in xarray_dataclass_to_dataset_schema(ImageXds).data_vars:
         checked.setdefault(data_var_schema.schema_name, set()).update(
-            _matching_data_var_names(image_xds.data_vars, data_var_schema)
+            matching_data_var_names(image_xds.data_vars, data_var_schema)
         )
 
-    data_groups = image_xds.attrs.get("data_groups")
-    # Missing or wrong-typed data_groups has already been reported by
-    # check_dataset
-    if isinstance(data_groups, dict):
-        issues += _check_data_groups(image_xds, data_groups, checked)
-
+    issues += check_data_groups(
+        image_xds, ImageXds, DATA_GROUP_ROLE_SCHEMAS, checked=checked
+    )
     issues += _check_reference_attributes(image_xds, checked)
     issues += _check_beam_params_labels(image_xds)
-    issues += _check_polarization_order(image_xds)
-    return issues
-
-
-def _check_referenced_variable(
-    image_xds: xarray.Dataset, variable_name: str, array_schema: type, checked: dict
-) -> SchemaIssues:
-    """Check an existing data variable against an array schema, unless it
-    has already been checked against that schema.
-
-    :param image_xds: Image dataset
-    :param variable_name: Name of a data variable of ``image_xds``
-    :param array_schema: Array schema class the variable must conform to
-    :param checked: Names of the variables checked so far, by schema name
-        (updated)
-    :returns: Schema issues found
-    """
-
-    names = checked.setdefault(
-        xarray_dataclass_to_array_schema(array_schema).schema_name, set()
-    )
-    if variable_name in names:
-        return SchemaIssues()
-    names.add(variable_name)
-    return check_array(image_xds[variable_name], array_schema).at_path(
-        "data_vars", variable_name
-    )
-
-
-def _check_data_groups(
-    image_xds: xarray.Dataset, data_groups: dict, checked: dict
-) -> SchemaIssues:
-    """Check the data groups of an image dataset and the variables their
-    roles reference.
-
-    :param image_xds: Image dataset
-    :param data_groups: The ``data_groups`` attribute of ``image_xds``
-    :param checked: Names of the variables checked so far, by schema name
-        (updated)
-    :returns: Schema issues found
-    """
-
-    issues = SchemaIssues()
-    data_group_keys = {
-        attr.name for attr in xarray_dataclass_to_dict_schema(DataGroupDict).attributes
-    }
-
-    for group_name, group in data_groups.items():
-        if not isinstance(group, dict):
-            issues += SchemaIssues(
-                [
-                    SchemaIssue(
-                        path=[("attrs", "data_groups")],
-                        message=f"Data group '{group_name}' is not a dictionary!",
-                        found=type(group),
-                        expected=[dict],
-                    )
-                ]
-            )
-            continue
-
-        # The "base" group is already validated against DataGroupDict by
-        # check_dataset (through the DataGroupsDict attribute schema); only
-        # check the other groups here to avoid duplicate issues.
-        if group_name != "base":
-            issues += check_dict(group, DataGroupDict).at_path(
-                "attrs", f"data_groups['{group_name}']"
-            )
-
-        for role, variable_name in group.items():
-            if role not in data_group_keys:
-                issues += SchemaIssues(
-                    [
-                        SchemaIssue(
-                            path=[("attrs", f"data_groups['{group_name}']")],
-                            message=f"Unknown data group role '{role}'!",
-                            found=role,
-                            expected=sorted(data_group_keys),
-                        )
-                    ]
-                )
-                continue
-            role_schema = DATA_GROUP_ROLE_SCHEMAS.get(role)
-            if role_schema is None or not isinstance(variable_name, str):
-                continue
-            if variable_name not in image_xds.data_vars:
-                issues += SchemaIssues(
-                    [
-                        SchemaIssue(
-                            path=[("data_vars", variable_name)],
-                            message=f"Data group '{group_name}' role '{role}' "
-                            "references a missing data variable!",
-                            found=None,
-                            expected=[variable_name],
-                        )
-                    ]
-                )
-                continue
-            issues += _check_referenced_variable(
-                image_xds, variable_name, role_schema, checked
-            )
-
+    issues += check_polarization_order(image_xds)
     return issues
 
 
@@ -1290,32 +1240,6 @@ def _check_beam_params_labels(image_xds: xarray.Dataset) -> SchemaIssues:
                 "in this order!",
                 found=labels,
                 expected=[list(BEAM_PARAMS_LABELS)],
-            )
-        ]
-    )
-
-
-def _check_polarization_order(image_xds: xarray.Dataset) -> SchemaIssues:
-    """Check that the polarization labels are in canonical order.
-
-    :param image_xds: Image dataset
-    :returns: Schema issues found
-    """
-
-    if "polarization" not in image_xds.coords:
-        return SchemaIssues()
-    labels = [str(label) for label in image_xds.coords["polarization"].values]
-    order = canonical_polarization_order(labels)
-    if order == list(range(len(labels))):
-        return SchemaIssues()
-    return SchemaIssues(
-        [
-            SchemaIssue(
-                path=[("coords", "polarization")],
-                message="Polarization labels must be in canonical (casacore "
-                "Stokes, Jones matrix) order, for example RR, RL, LR, LL!",
-                found=labels,
-                expected=[[labels[i] for i in order]],
             )
         ]
     )

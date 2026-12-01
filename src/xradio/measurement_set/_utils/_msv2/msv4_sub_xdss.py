@@ -7,10 +7,7 @@ import xarray as xr
 from numpy.typing import ArrayLike, NDArray
 
 from xradio._utils.coord_math import convert_to_si_units
-from xradio._utils.dict_helpers import (
-    make_spectral_coord_measure_attrs,
-    make_time_measure_attrs,
-)
+from xradio._utils.dict_helpers import make_spectral_coord_measure_attrs
 from xradio._utils.logging import xradio_logger
 from xradio._utils.schema import (
     column_description_casacore_to_msv4_measure,
@@ -27,71 +24,8 @@ from xradio.measurement_set._utils._msv2._tables.read_pointing import (
 )
 from xradio.measurement_set._utils._msv2.subtables import subt_rename_ids
 from xradio.measurement_set._utils._utils.interpolate import (
-    interpolate_to_time,
+    rename_and_interpolate_to_time,
 )
-
-standard_time_coord_attrs = make_time_measure_attrs(time_format="unix")
-
-
-def rename_and_interpolate_to_time(
-    xds: xr.Dataset,
-    time_initial_name: str,
-    interp_time: xr.DataArray | None,
-    message_prefix: str,
-) -> xr.Dataset:
-    """
-    This function interpolates the time dimension and renames it:
-
-    - interpolates a time_* dimension to values given in interp_time (presumably the time
-    axis of the main xds)
-    - rename/replace that time_* dimension to "time", where time_* is a (sub)xds specific
-    time axis
-    (for example "time_pointing", "time_ephemeris", "time_syscal", "time_phase_cal").
-
-    If interp_time is None this will simply return the input xds without modificaitons.
-    Uses interpolate_to_time() for interpolation.
-    ...
-
-    Parameters:
-    ----------
-    xds : xr.Dataset
-        Xarray dataset to interpolate (presumably a pointing_xds or an xds of
-        ephemeris variables)
-    time_initial_name: str = None
-        Name of time to be renamed+interpolated. Expected an existing time_* coordinate in the
-        dataset
-    interp_time:
-        Time axis to interpolate the dataset to (usually main MSv4 time)
-    message_prefix:
-        A prefix for info/debug/etc. messages about the specific xds being interpolated/
-        time-renamed
-
-    Returns:
-    -------
-    renamed_interpolated_xds : xr.Dataset
-        xarray dataset with time axis renamed to "time" (from time_name, for example
-        "time_ephemeris") and interpolated to interp_time.
-    """
-    if interp_time is None:
-        return xds
-
-    interpolated_xds = interpolate_to_time(
-        xds,
-        interp_time,
-        message_prefix,
-        time_name=time_initial_name,
-    )
-
-    # rename the time_* axis to time.
-
-    time_coord = {"time": (time_initial_name, interp_time.data)}
-    renamed_time_xds = interpolated_xds.assign_coords(time_coord)
-    renamed_time_xds.coords["time"].attrs.update(standard_time_coord_attrs)
-    renamed_time_xds = renamed_time_xds.swap_dims({time_initial_name: "time"})
-    if time_initial_name != "time":
-        renamed_time_xds = renamed_time_xds.drop_vars(time_initial_name)
-
-    return renamed_time_xds
 
 
 def make_taql_where_weather(
@@ -638,8 +572,8 @@ def create_system_calibration_xds(
     spectral_window_id: int
         SPW ID from MSv2
     main_xds_frequency: xr.DataArray
-        frequency array of the main xds (MSv4), containing among other things
-        the measures metadata
+        frequency array of the main xds (MSv4), still in the channel order of
+        the SPW, containing among other things the measures metadata
     ant_xds : xr.Dataset
         The antenna_xds that has information such as names, stations, etc., for coordinates
     sys_cal_interp_time: Union[xr.DataArray, None] = None,
@@ -710,16 +644,22 @@ def create_system_calibration_xds(
         generic_sys_cal_xds, sys_cal_xds, to_new_data_variables, to_new_coords
     )
 
-    # Add frequency coord and its measures data, if present
-    if "frequency_system_cal" in dims_all:
-        frequency_coord = {
-            "frequency_system_cal": generic_sys_cal_xds.coords["frequency"].data
-        }
+    # SYSCAL has no frequencies of its own. Its channels are those of the SPW
+    # unless CASA selected, averaged or reordered the SPW channels: that leaves
+    # SYSCAL as it was, so the spectra keep their order and get no coordinate.
+    steps = np.diff(main_xds_frequency.data)
+    if (
+        "frequency_system_cal" in dims_all
+        and generic_sys_cal_xds.sizes["frequency"] == main_xds_frequency.size
+        and (np.all(steps > 0) or np.all(steps < 0))
+    ):
+        frequency_coord = {"frequency_system_cal": main_xds_frequency.data}
         sys_cal_xds = sys_cal_xds.assign_coords(frequency_coord)
         frequency_measure = make_spectral_coord_measure_attrs(
             main_xds_frequency.attrs["units"], main_xds_frequency.attrs["observer"]
         )
         sys_cal_xds.coords["frequency_system_cal"].attrs.update(frequency_measure)
+        sys_cal_xds = sys_cal_xds.sortby("frequency_system_cal")
 
     sys_cal_xds = rename_and_interpolate_to_time(
         sys_cal_xds, "time_system_cal", sys_cal_interp_time, "system_calibration_xds"

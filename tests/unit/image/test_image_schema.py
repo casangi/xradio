@@ -498,6 +498,42 @@ class TestImageSchemaSynthetic:
         issues = check_dict({"sky": 1}, DataGroupDict)
         assert issues
 
+    @staticmethod
+    def _with_voltage_pattern(xds: xr.Dataset) -> xr.Dataset:
+        """The dataset with a complex voltage pattern in its own data group,
+        on the altaz frame of an antenna's mount."""
+        reference = xds.attrs["coordinate_system_info"]["reference_direction"]
+        reference["attrs"] = {"frame": "altaz", "type": "sky_coord", "units": "rad"}
+        reference["coords"]["sky_dir_label"]["data"] = ["lon", "lat"]
+        xds["VOLTAGE_PATTERN"] = (xds["SKY"] * (1 + 0.5j)).astype(np.complex64)
+        xds["VOLTAGE_PATTERN"].attrs = {"type": "voltage_pattern"}
+        xds.attrs["data_groups"]["pattern"] = {"voltage_pattern": "VOLTAGE_PATTERN"}
+        return xds
+
+    def test_voltage_pattern(self, image_xds_valid):
+        """A voltage pattern is complex: a real one is reported."""
+        xds = self._with_voltage_pattern(image_xds_valid)
+        assert not check_image(xds)
+        xds["VOLTAGE_PATTERN"] = xds["SKY"]
+        xds["VOLTAGE_PATTERN"].attrs = {"type": "voltage_pattern"}
+        assert [i.path for i in check_image(xds)] == [
+            [("data_vars", "VOLTAGE_PATTERN"), ("dtype", None)]
+        ]
+
+    def test_voltage_pattern_zarr_round_trip(self, image_xds_valid, tmp_path):
+        """write_image and open_image keep a voltage pattern and its data group."""
+        xds = self._with_voltage_pattern(image_xds_valid)
+        (path,) = write_image(xds, str(tmp_path / "pattern"), out_format="zarr")
+        back = open_image(path)
+        assert back["VOLTAGE_PATTERN"].dtype == np.complex64
+        np.testing.assert_array_equal(
+            back["VOLTAGE_PATTERN"].values, xds["VOLTAGE_PATTERN"].values
+        )
+        assert back.attrs["data_groups"]["pattern"] == {
+            "voltage_pattern": "VOLTAGE_PATTERN"
+        }
+        assert not check_image(back)
+
 
 class TestImageSchemaVocabularies:
     """The schema vocabularies agree with the conventions the readers,
@@ -694,8 +730,7 @@ class TestImageSchemaReferences:
 
     def test_undeclared_reference_attributes_are_not_checked(self, image_xds_valid):
         """Only the attributes the schema declares as references are checked:
-        the readers leave a beam_fit_params attribute on primary beams whose
-        beams they do not load."""
+        a beam_fit_params attribute on a primary beam is not."""
         xds = image_xds_valid
         xds["PRIMARY_BEAM"] = xds["SKY"].copy()
         xds["PRIMARY_BEAM"].attrs = {
@@ -784,16 +819,42 @@ class TestImageSchemaConstructors:
         assert paths == [("coords", "polarization")]
 
     def test_check_dataset_with_accessor_class(self, image_xds_valid):
-        """xradio.image.ImageXds is the xr_img accessor, not the schema
-        xradio.image.schema.ImageXds: check_dataset says so."""
-        assert xradio.image.ImageXds is not ImageXds
+        """xradio.image.ImageXdsAccessor (formerly xradio.image.ImageXds) is
+        the xr_img accessor, not the schema xradio.image.schema.ImageXds:
+        check_dataset says so and suggests the schema."""
+        assert xradio.image.ImageXdsAccessor is not ImageXds
         with pytest.raises(TypeError) as excinfo:
-            check_dataset(image_xds_valid, xradio.image.ImageXds)
+            check_dataset(image_xds_valid, xradio.image.ImageXdsAccessor)
         message = str(excinfo.value)
         assert "not a dataset schema" in message
         assert "Did you mean the dataset schema xradio.image.schema.ImageXds?" in (
             message
         )
+
+    def test_accessor_class_deprecated_name(self):
+        """ImageXds, the former name of the accessor class, is a deprecated
+        alias of ImageXdsAccessor. Each use warns exactly once, at the caller."""
+        import xradio.image.image_xds
+
+        for module in (xradio.image, xradio.image.image_xds):
+            with pytest.warns(DeprecationWarning, match="ImageXdsAccessor") as record:
+                assert module.ImageXds is xradio.image.ImageXdsAccessor
+            assert len(record) == 1
+            assert record[0].filename == __file__
+
+        # From the package, the import system looks the name up twice
+        # (importlib's hasattr probe, then the real lookup).
+        with pytest.warns(DeprecationWarning, match="ImageXdsAccessor") as record:
+            from xradio.image import ImageXds as alias
+        assert alias is xradio.image.ImageXdsAccessor
+        assert len(record) == 1
+        assert record[0].filename == __file__
+
+        with pytest.warns(DeprecationWarning, match="ImageXdsAccessor") as record:
+            from xradio.image.image_xds import ImageXds as alias
+        assert alias is xradio.image.ImageXdsAccessor
+        assert len(record) == 1
+        assert record[0].filename == __file__
 
 
 class TestMakeEmptyImageSchemas:

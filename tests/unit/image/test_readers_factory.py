@@ -571,6 +571,11 @@ class TestCasaReaderDirection:
             tolerance
         )
         assert np.abs(xds.declination.values - world[..., 1]).max() < tolerance
+        # so does the WCS of the accessor (#655)
+        wcs = xds.xr_img.get_wcs()
+        lon, lat = np.radians(wcs.pixel_to_world_values(*np.indices(world.shape[:2])))
+        assert np.abs(_angle_difference(lon, world[..., 0])).max() < tolerance
+        assert np.abs(lat - world[..., 1]).max() < tolerance
 
     @pytest.mark.parametrize("reader", [open_image, load_image])
     def test_galactic_image(self, tmp_path, reader):
@@ -596,6 +601,51 @@ class TestCasaReaderDirection:
         ).max() < (tolerance)
         assert np.abs(xds.galactic_latitude.values - world[..., 1]).max() < tolerance
         assert not check_image(xds)
+        # so does the WCS of the accessor (#655)
+        wcs = xds.xr_img.get_wcs()
+        assert wcs.pixel_to_world(0, 0).frame.name == "galactic"
+        lon, lat = np.radians(wcs.pixel_to_world_values(*np.indices(world.shape[:2])))
+        assert np.abs(_angle_difference(lon, world[..., 0])).max() < tolerance
+        assert np.abs(lat - world[..., 1]).max() < tolerance
+
+    def test_galactic_image_through_fits(self, tmp_path):
+        """A galactic CASA image written to FITS keeps casacore's sky
+        positions, in the file and when it is read back."""
+        from astropy.io import fits
+        from astropy.wcs import WCS
+
+        def edit(coords):
+            self._direction(
+                coords, [30.0, 2.0], system="GALACTIC", axes=["Longitude", "Latitude"]
+            )
+
+        path, data = _make_casa_image(tmp_path / "galactic.im", edit_coords=edit)
+        (fits_path,) = write_image(
+            open_image(path), str(tmp_path / "galactic.fits"), out_format="fits"
+        )
+        world = _GALACTIC_SKY_POSITIONS
+        tolerance = np.radians(1e-9 / 3600)
+        with warnings.catch_warnings():
+            # wcslib's header fixes (OBSGEO) do not matter here
+            warnings.simplefilter("ignore")
+            wcs = WCS(fits.getheader(fits_path)).celestial
+        lon, lat = np.radians(wcs.pixel_to_world_values(*np.indices(world.shape[:2])))
+        assert np.abs(_angle_difference(lon, world[..., 0])).max() < tolerance
+        assert np.abs(lat - world[..., 1]).max() < tolerance
+        rt = open_image(fits_path)
+        assert rt.attrs["coordinate_system_info"]["reference_direction"]["attrs"] == {
+            "frame": "galactic",
+            "type": "sky_coord",
+            "units": "rad",
+        }
+        assert (
+            np.abs(_angle_difference(rt.galactic_longitude, world[..., 0])).max()
+            < tolerance
+        )
+        assert np.abs(rt.galactic_latitude.values - world[..., 1]).max() < tolerance
+        np.testing.assert_array_equal(
+            rt.SKY.values[0], np.transpose(data, (0, 1, 3, 2))
+        )
 
     def test_galactic_image_round_trip(self, tmp_path):
         xds = make_empty_sky_image(
@@ -913,6 +963,111 @@ class TestDetectImageType:
         b, _ = _make_casa_image(tmp_path / "b.image")
         with pytest.raises(ValueError, match="Duplicate image type SKY"):
             create_store_dict([a, b])
+
+
+# --------------------------------------------------------------------------- #
+# Sky and aperture images opened together; beams the reader does not keep     #
+# --------------------------------------------------------------------------- #
+
+_RESTORING_BEAM = {
+    "imagetype": "Intensity",
+    "objectname": "",
+    "restoringbeam": {
+        "major": {"unit": "arcsec", "value": 5.0},
+        "minor": {"unit": "arcsec", "value": 3.0},
+        "positionangle": {"unit": "deg", "value": 10.0},
+    },
+}
+
+
+class TestSkyAndApertureImages:
+    """A sky image and an aperture image opened together share the base data
+    group, and images whose beam fit parameters the reader does not keep do
+    not name them."""
+
+    @pytest.mark.parametrize("sky_beam", [False, True])
+    @pytest.mark.parametrize("sky_first", [True, False])
+    def test_sky_and_aperture_share_the_base_group(self, tmp_path, sky_first, sky_beam):
+        sky, _ = _make_casa_image(
+            tmp_path / "t.image", imageinfo=_RESTORING_BEAM if sky_beam else None
+        )
+        aperture, _ = _make_casa_image(
+            tmp_path / "t.amp", edit_coords=_to_aperture_coords
+        )
+        stores = {"sky": sky, "aperture": aperture}
+        if not sky_first:
+            stores = {"aperture": aperture, "sky": sky}
+        xds = open_image(stores)
+        assert {"SKY", "APERTURE"} <= set(xds.data_vars)
+        expected = {"sky": "SKY", "aperture": "APERTURE"}
+        if sky_beam:
+            expected["beam_fit_params_sky"] = "BEAM_FIT_PARAMS_SKY"
+            assert "BEAM_FIT_PARAMS_SKY" in xds.data_vars
+            assert xds.SKY.attrs["beam_fit_params"] == "BEAM_FIT_PARAMS_SKY"
+        assert xds.attrs["data_groups"] == {"base": expected}
+
+    @pytest.mark.parametrize("aperture_first", [True, False])
+    def test_aperture_without_sky_has_its_own_base_group(
+        self, tmp_path, aperture_first
+    ):
+        """The groups keep the order of the stores, which names the outputs
+        of write_image."""
+        model, _ = _make_casa_image(tmp_path / "t.model")
+        aperture, _ = _make_casa_image(
+            tmp_path / "t.amp", edit_coords=_to_aperture_coords
+        )
+        stores = {"sky_model": model, "aperture": aperture}
+        if aperture_first:
+            stores = {"aperture": aperture, "sky_model": model}
+        xds = open_image(stores)
+        assert xds.attrs["data_groups"] == {
+            "model": {"sky": "SKY_MODEL", "aperture": "APERTURE"},
+            "base": {"aperture": "APERTURE"},
+        }
+        order = ["base", "model"] if aperture_first else ["model", "base"]
+        assert list(xds.attrs["data_groups"]) == order
+
+    @pytest.mark.parametrize(
+        "name,image_type,edit_coords",
+        [
+            ("t.amp", "aperture", _to_aperture_coords),
+            ("t.pb", "primary_beam", None),
+        ],
+    )
+    def test_beam_not_kept_is_not_named(self, tmp_path, name, image_type, edit_coords):
+        path, _ = _make_casa_image(
+            tmp_path / name, edit_coords=edit_coords, imageinfo=_RESTORING_BEAM
+        )
+        xds = open_image({image_type: path})
+        variable = image_type.upper()
+        assert f"BEAM_FIT_PARAMS_{variable}" not in xds.data_vars
+        assert "beam_fit_params" not in xds[variable].attrs
+
+    def test_aperture_beam_reference_does_not_reach_zarr(self, tmp_path):
+        path, _ = _make_casa_image(
+            tmp_path / "t.amp",
+            edit_coords=_to_aperture_coords,
+            imageinfo=_RESTORING_BEAM,
+        )
+        (store,) = write_image(
+            open_image(path), str(tmp_path / "amp"), out_format="zarr"
+        )
+        assert "beam_fit_params" not in open_image(store).APERTURE.attrs
+
+    def test_kept_beams_stay_named(self, tmp_path):
+        """Sky images, their versions included, and point spread functions
+        keep their beam fit parameters and name them."""
+        stores = [
+            _make_casa_image(tmp_path / f"t.{product}", imageinfo=_RESTORING_BEAM)[0]
+            for product in ("image", "psf", "residual", "model")
+        ]
+        xds = open_image(stores)
+        for variable in ("SKY", "POINT_SPREAD_FUNCTION", "SKY_RESIDUAL", "SKY_MODEL"):
+            assert f"BEAM_FIT_PARAMS_{variable}" in xds.data_vars
+            assert xds[variable].attrs["beam_fit_params"] == (
+                f"BEAM_FIT_PARAMS_{variable}"
+            )
+        assert not check_image(xds)
 
 
 # --------------------------------------------------------------------------- #
@@ -1453,7 +1608,16 @@ class TestLegacyUpgrade:
 
     @pytest.mark.parametrize(
         "version",
-        [None, "", "  ", "0.0.0", "0.0.1", " 0.0.1 ", f" {IMAGE_SCHEMA_VERSION} "],
+        [
+            None,
+            "",
+            "  ",
+            "0.0.0",
+            "0.0.1",
+            " 0.0.1 ",
+            "0.0.2",
+            f" {IMAGE_SCHEMA_VERSION} ",
+        ],
     )
     def test_missing_or_older_schema_version_becomes_current(
         self, version, legacy_warnings

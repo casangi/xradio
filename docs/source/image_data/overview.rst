@@ -68,6 +68,8 @@ for full details) are:
 - ``POINT_SPREAD_FUNCTION``: the instrumental response ("dirty beam"), unity
   at the peak.
 - ``PRIMARY_BEAM``: the antenna power pattern projected onto the sky.
+- ``VOLTAGE_PATTERN``: the complex voltage pattern of an antenna projected
+  onto the sky, a Jones matrix per direction.
 - ``BEAM_FIT_PARAMS_*``: Gaussian fits (major axis, minor axis and position
   angle) per plane, ``BEAM_FIT_PARAMS_SKY`` of the resolution element of the
   sky image and ``BEAM_FIT_PARAMS_POINT_SPREAD_FUNCTION`` of the point spread
@@ -148,6 +150,19 @@ variables of that group:
 
    residual_xds = img_xds.xr_img.sel(data_group_name="residual")
 
+The accessor also gives the FITS header that ``write_image`` writes for an
+image, and its astropy WCS, for tools such as ``reproject``, ``regions`` or
+``photutils``. The celestial WCS indexes a sky plane as (m, l), so transpose
+the plane, never flip it (see :doc:`Conventions </conventions>`):
+
+.. code:: python
+
+   header = img_xds.xr_img.get_fits_header(data_group_name="residual")
+   wcs = img_xds.xr_img.get_wcs(data_group_name="residual")
+   plane = img_xds.SKY_RESIDUAL.isel(time=0, frequency=0, polarization=0)
+   position = wcs.pixel_to_world(10, 20)  # pixel 10 along l, 20 along m
+   value = plane.transpose("m", "l").values[20, 10]
+
 Storage Formats
 ---------------
 
@@ -221,9 +236,10 @@ Translating CASA Images and FITS
      - ``FLAG_<image>`` (``True`` marks invalid pixels)
    * - restoring beam(s)
      - ``BMAJ``, ``BMIN`` and ``BPA``, or a ``BEAMS`` table
-     - ``BEAM_FIT_PARAMS_<image>``
+     - ``BEAM_FIT_PARAMS_<image>`` (sky images and point spread functions)
    * - direction coordinate
-     - celestial axes
+     - celestial axes: ``RA``/``DEC`` (fk4, fk5 and icrs frames) or
+       ``GLON``/``GLAT`` (galactic frame)
      - ``l`` and ``m`` coordinates, ``coordinate_system_info``
    * - spectral coordinate
      - spectral axis

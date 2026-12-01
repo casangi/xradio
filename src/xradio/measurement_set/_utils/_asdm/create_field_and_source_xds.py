@@ -513,7 +513,7 @@ def _extract_ephemeris_info(
     if pd.isna(ephemeris_id).all():
         return xds
 
-    ephemeris_id = ephemeris_id.item()
+    ephemeris_id = ephemeris_id.iloc[0]
     ephemeris_df = _read_ephemeris_table(asdm, ephemeris_id)
     if ephemeris_df.empty:
         xradio_logger().warning(

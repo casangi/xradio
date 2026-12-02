@@ -126,6 +126,62 @@ def test_create_field_and_source_xds_with_field_numpoly(
     assert not issues
 
 
+@pytest.mark.parametrize("input_is_single_dish", [(True), (False)])
+def test_create_field_and_source_xds_with_mixed_field_numpoly(
+    asdm_with_spw_simple, input_is_single_dish
+):
+    """Ordinary fields must survive the reduction of a numPoly > 1 field."""
+    asdm_with_mixed_field = copy.deepcopy(asdm_with_spw_simple)
+
+    field_rows_xml = [
+        """
+  <row>
+    <fieldId> Field_0 </fieldId>
+    <fieldName> normal </fieldName>
+    <numPoly> 1 </numPoly>
+    <delayDir> 2 1 2 1.1 -0.02 </delayDir>
+    <phaseDir> 2 1 2 1.1 -0.02 </phaseDir>
+    <referenceDir> 2 1 2 1.1 -0.02 </referenceDir>
+  </row>
+        """,
+        """
+  <row>
+    <fieldId> Field_1 </fieldId>
+    <fieldName> polynomial </fieldName>
+    <numPoly> 2 </numPoly>
+    <delayDir> 2 2 2 1.2 -0.03 0.01 0.001 </delayDir>
+    <phaseDir> 2 2 2 1.2 -0.03 0.01 0.001 </phaseDir>
+    <referenceDir> 2 2 2 1.2 -0.03 0.01 0.001 </referenceDir>
+  </row>
+        """,
+    ]
+    field_table = asdm_with_mixed_field.getField()
+    for row_xml in field_rows_xml:
+        field_row = pyasdm.FieldRow(field_table)
+        field_row.setFromXML(row_xml)
+        field_table.add(field_row)
+
+    field_and_source_xds = create_field_and_source_xds(
+        asdm_with_mixed_field,
+        {"fieldId": [0, 1]},
+        0,
+        input_is_single_dish,
+        None,
+    )
+    issues = check_dataset(field_and_source_xds, FieldSourceXds)
+    assert not issues
+
+    direction_name = (
+        "FIELD_REFERENCE_CENTER_DIRECTION"
+        if input_is_single_dish
+        else "FIELD_PHASE_CENTER_DIRECTION"
+    )
+    expected_directions = np.array([[1.1, -0.02], [1.2, -0.03]])
+    np.testing.assert_allclose(
+        field_and_source_xds[direction_name].data, expected_directions
+    )
+
+
 @pytest.mark.parametrize(
     "input_is_single_dish",
     [
@@ -826,6 +882,91 @@ def test_extract_source_info_empty():
     assert "source_name" in result.coords
     schema_issues = check_dataset(result, FieldSourceXds)
     assert len(schema_issues) == 4
+
+
+def test_extract_source_info_with_some_missing_source_ids():
+    """Mixed present/absent field sourceIds are an inconsistency worth failing on.
+
+    A Field row without a sourceId is not expected in ALMA ASDMs. The all-null
+    case falls back to "Unknown" source names, but a mix of present and absent
+    sourceIds means the selected fields cannot be aligned with the Source table.
+    """
+    from xradio.measurement_set._utils._asdm.create_field_and_source_xds import (
+        _extract_source_info,
+    )
+
+    asdm = pyasdm.ASDM()
+    source_table = asdm.getSource()
+    source_row = pyasdm.SourceRow(source_table)
+    source_row.setFromXML(
+        """
+  <row>
+    <sourceId> 0 </sourceId>
+    <timeInterval> 7226686294548387903 3993371484612775807 </timeInterval>
+    <code> none </code>
+    <direction> 1 2 1.1 -0.02 </direction>
+    <properMotion> 1 2 0.0 0.0 </properMotion>
+    <sourceName> src0 </sourceName>
+    <spectralWindowId> SpectralWindow_0 </spectralWindowId>
+  </row>
+        """
+    )
+    source_table.add(source_row)
+
+    xds = xr.Dataset(
+        coords={"field_name": ["f0", "f1"], "sky_dir_label": ["ra", "dec"]}
+    )
+    field_df = pd.DataFrame({"sourceId": [0.0, np.nan]})
+
+    with pytest.raises(RuntimeError, match="sourceId is missing for some"):
+        _extract_source_info(xds, asdm, field_df, 0)
+
+
+def test_add_line_info_with_missing_transition():
+    """A missing optional transition must not break line metadata."""
+    from xradio.measurement_set._utils._asdm.create_field_and_source_xds import (
+        _add_line_info,
+    )
+
+    xds = xr.Dataset(coords={"field_name": ["f0"], "sky_dir_label": ["ra", "dec"]})
+    source_df = pd.DataFrame(
+        {
+            "numLines": [1],
+            "transition": [np.nan],
+            "restFrequency": [[1.0]],
+            "sysVel": [[0.0]],
+            "frequencyRefCode": [np.nan],
+        }
+    )
+
+    result = _add_line_info(xds, source_df)
+
+    assert result["line_name"].shape == (1, 1)
+    assert result["line_name"].to_numpy().tolist() == [[""]]
+
+
+def test_add_line_info_pads_missing_optional_values():
+    """Expanded line arrays are padded to the numLines width."""
+    from xradio.measurement_set._utils._asdm.create_field_and_source_xds import (
+        _add_line_info,
+    )
+
+    xds = xr.Dataset(coords={"field_name": ["f0"], "sky_dir_label": ["ra", "dec"]})
+    source_df = pd.DataFrame(
+        {
+            "numLines": [2],
+            "transition": [["line_0", "line_1"]],
+            "restFrequency": [[1.0, 2.0]],
+            "sysVel": [np.nan],
+            "frequencyRefCode": [np.nan],
+        }
+    )
+
+    result = _add_line_info(xds, source_df)
+
+    assert result["LINE_REST_FREQUENCY"].shape == (1, 2)
+    assert result["LINE_SYSTEMIC_VELOCITY"].shape == (1, 2)
+    assert np.isnan(result["LINE_SYSTEMIC_VELOCITY"].data).all()
 
 
 @pytest.mark.parametrize("input_interpolate", [(True), (False)])

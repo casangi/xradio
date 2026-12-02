@@ -139,10 +139,11 @@ def extract_field_info_xds_and_df(
             "legitimate ASDM.Please report this as a bug/missing feature "
         )
         # keep only the first coefficient of the polynomial so that
-        # we can generate something in field_and_source_xds
+        # we can generate something in field_and_source_xds. Ordinary
+        # directions are already [ra, dec] and must be left unchanged.
         for direction_var in ["phaseDir", "referenceDir"]:
             field_df[direction_var] = field_df[direction_var].apply(
-                lambda x: x[0] if len(x) > 0 else None
+                lambda x: x[0] if np.ndim(x) > 1 else x
             )
 
     field_name = (
@@ -292,6 +293,13 @@ def _extract_source_info(
     # align by sourceId in the field_df order, for next steps
     source_df = pd.merge(field_df["sourceId"], source_df, on="sourceId")
 
+    if field_df["sourceId"].isnull().any():
+        raise RuntimeError(
+            "Unexpected inconsistency. sourceId is missing for some "
+            f"rows of the Field table. {spectral_window_id=}, "
+            f"{source_id=}.\n{field_df=}\n{source_df=}"
+        )
+
     if len(source_df) != len(field_df):
         raise RuntimeError(
             "Unexpected inconsistency. Not all fields "
@@ -394,14 +402,16 @@ def _add_line_info(xds: xr.Dataset, source_df: pd.DataFrame) -> xr.Dataset:
     if line_info_available:
         line_label = [f"{idx}" for idx in range(max_line_info_len)]
 
-        line_name = _strip_and_pad_line_values(source_df["transition"])
+        line_name = _strip_and_pad_line_values(
+            source_df["transition"], max_line_info_len
+        )
         line_coords = {
             "line_label": line_label,
             "line_name": (["field_name", "line_label"], line_name),
         }
         xds = xds.assign_coords(line_coords)
 
-        rest_freq = _pad_line_values(source_df["restFrequency"])
+        rest_freq = _pad_line_values(source_df["restFrequency"], max_line_info_len)
         frequency_frame = retrieve_source_frequency_frame(source_df)
         xds["LINE_REST_FREQUENCY"] = (
             ["field_name", "line_label"],
@@ -409,7 +419,7 @@ def _add_line_info(xds: xr.Dataset, source_df: pd.DataFrame) -> xr.Dataset:
             make_spectral_coord_measure_attrs("Hz", observer=frequency_frame),
         )
 
-        sys_vel = _pad_line_values(source_df["sysVel"])
+        sys_vel = _pad_line_values(source_df["sysVel"], max_line_info_len)
         xds["LINE_SYSTEMIC_VELOCITY"] = (
             ["field_name", "line_label"],
             sys_vel,
@@ -419,16 +429,21 @@ def _add_line_info(xds: xr.Dataset, source_df: pd.DataFrame) -> xr.Dataset:
     return xds
 
 
-def _strip_and_pad_line_values(values: pd.Series) -> np.ndarray[str]:
+def _strip_and_pad_line_values(
+    values: pd.Series, max_line_info_len: int
+) -> np.ndarray[str]:
     """Strip surrounding double quotes from line names and pad them by row.
 
     The list-valued entries in ``values`` are expanded into a two-dimensional
-    array; shorter rows are padded with empty strings.
+    array; missing entries and shorter rows are padded with empty strings.
 
     Parameters
     ----------
     values : pd.Series
-        Per-source lists of line-name strings.
+        Per-source lists of line-name strings, or missing values.
+    max_line_info_len : int
+        Number of line columns in the output array. Rows are padded or
+        truncated to this width.
 
     Returns
     -------
@@ -438,21 +453,33 @@ def _strip_and_pad_line_values(values: pd.Series) -> np.ndarray[str]:
     # use .apply(pd.Series) to expand into separate columns the elements of the line values (list)
     # fill values are ""
     padded_ndarray = (
-        values.apply(lambda lst: [s.strip('"') for s in lst])
+        values.apply(
+            lambda lst: (
+                [s.strip('"') for s in lst]
+                if isinstance(lst, (list, tuple, np.ndarray))
+                else []
+            )
+        )
         .apply(pd.Series)
+        .reindex(columns=range(max_line_info_len))
         .fillna("")
         .to_numpy()
     )
     return padded_ndarray
 
 
-def _pad_line_values(values: pd.Series) -> np.ndarray[np.float64]:
+def _pad_line_values(
+    values: pd.Series, max_line_info_len: int
+) -> np.ndarray[np.float64]:
     """Expand per-source numeric line values into a padded two-dimensional array.
 
     Parameters
     ----------
     values : pd.Series
-        Per-source lists of numeric line values.
+        Per-source lists of numeric line values, or missing values.
+    max_line_info_len : int
+        Number of line columns in the output array. Rows are padded with
+        ``NaN`` or truncated to this width.
 
     Returns
     -------
@@ -461,7 +488,9 @@ def _pad_line_values(values: pd.Series) -> np.ndarray[np.float64]:
     """
     # use .apply(pd.Series) to expand into separate columns the elements of the line values (list)
     # fill values are np.nan
-    padded_ndarray = values.apply(pd.Series).to_numpy()
+    padded_ndarray = (
+        values.apply(pd.Series).reindex(columns=range(max_line_info_len)).to_numpy()
+    )
     return padded_ndarray
 
 

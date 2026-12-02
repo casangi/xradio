@@ -16,7 +16,7 @@ from xradio.measurement_set._utils._asdm._utils.time import (
 )
 
 
-def create_weather_xds(asdm: pyasdm.ASDM) -> xr.Dataset:
+def create_weather_xds(asdm: pyasdm.ASDM) -> xr.Dataset | None:
     """
     Build an xarray Dataset with weather information extracted from an ASDM
     Weather (and Station) table.
@@ -28,9 +28,10 @@ def create_weather_xds(asdm: pyasdm.ASDM) -> xr.Dataset:
 
     Returns
     -------
-    xr.Dataset
+    xr.Dataset or None
         Dataset following the MSv4 ``weather`` schema, with station positions
-        and (when available) time-dependent weather quantities.
+        and (when available) time-dependent weather quantities. ``None`` when
+        the ASDM has no Station table rows, so no weather metadata can be built.
     """
     time_start = time.time()
 

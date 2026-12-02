@@ -542,7 +542,11 @@ def _extract_ephemeris_info(
     if pd.isna(ephemeris_id).all():
         return xds
 
-    ephemeris_id = ephemeris_id.iloc[0]
+    ephemeris_id = check_if_consistent(
+        ephemeris_id.to_numpy(),
+        "field ephemerisId",
+        "Multiple or mixed ephemerides per partition are not supported",
+    )
     ephemeris_df = _read_ephemeris_table(asdm, ephemeris_id)
     if ephemeris_df.empty:
         xradio_logger().warning(

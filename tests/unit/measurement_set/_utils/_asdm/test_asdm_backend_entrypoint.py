@@ -18,17 +18,6 @@ def test_ASDMBackendEntryPoint_in_xarray_backends_list():
     assert isinstance(engines[expected_name], ASDMBackendEntryPoint)
 
 
-def xxxtest_ASDMBackendEntryPoint_missing_pyasdm(monkeypatch):
-    import sys
-
-    with mock.patch.dict(sys.modules, {"pyasdm": None}):
-        with pytest.raises(
-            ImportError,
-            match="requires the optional dependency pyasdm",
-        ):
-            xr.open_datatree("/bogus/inexistent/test_path", engine="xradio_asdm")
-
-
 def test_open_datatree_missing_pyasdm(monkeypatch):
     import builtins
     import sys

@@ -1011,3 +1011,22 @@ def test__extract_ephemeris_info(asdm_with_field_ephemeris, input_interpolate):
 
     schema_issues = check_dataset(field_and_source_xds, FieldSourceEphemerisXds)
     assert not schema_issues
+
+
+@pytest.mark.parametrize(
+    "input_ephemeris_ids",
+    [
+        [0, 1],
+        [0, np.nan],
+    ],
+)
+def test__extract_ephemeris_info_inconsistent_ephemeris_ids(input_ephemeris_ids):
+    """Multiple or mixed ephemeris IDs cannot be represented in the schema."""
+    from xradio.measurement_set._utils._asdm.create_field_and_source_xds import (
+        _extract_ephemeris_info,
+    )
+
+    field_df = pd.DataFrame({"ephemerisId": input_ephemeris_ids})
+
+    with pytest.raises(RuntimeError, match="Multiple or mixed ephemerides"):
+        _extract_ephemeris_info(xr.Dataset(), None, field_df, None)

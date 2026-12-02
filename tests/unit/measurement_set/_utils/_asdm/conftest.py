@@ -1209,6 +1209,38 @@ def asdm_with_antenna_station_pointing():
     return asdm
 
 
+@pytest.fixture(scope="session")
+def asdm_with_single_sample_pointing():
+    """
+    Meant for create_pointing_xds tests, with a numSample=1 Pointing row.
+    """
+    asdm = make_asdm_with_spw_simple()
+    add_antenna_station_tables(asdm)
+
+    pointing_table = asdm.getPointing()
+    pointing_row_xml = """
+  <row>
+    <timeInterval> 2568597435384000000 24240000000 </timeInterval>
+    <numSample> 1 </numSample>
+    <encoder> 2 1 2 -1.46 1.14 </encoder>
+    <pointingTracking> True </pointingTracking>
+    <usePolynomials> False </usePolynomials>
+    <timeOrigin> 5137194858648000000 </timeOrigin>
+    <numTerm> 1 </numTerm>
+    <pointingDirection> 2 1 2 -1.46 1.14 </pointingDirection>
+    <target> 2 1 2 -1.46 1.14 </target>
+    <offset> 2 1 2 0.1 0.2 </offset>
+    <sourceOffset> 2 1 2 0.0 0.0 </sourceOffset>
+    <antennaId> Antenna_0 </antennaId>
+    <pointingModelId> 2 </pointingModelId>
+  </row>
+    """
+    pointing_row = pyasdm.PointingRow(pointing_table)
+    pointing_row.setFromXML(pointing_row_xml)
+    pointing_table.add(pointing_row)
+    return asdm
+
+
 def add_spw_table(asdm: pyasdm.ASDM):
     spw_row_0_xml = """
   <row>

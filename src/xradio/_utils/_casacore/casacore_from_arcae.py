@@ -123,6 +123,23 @@ def _normalize_lockoptions(lockoptions):
     return lockoptions
 
 
+def _cell_index(blc, trc, inc=None):
+    """The arcae index of the slice blc..trc of cells (C-order, inclusive trc,
+    steps ``inc``). As in python-casacore, a negative blc is the start of its
+    axis, and a negative trc with a blc of 0 or less the whole axis."""
+    blc, trc = np.atleast_1d(blc).tolist(), np.atleast_1d(trc).tolist()
+    inc = [1] * len(blc) if inc is None or len(inc) == 0 else list(inc)
+    index = []
+    for b, t, s in zip(blc, trc, inc, strict=True):
+        if t >= 0:
+            index.append(slice(max(int(b), 0), int(t) + 1, int(s)))
+        elif b <= 0 and s == 1:
+            index.append(slice(None))
+        else:  # (arcae needs the end of the axis)
+            raise NotImplementedError("a negative trc needs blc <= 0 and inc 1")
+    return tuple(index)
+
+
 # ---------------------------------------------------------------------------
 # the table class
 # ---------------------------------------------------------------------------
@@ -571,10 +588,13 @@ class table:
                 raise
         return self._convert_read(data, columnname)
 
-    def getcolrows(self, columnname, rownrs):
-        """The cells of the ascending rows ``rownrs``, as getcol returns cells,
-        with one arcae read (python-casacore reads them through selectrows)."""
+    def getcolrows(self, columnname, rownrs, blc=None, trc=None):
+        """The cells of the ascending rows ``rownrs``, as getcol returns cells
+        (or their slices blc..trc, as getcolslice), with one arcae read
+        (python-casacore reads them through selectrows)."""
         index = (np.asarray(rownrs, dtype=np.int64),)
+        if blc is not None:
+            index += _cell_index(blc, trc)
         return self._convert_read(self._getcol(columnname, index), columnname)
 
     def getcolnp(self, columnname, nparray, startrow=0, nrow=-1, rowincr=1):
@@ -600,11 +620,7 @@ class table:
         return cell
 
     def getcellslice(self, columnname, rownr, blc, trc, inc=[]):  # noqa: B006
-        inc_list = list(inc) if inc is not None and len(inc) > 0 else [1] * len(blc)
-        cell_index = tuple(
-            slice(int(b), int(t) + 1, int(s))
-            for b, t, s in zip(blc, trc, inc_list, strict=True)
-        )
+        cell_index = _cell_index(blc, trc, inc)
         data = self._getcol(columnname, ([int(rownr)],) + cell_index)
         return self._convert_read(data.squeeze(axis=0), columnname)
 
@@ -613,11 +629,8 @@ class table:
             raise NotImplementedError("rowincr != 1 is not supported")
         if inc not in ([], None) and any(int(i) != 1 for i in np.atleast_1d(inc)):
             raise NotImplementedError("inc != 1 is not supported")
-        blc = np.atleast_1d(blc)
-        trc = np.atleast_1d(trc)
-        # blc/trc are C-order inclusive; build per-dimension slices after the
-        # row dimension (arcae indexes are C-order too)
-        dims = tuple(slice(int(b), int(t) + 1) for b, t in zip(blc, trc, strict=True))
+        # (arcae indexes are C-order too: the cell slices follow the row index)
+        dims = _cell_index(blc, trc)
         row_index = self._row_index(startrow, nrow)
         if row_index is None:
             row_index = (slice(0, self.nrows()),)

@@ -213,6 +213,35 @@ def test_getcol_tiled_cell_column_several_rows(tiled_cell_table):
         )
 
 
+@pytest.mark.parametrize("fixture", ["tiled_cell_table", "tiled_shape_table"])
+@pytest.mark.parametrize(
+    "blc, trc, cells",
+    [
+        ([1, -1], [4, -1], (slice(1, 5), slice(None))),
+        ([-1, 1], [-1, 2], (slice(None), slice(1, 3))),
+        ([-1, 0], [2, 3], (slice(0, 3), slice(0, 4))),
+    ],
+)
+def test_cell_slices_with_negative_corners(request, fixture, blc, trc, cells):
+    """As in python-casacore, a negative blc is the start of its axis and a
+    negative trc the end; getcolrows reads cell slices of scattered rows."""
+    path, data = request.getfixturevalue(fixture)
+    with tables.table(path) as tb:
+        np.testing.assert_array_equal(
+            tb.getcellslice("DATA", 1, blc, trc), data[1][cells], strict=True
+        )
+        np.testing.assert_array_equal(
+            tb.getcolslice("DATA", blc, trc, [], 1, 2),
+            data[(slice(1, 3),) + cells],
+            strict=True,
+        )
+        np.testing.assert_array_equal(
+            tb.getcolrows("DATA", [0, 2], blc, trc),
+            data[[0, 2]][(slice(None),) + cells],
+            strict=True,
+        )
+
+
 def test_string_column_descriptions():
     """A string default makes a string column, as in python-casacore."""
     assert tables.makescacoldesc("S", "none")["desc"]["valueType"] == "string"
@@ -891,6 +920,8 @@ def test_unsupported_row_and_cell_increments(tmp_path):
             tb.getcolslice("A", [0], [1], rowincr=2)
         with pytest.raises(NotImplementedError):
             tb.getcolslice("A", [0], [2], inc=[2])
+        with pytest.raises(NotImplementedError):  # (a negative trc, blc > 0)
+            tb.getcolslice("A", [1], [-1])
 
 
 def test_keywords_dminfo_and_info(tmp_path):

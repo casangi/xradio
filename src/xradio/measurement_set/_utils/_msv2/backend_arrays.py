@@ -25,9 +25,9 @@ its result plus one sub-block. Channel-sliced reads: of a column whose values
 the converter writes as read, or converts value by value (the real part;
 CHANNEL_SLICED_COLUMNS), and whose 2-D (chan, pol) cells are stored in tiles
 of fewer channels than a cell (``channel_tiling``, found when the MS is
-opened), python-casacore reads only the channels of the selection's range
-rounded out to whole tiles, with a bounded tile cache; the values are the
-same. Every read opens the MAIN table by name and closes it (no handle is
+opened), python-casacore and arcae read only the channels of the selection's
+range rounded out to whole tiles, with a bounded tile cache; the values are
+the same. Every read opens the MAIN table by name and closes it (no handle is
 kept); with casatools it holds the process-wide casatools lock
 (``casatools_serialized``) over the open, the read, the close and the release
 of the table.
@@ -87,6 +87,7 @@ from xradio.measurement_set._utils._msv2._tables.read_rows import (
     MainTableRows,
     _scan_cell_shapes,
     has_in_place_reads,
+    has_sliced_reads,
     make_row_grid_plan,
     read_column_rows,
     read_grid,
@@ -1531,10 +1532,10 @@ class MSv2MainColumnArray(MSv2BackendArray):
     the real part of VISIBILITY_CORRECTED and VISIBILITY_MODEL in single-dish
     data) whose 2-D (chan, pol) cells are stored in tiles of ``tile_channels``
     channels (fewer than the cell's, ``channel_tiling``) are read, with
-    python-casacore, for the range of channels of a selection that does not
-    hold them all, rounded out to whole tiles (the tiles of a channel are read
-    whole); with casatools (no in-place reads), and for other columns, whole
-    cells. The selected channels and polarizations are taken in numpy
+    python-casacore or arcae, for the range of channels of a selection that
+    does not hold them all, rounded out to whole tiles (the tiles of a channel
+    are read whole); with casatools (no sliced reads), and for other columns,
+    whole cells. The selected channels and polarizations are taken in numpy
     afterwards, as from whole cells, so the values are the same.
 
     Parameters
@@ -1867,8 +1868,8 @@ class MSv2MainColumnArray(MSv2BackendArray):
         """The values of a selection read with the index ``entry``, or
         (None, why) if rows of the selection no longer have its keys. Of a
         column whose channels are tiled (``tile_channels``), with
-        python-casacore, only the channels of the selection's range rounded
-        out to whole tiles are read (``_channel_range``)."""
+        python-casacore or arcae, only the channels of the selection's range
+        rounded out to whole tiles are read (``_channel_range``)."""
         times, baselines, cell_selections = selections[0], selections[1], selections[2:]
         n_baselines = baselines.size
         out = np.empty(tuple(s.size for s in selections), dtype=self.dtype)
@@ -1907,7 +1908,9 @@ class MSv2MainColumnArray(MSv2BackendArray):
                                         self.tile_dm,
                                     )
                                 )
-                            else:  # (casatools: whole cells)
+                            # (arcae bounds its tile caches itself, 128 MiB
+                            # by default; casatools reads whole cells)
+                            elif not has_sliced_reads(table):
                                 chan_range = None
                     if chan_range is None:
                         cell_bytes = self._cell_bytes()

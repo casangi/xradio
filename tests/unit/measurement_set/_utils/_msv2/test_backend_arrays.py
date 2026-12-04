@@ -37,9 +37,9 @@ from xradio.measurement_set._utils._msv2.partition_queries import (
     create_partitions_with_main_rows,
 )
 
-channel_sliced_reads = pytest.mark.skipif(
+tile_cache_bounds = pytest.mark.skipif(
     BACKEND == "arcae",
-    reason="channel-sliced reads need python-casacore (the arcae shim reads whole cells)",
+    reason="the tile cache bounds need python-casacore (arcae bounds its own)",
 )
 
 # --- the base class (cases adapted from the ASDM backend's tests) ------------
@@ -817,8 +817,7 @@ def test_channel_sliced_reads_equal_the_converter_reads(backend_ms, monkeypatch,
     channel ranges that straddle tiles, single channels, lists and steps,
     also through dask chunks; MODEL_DATA (tiles of all channels) and a
     selection of every channel are read in whole cells. The read channels
-    are the selection's range rounded out to whole tiles (with arcae: whole
-    cells).
+    are the selection's range rounded out to whole tiles.
     """
     lazy, reference, _ = lazy_and_reference(backend_ms("narrow_tiles"), idx)
     sliced = []
@@ -854,7 +853,7 @@ def test_channel_sliced_reads_equal_the_converter_reads(backend_ms, monkeypatch,
                 channels = np.sort(n_chan - 1 - channels)
             c0 = channels[0] // width * width if width else 0
             c1 = min(n_chan, -(-(channels[-1] + 1) // width) * width) if width else 0
-            if width and (c0, c1) != (0, n_chan) and BACKEND != "arcae":
+            if width and (c0, c1) != (0, n_chan):
                 assert sliced and all(chan == slice(c0, c1) for _, chan in sliced), (
                     name,
                     sel,
@@ -871,14 +870,13 @@ def test_channel_sliced_reads_equal_the_converter_reads(backend_ms, monkeypatch,
             )
 
 
-@channel_sliced_reads
+@tile_cache_bounds
 def test_channel_sliced_reads_bound_the_tile_cache(backend_ms, monkeypatch):
     """A channel-sliced read bounds the column's tile cache
     (setmaxcachesize, MiB) to twice the tiles of its bands for the rows of a
     tile, at least CHANNEL_SLICE_MIN_CACHE_MIB, and sets the maximum before
     (getdmprop) again when it ends; its time sub-blocks are sized on the
-    read channels; without in-place reads (the arcae shim) whole cells are
-    read."""
+    read channels; without sliced reads (casatools) whole cells are read."""
     lazy, reference, _ = lazy_and_reference(backend_ms("narrow_tiles"), 0)
     open_table_ro = backend_arrays.open_table_ro
     calls = []
@@ -935,7 +933,8 @@ def test_channel_sliced_reads_bound_the_tile_cache(backend_ms, monkeypatch):
     assert steps == [3] * (n_times // 3) + [n_times % 3] * bool(n_times % 3)
     monkeypatch.setattr(backend_arrays.PartitionIndex, "select_outer", select_outer)
     monkeypatch.setattr(backend_arrays, "SUB_BLOCK_BYTES", 128 * 2**20)
-    # without in-place reads (the arcae shim): whole cells
+    # without in-place reads or the arcae shim's getcolrows (casatools): whole
+    # cells
     Recording.hidden = ("getcolnp", "getcolslicenp", "selectrows")
     calls.clear()
     sliced = []
@@ -953,7 +952,7 @@ def test_channel_sliced_reads_bound_the_tile_cache(backend_ms, monkeypatch):
     assert calls == [] and sliced == []
 
 
-@channel_sliced_reads
+@tile_cache_bounds
 def test_channel_sliced_reads_set_the_tile_cache_bound_back(backend_ms, monkeypatch):
     """
     A channel-sliced read bounds the column's tile cache only while it
@@ -1038,7 +1037,7 @@ def shared_dm_narrow_tiles(backend_ms, tmp_path_factory):
     shutil.rmtree(base, ignore_errors=True)
 
 
-@channel_sliced_reads
+@tile_cache_bounds
 def test_channel_sliced_reads_bound_the_tile_cache_of_the_data_manager(
     shared_dm_narrow_tiles, monkeypatch
 ):
@@ -1180,7 +1179,6 @@ def interleaved_narrow_tiles(backend_ms, tmp_path_factory):
     shutil.rmtree(base, ignore_errors=True)
 
 
-@channel_sliced_reads
 @pytest.mark.parametrize(
     "kind, idx",
     [("two_shapes", 0), ("two_shapes", 1), ("two_shapes", 3), ("one_shape", 0)],
@@ -1196,7 +1194,8 @@ def test_channel_sliced_reads_of_interleaved_rows(
     bridges the gaps of single rows of other partitions; in a column with
     cells of another shape (where casacore reads a range of channels beyond
     a smaller cell without an error), it reads the partition's rows only
-    (runs, or selectrows).
+    (runs, or selectrows). arcae (no selectrows: getcolrows) bridges no gap
+    in a column without a fixed cell shape.
     """
     msname = interleaved_narrow_tiles[kind]
     lazy, reference, _ = lazy_and_reference(msname, idx)
@@ -1215,7 +1214,7 @@ def test_channel_sliced_reads_of_interleaved_rows(
         return select_outer(self, times, *args, **kwargs)
 
     monkeypatch.setattr(backend_arrays.PartitionIndex, "select_outer", spy_select)
-    names = ("VISIBILITY", "VISIBILITY_CORRECTED", "FLAG", "WEIGHT")
+    names = ("VISIBILITY", "VISIBILITY_CORRECTED", "FLAG", "WEIGHT_CORRECTED")
     for name in names:
         array = lazy[name]._data.array
         assert array.tile_channels and array.tile_bridge == (kind == "one_shape")
@@ -1236,14 +1235,14 @@ def test_channel_sliced_reads_of_interleaved_rows(
             assert set(steps) == {1}
         elif sub_block_bytes == 5000:
             assert 1 < max(steps) < n_times
-    assert stats["calls"] and stats["selectrows_calls"]
-    if kind == "one_shape":
+    in_place = BACKEND != "arcae"
+    assert stats["calls"] and bool(stats.get("selectrows_calls")) == in_place
+    if kind == "one_shape" and in_place:
         assert stats["gap_rows"]
     else:
         assert not stats.get("gap_rows") and not stats.get("bridge_fallbacks")
 
 
-@channel_sliced_reads
 @pytest.mark.skipif(
     not os.path.exists("/proc/self/io"), reason="needs /proc/self/io (Linux)"
 )
@@ -1255,7 +1254,7 @@ def test_channel_sliced_reads_read_fewer_bytes(backend_ms):
     the other bands of the partition's rows (SPW 1: 24 channels, 8 bands of
     tiles of 2 x 3 channels x 7 rows, 336 bytes).
     """
-    from casacore import tables
+    from xradio._utils._casacore.backend import tables
 
     msname = backend_ms("narrow_tiles")
     lazy, reference, index = lazy_and_reference(msname, 2)

@@ -1041,8 +1041,8 @@ def test_read_rows_to_grid_without_in_place_reads_bridges_fixed_shapes_only(
     rows_tb,
 ):
     """Without in-place reads (arcae) gaps are bridged in columns of a fixed
-    cell shape only: arcae reads a bridged gap of cells of another shape in a
-    time quadratic in the number of rows before the read fails."""
+    cell shape only: arcae's read of a bridged gap of cells of another shape
+    fails with a TypeError or IndexError, not casacore's RuntimeError."""
     tb, ref = rows_tb
     rows = np.r_[0:60, 62:130, 131:199]
     plan = rr.make_row_grid_plan(rows, np.arange(rows.size)[::-1], rows.size)

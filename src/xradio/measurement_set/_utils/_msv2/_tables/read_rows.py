@@ -1220,9 +1220,9 @@ def read_rows_to_grid(
     way with getcol calls (and copies), and a temporary of several pieces
     with one ``ROW_READ_METHOD`` call of its partition rows
     (``has_row_reads``; else one call per run) instead of selectrows. No gap
-    is bridged there in a column without a fixed cell shape: arcae reads rows
-    of several cell shapes in one call as a variably shaped array before
-    failing, in a time quadratic in the number of rows.
+    is bridged there in a column without a fixed cell shape: it would save few
+    calls, and arcae's read of cells of another shape fails with a TypeError
+    or IndexError, not casacore's RuntimeError.
 
     Parameters
     ----------

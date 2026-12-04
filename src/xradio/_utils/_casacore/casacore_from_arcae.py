@@ -28,10 +28,9 @@ here, using two building blocks:
   supports arbitrary field names (e.g. the ``*0`` fields of per-plane beam
   records) which TaQL record literals cannot express.
 
-Caveat: casacore errors raised inside ``Table.from_taql`` abort the process
-(arcae does not convert them to Python exceptions), so callers of ``_taql``
-validate their input first. An unknown data manager type in the ``dminfo``
-of a new table aborts it too.
+casacore errors (``pyarrow.ArrowInvalid`` in arcae) of TaQL statements and of
+opening or creating tables are raised as ``RuntimeError``, as python-casacore
+raises them.
 """
 
 import copy
@@ -257,7 +256,7 @@ class table:
 
     def _taql(self, command):
         """Run a TaQL command with ``$1`` bound to this table."""
-        return _at.Table.from_taql(command, tables=[self._t])
+        return _from_taql(command, [self._t])
 
     def taql(self, command, locals=None, globals=None):
         return taql(command, _depth=2)
@@ -707,7 +706,7 @@ class table:
 
     def removerows(self, rownrs):
         rows = ", ".join(str(int(row)) for row in np.atleast_1d(rownrs))
-        if rows:  # (TaQL errors abort the process)
+        if rows:  # (TaQL rejects an empty IN list)
             self._taql(f"DELETE FROM $1 WHERE rowid() IN [{rows}]").close()
 
     def removecols(self, columnnames):
@@ -747,8 +746,8 @@ class table:
         """Raise python-casacore's error when writing ``data`` (rows first) from
         ``startrow`` would change the shape of a defined cell of a tiled column.
         casacore cannot reshape those cells (fixed shape, or TiledShapeStMan):
-        a TaQL update would abort the process and a cell-sliced write would
-        fill part of the cell."""
+        a TaQL update would fail with a TaQL error and a cell-sliced write
+        would fill part of the cell."""
         shapes = self._cell_shapes(columnname, startrow, data.shape[0])
         for offset, shape in enumerate(shapes):
             if shape is not None and tuple(shape) != data.shape[1:]:
@@ -1060,15 +1059,13 @@ class tablerow:
 
 _DOLLAR_NAME = re.compile(r"\$([A-Za-z_][A-Za-z_0-9]*)")
 
-# TaQL constructs that casacore rejects with a parse error. They must be
-# caught in Python because arcae's from_taql aborts the process on casacore
-# exceptions instead of raising.
-_EMPTY_IN_LIST = re.compile(r"\bIN\s*\[\s*\]", re.IGNORECASE)
 
-
-def _precheck_taql(command):
-    if _EMPTY_IN_LIST.search(command):
-        raise RuntimeError(f"Error in TaQL command: '{command}'\n  empty IN list")
+def _from_taql(command, tables):
+    """``Table.from_taql``, raising casacore's errors as ``RuntimeError``."""
+    try:
+        return _at.Table.from_taql(command, tables=tables)
+    except pa.ArrowInvalid as exc:
+        raise RuntimeError(str(exc)) from exc
 
 
 def taql(command, style="Python", tables=[], globals={}, locals={}, _depth=1):  # noqa: B006
@@ -1118,9 +1115,8 @@ def taql(command, style="Python", tables=[], globals={}, locals={}, _depth=1):  
         return match.group(0)
 
     command = _DOLLAR_NAME.sub(_substitute, command)
-    _precheck_taql(command)
     arcae_tables = [t._t for t in bound.values()]
-    result = _at.Table.from_taql(command, tables=arcae_tables or None)
+    result = _from_taql(command, arcae_tables or None)
     return table(_arcae_table=result)
 
 
@@ -1392,12 +1388,6 @@ def _create_table(tablename, tabledesc, nrow, dminfo):
     coldescs, deferred_keywords = _prepare_coldescs_for_json(
         _json_safe(_flatten_coldescs(tabledesc))
     )
-    # casacore's error for an unknown column of dminfo would abort the process
-    unknown = {
-        column for dm in (dminfo or {}).values() for column in dm.get("COLUMNS", [])
-    } - set(coldescs)
-    if unknown:
-        raise RuntimeError(f"Table column {sorted(unknown)[0]} is unknown")
     try:
         created = _at.Table.from_descriptor(
             tablename,

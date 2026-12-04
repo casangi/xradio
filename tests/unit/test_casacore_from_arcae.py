@@ -149,7 +149,7 @@ def test_putcell_tiled_cell_column_other_shape(tiled_cell_table, shape):
 
 def test_putcell_tiled_shape_column(tiled_shape_table):
     """casacore cannot reshape a defined TiledShapeStMan cell: putcell raises
-    python-casacore's error (a TaQL update would abort the process); a value
+    python-casacore's error (a TaQL update would raise a TaQL error); a value
     of the cell's shape is written in place."""
     path, data = tiled_shape_table
     with tables.table(path, readonly=False) as tb:
@@ -966,7 +966,7 @@ def test_taql_with_python_values_and_table_variables(tmp_path):
     u = tables.table(path)
     with pytest.raises(NotImplementedError, match="more than one table"):
         tables.taql("SELECT FROM $t, $u")
-    with pytest.raises(RuntimeError, match="empty IN list"):
+    with pytest.raises(RuntimeError, match="Error in TaQL command"):
         tables.taql("SELECT FROM $t WHERE S IN []")
     t.close()
     u.close()

@@ -53,9 +53,17 @@ Data Arrays
 
    .. xradio_array_schema_table:: xradio.image.schema.SkyArray
 
+.. autoclass:: xradio.image.schema.SkyPolynomialArray()
+
+   .. xradio_array_schema_table:: xradio.image.schema.SkyPolynomialArray
+
 .. autoclass:: xradio.image.schema.FlagArray()
 
    .. xradio_array_schema_table:: xradio.image.schema.FlagArray
+
+.. autoclass:: xradio.image.schema.FlagPolynomialArray()
+
+   .. xradio_array_schema_table:: xradio.image.schema.FlagPolynomialArray
 
 .. autoclass:: xradio.image.schema.BeamFitParamsArray()
 
@@ -69,6 +77,10 @@ Data Arrays
 
    .. xradio_array_schema_table:: xradio.image.schema.PrimaryBeamArray
 
+.. autoclass:: xradio.image.schema.PrimaryBeamPolynomialArray()
+
+   .. xradio_array_schema_table:: xradio.image.schema.PrimaryBeamPolynomialArray
+
 .. autoclass:: xradio.image.schema.VoltagePatternArray()
 
    .. xradio_array_schema_table:: xradio.image.schema.VoltagePatternArray
@@ -77,9 +89,17 @@ Data Arrays
 
    .. xradio_array_schema_table:: xradio.image.schema.PointSpreadFunctionArray
 
+.. autoclass:: xradio.image.schema.PointSpreadFunctionPolynomialArray()
+
+   .. xradio_array_schema_table:: xradio.image.schema.PointSpreadFunctionPolynomialArray
+
 .. autoclass:: xradio.image.schema.VisibilityNormalizationArray()
 
    .. xradio_array_schema_table:: xradio.image.schema.VisibilityNormalizationArray
+
+.. autoclass:: xradio.image.schema.VisibilityNormalizationPolynomialArray()
+
+   .. xradio_array_schema_table:: xradio.image.schema.VisibilityNormalizationPolynomialArray
 
 .. autoclass:: xradio.image.schema.VisibilityArray()
 
@@ -101,6 +121,18 @@ Data Arrays
 
    .. xradio_array_schema_table:: xradio.image.schema.ApertureNormalizationArray
 
+.. autoclass:: xradio.image.schema.AlphaArray()
+
+   .. xradio_array_schema_table:: xradio.image.schema.AlphaArray
+
+.. autoclass:: xradio.image.schema.AlphaErrorArray()
+
+   .. xradio_array_schema_table:: xradio.image.schema.AlphaErrorArray
+
+.. autoclass:: xradio.image.schema.BetaArray()
+
+   .. xradio_array_schema_table:: xradio.image.schema.BetaArray
+
 .. _image coordinates:
 
 Coordinates
@@ -117,6 +149,18 @@ Coordinates
 .. autoclass:: xradio.image.schema.VelocityCoordArray()
 
    .. xradio_array_schema_table:: xradio.image.schema.VelocityCoordArray
+
+.. autoclass:: xradio.image.schema.FrequencyPolynomialCoordArray()
+
+   .. xradio_array_schema_table:: xradio.image.schema.FrequencyPolynomialCoordArray
+
+.. autoclass:: xradio.image.schema.FrequencyPolynomialMomentCoordArray()
+
+   .. xradio_array_schema_table:: xradio.image.schema.FrequencyPolynomialMomentCoordArray
+
+.. autoclass:: xradio.image.schema.TimePolynomialCoordArray()
+
+   .. xradio_array_schema_table:: xradio.image.schema.TimePolynomialCoordArray
 
 .. autoclass:: xradio.image.schema.LCoordArray()
 

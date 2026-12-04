@@ -48,6 +48,7 @@ from xradio.schema.check import (
     SchemaIssues,
     _matching_data_var_names,
     _not_a_dataset_schema_message,
+    _select_array_schema,
     check_array,
     check_dict,
 )
@@ -174,8 +175,38 @@ def _data_group_schema(schema: metamodel.DatasetSchema) -> metamodel.DictSchema:
     )
 
 
+def _checked_data_var_names(
+    dataset: xarray.Dataset, schema: metamodel.DatasetSchema
+) -> dict[str, set[str]]:
+    """
+    Names of the data variables that
+    :py:func:`~xradio.schema.check.check_dataset` checks against each array
+    schema, by schema name
+
+    A data variable with alternative array schemas counts for the one its
+    ``type`` attribute selects; one whose ``type`` selects none counts for
+    all of them, since check_dataset reports that.
+
+    :param dataset: Dataset
+    :param schema: Dataset schema of ``dataset``
+    :returns: Names of the data variables, by array schema name
+    """
+
+    checked = {}
+    for data_var_schema in schema.data_vars:
+        schemas = data_var_schema.all_schemas()
+        for name in matching_data_var_names(dataset.data_vars, data_var_schema):
+            selected, _ = _select_array_schema(dataset[name], schemas)
+            for array_schema in schemas if selected is None else [selected]:
+                checked.setdefault(array_schema.schema_name, set()).add(name)
+    return checked
+
+
 def _check_referenced_variable(
-    dataset: xarray.Dataset, variable_name: str, array_schema: type, checked: dict
+    dataset: xarray.Dataset,
+    variable_name: str,
+    array_schema: type | tuple[type, ...],
+    checked: dict,
 ) -> SchemaIssues:
     """
     Check an existing data variable against an array schema, unless it has
@@ -183,27 +214,39 @@ def _check_referenced_variable(
 
     :param dataset: Dataset
     :param variable_name: Name of a data variable of ``dataset``
-    :param array_schema: Array schema class the variable must conform to
+    :param array_schema: Array schema class the variable must conform to, or
+        a tuple of alternative classes, which its ``type`` attribute selects
     :param checked: Names of the variables checked so far, by schema name
         (updated)
     :returns: :py:class:`~xradio.schema.check.SchemaIssues` found
     """
 
-    names = checked.setdefault(
-        xarray_dataclass_to_array_schema(array_schema).schema_name, set()
-    )
+    schemas = [
+        xarray_dataclass_to_array_schema(klass)
+        for klass in (
+            array_schema if isinstance(array_schema, tuple) else (array_schema,)
+        )
+    ]
+    variable = dataset[variable_name]
+    selected, select_issues = _select_array_schema(variable, schemas)
+    if selected is None:
+        # Reported once, here or by check_dataset
+        if any(variable_name in checked.get(s.schema_name, ()) for s in schemas):
+            return SchemaIssues()
+        for s in schemas:
+            checked.setdefault(s.schema_name, set()).add(variable_name)
+        return select_issues.at_path("data_vars", variable_name)
+    names = checked.setdefault(selected.schema_name, set())
     if variable_name in names:
         return SchemaIssues()
     names.add(variable_name)
-    return check_array(dataset[variable_name], array_schema).at_path(
-        "data_vars", variable_name
-    )
+    return check_array(variable, selected).at_path("data_vars", variable_name)
 
 
 def check_data_groups(
     dataset: xarray.Dataset,
     schema: type | metamodel.DatasetSchema,
-    role_schemas: typing.Mapping[str, type],
+    role_schemas: typing.Mapping[str, type | tuple[type, ...]],
     *,
     checked: dict[str, set[str]] | None = None,
     report_unknown_roles: bool = True,
@@ -241,11 +284,13 @@ def check_data_groups(
        :py:class:`~xradio.schema.metamodel.DatasetSchema`), which has a
        ``data_groups`` attribute with a ``base`` data group
     :param role_schemas: Array schema classes of the data variables that
-       roles name, by role
+       roles name, by role; a tuple of classes gives alternatives, of which a
+       variable's ``type`` attribute selects one
     :param checked: Names of the data variables checked so far against each
        array schema, by schema name (updated). Defaults to the variables that
        check_dataset checks against ``schema``
-       (see :py:func:`matching_data_var_names`)
+       (see :py:func:`matching_data_var_names`), each under the array schema
+       its ``type`` attribute selects
     :param report_unknown_roles: Whether to report keys that the data group
        schema does not have
     :returns: :py:class:`~xradio.schema.check.SchemaIssues` found
@@ -269,11 +314,7 @@ def check_data_groups(
         return SchemaIssues()
 
     if checked is None:
-        checked = {}
-        for data_var_schema in schema.data_vars:
-            checked.setdefault(data_var_schema.schema_name, set()).update(
-                matching_data_var_names(dataset.data_vars, data_var_schema)
-            )
+        checked = _checked_data_var_names(dataset, schema)
 
     # The required data variables that check_dataset reports as missing: a
     # role that names one is not reported again

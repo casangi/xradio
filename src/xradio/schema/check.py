@@ -499,16 +499,80 @@ def check_data_vars(
                     )
                 continue
 
-            # Check array schema. Report issues under the name of the
+            # Check array schema (of several alternatives, the one the type
+            # attribute selects). Report issues under the name of the
             # variable that was checked, which differs from the schema name
             # for versions such as "SKY_RESIDUAL"
-            issues += check_array(data_var, data_var_schema).at_path(
-                data_var_kind, data_var_name
+            array_schema, select_issues = _select_array_schema(
+                data_var, data_var_schema.all_schemas()
             )
+            issues += select_issues.at_path(data_var_kind, data_var_name)
+            if array_schema is not None:
+                issues += check_array(data_var, array_schema).at_path(
+                    data_var_kind, data_var_name
+                )
 
     # Extra data_varinates / data variables are always okay
 
     return issues
+
+
+def _type_values(schema: metamodel.ArraySchema) -> list:
+    """
+    Values that an array schema allows for the ``type`` attribute
+
+    :param schema: Array schema
+    :returns: Literal values of its ``type`` attribute (empty if it has none)
+    """
+
+    for attr in schema.attributes:
+        if attr.name == "type":
+            return list(attr.literal or [])
+    return []
+
+
+def _select_array_schema(
+    array: xarray.DataArray, schemas: list[metamodel.ArraySchema]
+) -> tuple[metamodel.ArraySchema | None, SchemaIssues]:
+    """
+    The array schema to check a data array against, of alternatives
+
+    The data array's ``type`` attribute selects the alternative that fixes
+    ``type`` to its value, or else the alternative that leaves ``type`` free
+    (a plain string), if there is one. Without a ``type`` attribute, the
+    first alternative with the data array's dimensions is taken (or else the
+    first one, whose check reports what is wrong).
+
+    :param array: Data array
+    :param schemas: Alternative array schemas, at least one
+    :returns: The array schema (``None`` if the ``type`` attribute selects
+        none), and the issue if it selects none
+    """
+
+    if len(schemas) == 1:
+        return schemas[0], SchemaIssues()
+    type_value = array.attrs.get("type")
+    if type_value is not None:
+        for schema in schemas:
+            if type_value in _type_values(schema):
+                return schema, SchemaIssues()
+        for schema in schemas:
+            if not _type_values(schema):
+                return schema, SchemaIssues()
+        return None, SchemaIssues(
+            [
+                SchemaIssue(
+                    path=[("attrs", "type")],
+                    message="Type selects none of the allowed array schemas!",
+                    found=type_value,
+                    expected=[value for s in schemas for value in _type_values(s)],
+                )
+            ]
+        )
+    for schema in schemas:
+        if list(array.dims) in [list(dims) for dims in schema.dimensions]:
+            return schema, SchemaIssues()
+    return schemas[0], SchemaIssues()
 
 
 def _allows_multiple_versions(data_var_schema: metamodel.ArraySchemaRef) -> bool:

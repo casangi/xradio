@@ -299,6 +299,27 @@ class DatasetSchemaTableDirective(SchemaTableDirective):
                     optional=data_var.optional,
                     default=data_var.default,
                 )
+                # Alternative array schemas, which the type attribute selects
+                for alternative in data_var.alternatives or []:
+                    types = next(
+                        (
+                            attr.literal
+                            for attr in alternative.attributes
+                            if attr.name == "type"
+                        ),
+                        None,
+                    )
+                    self._add_row(
+                        data_var.name,
+                        alternative.dimensions,
+                        alternative.dtypes,
+                        alternative.schema_name,
+                        "Alternatively, with type "
+                        + " or ".join(f"``{value}``" for value in types or [])
+                        + ".",
+                        optional=data_var.optional,
+                        default=data_var.default,
+                    )
 
         # Add attributes
         if schema.attributes:

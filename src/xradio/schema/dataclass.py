@@ -132,6 +132,51 @@ def _check_invalid_dims(
     return valid_dims
 
 
+def _check_alternatives(
+    schemas: list[ArraySchema], klass_name: str, field_name: str
+) -> None:
+    """
+    Check that the type attribute can select one of alternative array schemas
+
+    Each schema must have a ``type`` attribute. Each fixes it to literal
+    values, which no other schema allows, except at most one, which may
+    leave it free (a plain string) and so takes every other value.
+
+    :param schemas: Alternative array schemas of a field
+    :param klass_name: Name of the class with the field
+    :param field_name: Name of the field
+    :raises ValueError: If the type attribute cannot tell the schemas apart
+    """
+
+    seen = {}
+    free = None
+    for schema in schemas:
+        type_attrs = [attr for attr in schema.attributes if attr.name == "type"]
+        if not type_attrs:
+            raise ValueError(
+                f"In '{klass_name}', field '{field_name}': alternative array "
+                f"schema {schema.schema_name} has no 'type' attribute!"
+            )
+        literals = type_attrs[0].literal
+        if not literals:
+            if free is not None:
+                raise ValueError(
+                    f"In '{klass_name}', field '{field_name}': alternative array "
+                    f"schemas {free} and {schema.schema_name} both leave the "
+                    "'type' attribute free!"
+                )
+            free = schema.schema_name
+            continue
+        for literal in literals:
+            if literal in seen:
+                raise ValueError(
+                    f"In '{klass_name}', field '{field_name}': alternative array "
+                    f"schemas {seen[literal]} and {schema.schema_name} both "
+                    f"allow type '{literal}'!"
+                )
+            seen[literal] = schema.schema_name
+
+
 def value_schema(ann: typing.Any, klass_name: str, field_name: str) -> "ValueSchema":
     """
     Take attribute type annotation and convert into type name and
@@ -360,7 +405,8 @@ def extract_xarray_dataclass(klass, allow_undefined_coords: bool = False):
                 f"to be annotated with either Coord, Data or Attr!"
             )
 
-        # Defined using a dataclass, i.e. Coordof/Dataof?
+        # Defined using a dataclass, i.e. Coordof/Dataof? Dataof[A | B] gives
+        # alternative array schemas, which the type attribute selects
         dataclass = typing.get_args(get_annotated(typ))[0]
         if dataclasses.is_dataclass(dataclass):
             # Recursively get array schema for data class
@@ -375,12 +421,29 @@ def extract_xarray_dataclass(klass, allow_undefined_coords: bool = False):
                 arr_schema_fields["dimensions"], field.name
             )
 
+            alternatives = [
+                dataclasses.replace(
+                    xarray_dataclass_to_array_schema(alternative),
+                    dimensions=check_invalid_dims(
+                        xarray_dataclass_to_array_schema(alternative).dimensions,
+                        field.name,
+                    ),
+                )
+                for alternative in typing.get_args(get_annotated(typ))[1:]
+                if dataclasses.is_dataclass(alternative)
+            ]
+            if alternatives:
+                _check_alternatives(
+                    [arr_schema, *alternatives], klass.__name__, field.name
+                )
+
             # Repackage as reference
             schema_ref = ArraySchemaRef(
                 name=field.name,
                 optional=is_optional(typ),
                 default=None if field.default is dataclasses.MISSING else field.default,
                 docstring=field_docstrings.get(field.name),
+                alternatives=alternatives or None,
                 **arr_schema_fields,
             )
 
@@ -523,7 +586,7 @@ def xarray_dataclass_to_dataset_schema(klass):
     all_dvars = coordinates + data_vars
     all_dimensions = dict()
     for dvar in all_dvars:
-        for dims in dvar.dimensions:
+        for dims in dvar.all_dimensions():
             all_dimensions.update(dict.fromkeys(dims))
 
     # Identify dimensions that are always required, because it is mentioned in

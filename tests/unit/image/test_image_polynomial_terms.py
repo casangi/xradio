@@ -5,6 +5,8 @@
   and ``frequency_polynomial_moment`` dimensions, ``time_polynomial``, the
   primary beam, ``ALPHA``, ``ALPHA_ERROR`` and ``BETA``, and the layouts it
   rejects
+* ``TestPolynomialTypes`` → the ``*_polynomial`` types, which select the
+  polynomial array schemas
 * ``TestMakeEmptyPolynomialImages`` → the ``n_polynomial_terms`` and
   ``n_time_polynomial_terms`` keywords of the ``make_empty_*`` factories
 * ``TestPolynomialImageStorage`` → zarr round trip, and the CASA and FITS
@@ -26,12 +28,26 @@ from xradio.image import (
     write_image,
 )
 from xradio.image.schema import (
+    AlphaArray,
+    FlagArray,
+    FlagPolynomialArray,
     FrequencyPolynomialCoordArray,
     FrequencyPolynomialMomentCoordArray,
+    MaskArray,
+    PointSpreadFunctionArray,
+    PointSpreadFunctionPolynomialArray,
+    PrimaryBeamArray,
+    PrimaryBeamPolynomialArray,
+    SkyArray,
+    SkyPolynomialArray,
     TimePolynomialCoordArray,
+    VisibilityArray,
+    VisibilityNormalizationArray,
+    VisibilityNormalizationPolynomialArray,
     check_image,
 )
 from xradio.schema.check import check_array
+from xradio.schema.dataclass import xarray_dataclass_to_array_schema
 
 REFERENCE_FREQUENCY = 1.5e9
 SHAPE_LM = (8, 6)
@@ -80,20 +96,23 @@ def make_mtmfs_image_xds(n_terms=3, frequencies=(REFERENCE_FREQUENCY,)):
     )
     sizes = dict(xds.sizes)
     for name in SKY_VERSIONS:
-        xds[name] = _image(TERMS, sizes, type="sky", units="Jy/beam")
+        xds[name] = _image(TERMS, sizes, type="sky_polynomial", units="Jy/beam")
     xds["SKY"].attrs["flag"] = "FLAG_SKY"
     xds["SKY"].attrs["beam_fit_params"] = "BEAM_FIT_PARAMS_SKY"
-    xds["FLAG_SKY"] = _image(TERMS, sizes, dtype=bool, type="flag")
+    xds["FLAG_SKY"] = _image(TERMS, sizes, dtype=bool, type="flag_polynomial")
     xds["POINT_SPREAD_FUNCTION"] = _image(
         MOMENTS,
         sizes,
-        type="point_spread_function",
+        type="point_spread_function_polynomial",
         beam_fit_params="BEAM_FIT_PARAMS_POINT_SPREAD_FUNCTION",
     )
     xds["VISIBILITY_NORMALIZATION"] = _image(
-        MOMENTS[:3], sizes, dtype=np.float64, type="visibility_normalization"
+        MOMENTS[:3],
+        sizes,
+        dtype=np.float64,
+        type="visibility_normalization_polynomial",
     )
-    xds["PRIMARY_BEAM"] = _image(TERMS, sizes, type="primary_beam")
+    xds["PRIMARY_BEAM"] = _image(TERMS, sizes, type="primary_beam_polynomial")
     xds["MASK"] = _image(CHANNELS, sizes, type="mask")
     if len(frequencies) == 1:
         for name, image_type in SPECTRAL_PRODUCTS.items():
@@ -128,6 +147,14 @@ def make_mtmfs_image_xds(n_terms=3, frequencies=(REFERENCE_FREQUENCY,)):
 
 def _messages(issues):
     return [issue.message for issue in issues]
+
+
+def _assert_dims_issue(issues, name):
+    """The issues are about the variable ``name``, and its dims among them
+    (the plain schemas also miss the ``frequency`` coordinate)."""
+    assert issues
+    assert all(issue.path[0] == ("data_vars", name) for issue in issues)
+    assert [("data_vars", name), ("dims", None)] in [issue.path for issue in issues]
 
 
 @pytest.fixture
@@ -315,7 +342,7 @@ class TestPolynomialImageSchema:
             time_polynomial=("time_polynomial", np.arange(2), attrs)
         )
         dims = ("time_polynomial",) + TERMS[1:]
-        xds["SKY_MODEL"] = _image(dims, dict(xds.sizes), type="sky")
+        xds["SKY_MODEL"] = _image(dims, dict(xds.sizes), type="sky_polynomial")
         assert not check_image(xds), str(check_image(xds))
         assert not check_array(xds.time_polynomial, TimePolynomialCoordArray)
 
@@ -357,6 +384,102 @@ class TestPolynomialImageSchema:
         issues = check_image(xds)
         assert [issue.path for issue in issues].count([("coords", dim)]) == 1
         assert f"Required coordinate '{dim}' is missing!" in _messages(issues)
+
+
+class TestPolynomialTypes:
+    """The ``*_polynomial`` types select the polynomial array schemas."""
+
+    POLYNOMIAL = {
+        "SKY_MODEL": ("sky", TERMS),
+        "FLAG_SKY": ("flag", TERMS),
+        "POINT_SPREAD_FUNCTION": ("point_spread_function", MOMENTS),
+        "PRIMARY_BEAM": ("primary_beam", TERMS),
+        "VISIBILITY_NORMALIZATION": ("visibility_normalization", MOMENTS[:3]),
+    }
+
+    @pytest.mark.parametrize("name", list(POLYNOMIAL))
+    def test_polynomial_dims_need_the_polynomial_type(self, mtmfs_xds, name):
+        """With the plain type, the plain schema is checked, which has no
+        polynomial dimension."""
+        xds = mtmfs_xds.copy()
+        xds[name].attrs["type"] = self.POLYNOMIAL[name][0]
+        _assert_dims_issue(check_image(xds), name)
+
+    @pytest.mark.parametrize("name", list(POLYNOMIAL))
+    def test_polynomial_type_needs_polynomial_dims(self, mtmfs_xds, name):
+        plain_type, dims = self.POLYNOMIAL[name]
+        plain_dims = tuple("frequency" if "frequency" in d else d for d in dims)
+        xds = mtmfs_xds.copy()
+        xds[name] = _image(
+            plain_dims,
+            dict(xds.sizes),
+            dtype=xds[name].dtype,
+            **{**xds[name].attrs, "type": plain_type + "_polynomial"},
+        )
+        issues = check_image(xds)
+        assert [issue.path for issue in issues] == [
+            [("data_vars", name), ("dims", None)]
+        ]
+        # with the plain type it conforms
+        xds[name].attrs["type"] = plain_type
+        assert not check_image(xds), str(check_image(xds))
+
+    @pytest.mark.parametrize("name", ["SKY", "FLAG_SKY", "VISIBILITY_NORMALIZATION"])
+    def test_unknown_type(self, mtmfs_xds, name):
+        """Sky images, flags and sums of weights fix their types."""
+        xds = mtmfs_xds.copy()
+        xds[name].attrs["type"] = "taylor"
+        issues = check_image(xds)
+        assert [issue.path for issue in issues] == [
+            [("data_vars", name), ("attrs", "type")]
+        ]
+        assert "selects none" in issues[0].message
+
+    @pytest.mark.parametrize("name", ["PRIMARY_BEAM", "POINT_SPREAD_FUNCTION"])
+    def test_free_types_are_plain(self, mtmfs_xds, name):
+        """The plain primary beam and point spread function take any other
+        type (such as the lower case variable name of a version), so another
+        type on polynomial dims is checked against the plain schema."""
+        xds = mtmfs_xds.copy()
+        xds[name].attrs["type"] = name.lower() + "_taylor"
+        _assert_dims_issue(check_image(xds), name)
+
+    def test_roles_select_by_type(self, mtmfs_xds):
+        """A variable that only a data group role names is checked against
+        the schema its type selects."""
+        xds = mtmfs_xds.rename_vars({"SKY_MODEL": "MODEL_TERMS"})
+        xds.attrs["data_groups"]["model"]["sky"] = "MODEL_TERMS"
+        assert not check_image(xds), str(check_image(xds))
+        xds["MODEL_TERMS"].attrs["type"] = "sky"
+        _assert_dims_issue(check_image(xds), "MODEL_TERMS")
+
+    @pytest.mark.parametrize(
+        "name,schema",
+        [
+            ("MASK", MaskArray),
+            ("VISIBILITY", VisibilityArray),
+            ("ALPHA", AlphaArray),
+        ],
+    )
+    def test_other_arrays_have_no_polynomial_dims(self, name, schema):
+        dims = [dims for dims in xarray_dataclass_to_array_schema(schema).dimensions]
+        assert dims and all("frequency" in d and "time" in d for d in dims)
+
+    def test_twins_share_their_attributes(self):
+        for plain, polynomial in [
+            (SkyArray, SkyPolynomialArray),
+            (FlagArray, FlagPolynomialArray),
+            (PrimaryBeamArray, PrimaryBeamPolynomialArray),
+            (PointSpreadFunctionArray, PointSpreadFunctionPolynomialArray),
+            (VisibilityNormalizationArray, VisibilityNormalizationPolynomialArray),
+        ]:
+            plain_attrs = xarray_dataclass_to_array_schema(plain).attributes
+            polynomial_attrs = xarray_dataclass_to_array_schema(polynomial).attributes
+            assert [a.name for a in plain_attrs] == [a.name for a in polynomial_attrs]
+            assert polynomial_attrs[0].name == "type"
+            assert polynomial_attrs[0].literal == [
+                plain_attrs[0].default + "_polynomial"
+            ]
 
 
 class TestMakeEmptyPolynomialImages:

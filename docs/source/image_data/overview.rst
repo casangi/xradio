@@ -133,6 +133,23 @@ product has exactly its own number of planes:
   the weighted moments of the point spread function and of the sum of weights
   (``VISIBILITY_NORMALIZATION``) that MT-MFS needs for its Hessian.
 
+A variable with a polynomial dimension has a type of its own, the type of the
+plain variable followed by ``_polynomial``, and its own array schema, which
+shares its attributes with the plain one:
+
+============================ ======================================= ==========================================
+Variable (and its versions)  Type with a polynomial dimension        Array schema
+============================ ======================================= ==========================================
+``SKY``                      ``sky_polynomial``                      ``SkyPolynomialArray``
+``FLAG``                     ``flag_polynomial``                     ``FlagPolynomialArray``
+``PRIMARY_BEAM``             ``primary_beam_polynomial``             ``PrimaryBeamPolynomialArray``
+``POINT_SPREAD_FUNCTION``    ``point_spread_function_polynomial``    ``PointSpreadFunctionPolynomialArray``
+``VISIBILITY_NORMALIZATION`` ``visibility_normalization_polynomial`` ``VisibilityNormalizationPolynomialArray``
+============================ ======================================= ==========================================
+
+The variables keep their names, and :py:func:`~xradio.image.schema.check_image`
+checks each one against the array schema its ``type`` selects.
+
 Both coordinates carry the ``polynomial_type`` (``"taylor"``), the
 ``reference_frequency`` ``nu_0`` and, when it is known, the bandwidth
 (``channel_width``). The
@@ -144,7 +161,9 @@ variable with a ``frequency`` dimension has all of them, so a
 frequency-resolved primary beam can sit beside the Taylor products.
 ``ALPHA``, ``ALPHA_ERROR`` and ``BETA`` need a one-channel ``frequency``
 axis. Likewise ``time_polynomial`` can take the place of ``time``, for the
-terms of a polynomial in time about a ``reference_time``.
+terms of a polynomial in time about a ``reference_time``, in the same five
+variables (with the same ``_polynomial`` types); the other variables have no
+polynomial dimension.
 
 The products use the usual data group roles: each sky image is the ``sky`` of
 its own data group, and the groups share the point spread function, primary

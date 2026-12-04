@@ -247,6 +247,54 @@ def test_create_system_calibration_xds_channel_order(
         np.testing.assert_array_equal(channels, np.arange(10))
 
 
+def test_create_system_calibration_xds_some_antennas(
+    ms_minimal_required, msv4_xdt_min, tmp_path
+):
+    """SYSCAL with rows for only some of the antennas of the partition (#701)"""
+    from xradio._utils._casacore.backend import tables
+    from xradio.measurement_set._utils._msv2.msv4_sub_xdss import (
+        create_system_calibration_xds,
+    )
+
+    msname = str(tmp_path / "syscal.ms")
+    shutil.copytree(ms_minimal_required.fname, msname)
+    kept_ids = [1, 3]
+    with tables.table(f"{msname}/SYSCAL", readonly=False, ack=False) as syscal:
+        ant_ids = syscal.getcol("ANTENNA_ID")
+        shape = syscal.getcol("TCAL_SPECTRUM").shape
+        # each row tagged with its antenna, to see which antenna it is labelled with
+        syscal.putcol(
+            "TCAL_SPECTRUM",
+            np.broadcast_to(ant_ids[:, np.newaxis, np.newaxis], shape).astype(float),
+        )
+        syscal.removerows(np.flatnonzero(~np.isin(ant_ids, kept_ids)).tolist())
+
+    ant_xds = msv4_xdt_min["antenna_xds"].ds.copy()
+    nants = len(ant_xds.antenna_name)
+    ant_xds_with_ids = ant_xds.assign_coords(
+        {"antenna_id": ("antenna_name", np.arange(0, nants))}
+    )
+
+    sys_cal_xds = create_system_calibration_xds(
+        msname, 0, msv4_xdt_min.frequency, ant_xds_with_ids, None
+    )
+
+    assert not check_dataset(sys_cal_xds, SystemCalibrationXds).issues
+    np.testing.assert_array_equal(
+        sys_cal_xds.antenna_name.values, ant_xds.antenna_name.values[kept_ids]
+    )
+    np.testing.assert_array_equal(
+        sys_cal_xds.polarization_type.values,
+        ant_xds.polarization_type.values[kept_ids],
+    )
+    np.testing.assert_array_equal(
+        sys_cal_xds.TCAL.isel(
+            time_system_cal=0, receptor_label=0, frequency_system_cal=0
+        ).values,
+        kept_ids,
+    )
+
+
 def test_create_system_calibration_xds_without_opt(
     ms_minimal_without_opt, msv4_xdt_min
 ):

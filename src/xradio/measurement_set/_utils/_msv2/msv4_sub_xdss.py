@@ -633,11 +633,25 @@ def create_system_calibration_xds(
         "frequency": ["frequency_system_cal", ["frequency_system_cal"]],
     }
 
+    # SYSCAL can have rows for only some of the antennas of the partition (VLBI
+    # arrays often measure Tsys at a few stations only). The antenna axis holds
+    # the antennas SYSCAL has, in the order of its ANTENNA_ID, as in pointing_xds.
+    ant_position = {
+        int(ant_id): position
+        for position, ant_id in enumerate(ant_xds.antenna_id.values)
+    }
+    sys_cal_ant_xds = ant_xds.isel(
+        antenna_name=[
+            ant_position[int(ant_id)]
+            for ant_id in generic_sys_cal_xds["ANTENNA_ID"].values
+        ]
+    )
+
     sys_cal_xds = xr.Dataset(attrs={"type": "system_calibration"})
     ant_borrowed_coords = {
-        "antenna_name": ant_xds.coords["antenna_name"],
-        "receptor_label": ant_xds.coords["receptor_label"],
-        "polarization_type": ant_xds.coords["polarization_type"],
+        "antenna_name": sys_cal_ant_xds.coords["antenna_name"],
+        "receptor_label": sys_cal_ant_xds.coords["receptor_label"],
+        "polarization_type": sys_cal_ant_xds.coords["polarization_type"],
     }
     sys_cal_xds = sys_cal_xds.assign_coords(ant_borrowed_coords)
     sys_cal_xds = convert_generic_xds_to_xradio_schema(

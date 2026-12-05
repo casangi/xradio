@@ -155,6 +155,41 @@ class ArraySchemaRef(ArraySchema):
     """If optional: what is the default value?"""
     docstring: str | None = None
     """Documentation string of array reference"""
+    alternatives: list[ArraySchema] | None = None
+    """Other array schemas that the data array may conform to instead of the
+    one this reference describes, or ``None``. These schemas fix the ``type``
+    attribute to values of their own (at most one may leave it free, and then
+    takes every other value), and the value of a data array's ``type``
+    attribute selects the schema it is checked against."""
+
+    def all_schemas(self) -> list[ArraySchema]:
+        """
+        The array schemas a data array may conform to: this one, then its
+        alternatives
+        """
+        return [self, *(self.alternatives or [])]
+
+    def all_dimensions(self) -> list[list[str]]:
+        """
+        Possible dimensions of the data array, under any of its schemas
+        """
+        dimensions = []
+        for schema in self.all_schemas():
+            for dims in schema.dimensions:
+                if dims not in dimensions:
+                    dimensions.append(dims)
+        return dimensions
+
+    def required_dimensions(self) -> list[str]:
+        """
+        Returns set of dimensions that is always required, under any of its
+        schemas
+        """
+
+        req_dims = set(ArraySchema.required_dimensions(self))
+        for schema in self.alternatives or []:
+            req_dims &= set(schema.required_dimensions())
+        return req_dims
 
 
 @dataclass(frozen=True)

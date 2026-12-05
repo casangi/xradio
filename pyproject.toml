@@ -51,7 +51,7 @@ test = [
     'pytest',
     'pytest-cov',
     'pytest-html',
-    'arcae>=0.5.7'
+    'arcae>=0.5.9'
 ]
 
 # casacore table access (MSv2 conversion and CASA image IO) through arcae,
@@ -66,7 +66,7 @@ casacore = [
     'numcodecs>=0.16', # see the zarr extra
     'pyarrow',
     'psutil',
-    'arcae>=0.5.7'
+    'arcae>=0.5.9'
 ]
 
 asdm = [
@@ -122,7 +122,7 @@ all = [
     'pytest',
     'pytest-cov',
     'pytest-html',
-    'arcae>=0.5.7',
+    'arcae>=0.5.9',
     'pyasdm',
     'matplotlib',
     'prettytable',

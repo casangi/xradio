@@ -149,7 +149,7 @@ def test_putcell_tiled_cell_column_other_shape(tiled_cell_table, shape):
 
 def test_putcell_tiled_shape_column(tiled_shape_table):
     """casacore cannot reshape a defined TiledShapeStMan cell: putcell raises
-    python-casacore's error (a TaQL update would abort the process); a value
+    python-casacore's error (a TaQL update would raise a TaQL error); a value
     of the cell's shape is written in place."""
     path, data = tiled_shape_table
     with tables.table(path, readonly=False) as tb:
@@ -210,6 +210,35 @@ def test_getcol_tiled_cell_column_several_rows(tiled_cell_table):
         )
         np.testing.assert_array_equal(
             tb.getcolslice("DATA", [1, 0], [4, 2]), data[:, 1:5, 0:3], strict=True
+        )
+
+
+@pytest.mark.parametrize("fixture", ["tiled_cell_table", "tiled_shape_table"])
+@pytest.mark.parametrize(
+    "blc, trc, cells",
+    [
+        ([1, -1], [4, -1], (slice(1, 5), slice(None))),
+        ([-1, 1], [-1, 2], (slice(None), slice(1, 3))),
+        ([-1, 0], [2, 3], (slice(0, 3), slice(0, 4))),
+    ],
+)
+def test_cell_slices_with_negative_corners(request, fixture, blc, trc, cells):
+    """As in python-casacore, a negative blc is the start of its axis and a
+    negative trc the end; getcolrows reads cell slices of scattered rows."""
+    path, data = request.getfixturevalue(fixture)
+    with tables.table(path) as tb:
+        np.testing.assert_array_equal(
+            tb.getcellslice("DATA", 1, blc, trc), data[1][cells], strict=True
+        )
+        np.testing.assert_array_equal(
+            tb.getcolslice("DATA", blc, trc, [], 1, 2),
+            data[(slice(1, 3),) + cells],
+            strict=True,
+        )
+        np.testing.assert_array_equal(
+            tb.getcolrows("DATA", [0, 2], blc, trc),
+            data[[0, 2]][(slice(None),) + cells],
+            strict=True,
         )
 
 
@@ -891,6 +920,8 @@ def test_unsupported_row_and_cell_increments(tmp_path):
             tb.getcolslice("A", [0], [1], rowincr=2)
         with pytest.raises(NotImplementedError):
             tb.getcolslice("A", [0], [2], inc=[2])
+        with pytest.raises(NotImplementedError):  # (a negative trc, blc > 0)
+            tb.getcolslice("A", [1], [-1])
 
 
 def test_keywords_dminfo_and_info(tmp_path):
@@ -935,7 +966,7 @@ def test_taql_with_python_values_and_table_variables(tmp_path):
     u = tables.table(path)
     with pytest.raises(NotImplementedError, match="more than one table"):
         tables.taql("SELECT FROM $t, $u")
-    with pytest.raises(RuntimeError, match="empty IN list"):
+    with pytest.raises(RuntimeError, match="Error in TaQL command"):
         tables.taql("SELECT FROM $t WHERE S IN []")
     t.close()
     u.close()

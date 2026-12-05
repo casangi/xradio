@@ -28,10 +28,9 @@ here, using two building blocks:
   supports arbitrary field names (e.g. the ``*0`` fields of per-plane beam
   records) which TaQL record literals cannot express.
 
-Caveat: casacore errors raised inside ``Table.from_taql`` abort the process
-(arcae does not convert them to Python exceptions), so callers of ``_taql``
-validate their input first. An unknown data manager type in the ``dminfo``
-of a new table aborts it too.
+casacore errors (``pyarrow.ArrowInvalid`` in arcae) of TaQL statements and of
+opening or creating tables are raised as ``RuntimeError``, as python-casacore
+raises them.
 """
 
 import copy
@@ -121,6 +120,23 @@ def _normalize_lockoptions(lockoptions):
     if lockoptions in (None, "default"):
         return "auto"
     return lockoptions
+
+
+def _cell_index(blc, trc, inc=None):
+    """The arcae index of the slice blc..trc of cells (C-order, inclusive trc,
+    steps ``inc``). As in python-casacore, a negative blc is the start of its
+    axis, and a negative trc with a blc of 0 or less the whole axis."""
+    blc, trc = np.atleast_1d(blc).tolist(), np.atleast_1d(trc).tolist()
+    inc = [1] * len(blc) if inc is None or len(inc) == 0 else list(inc)
+    index = []
+    for b, t, s in zip(blc, trc, inc, strict=True):
+        if t >= 0:
+            index.append(slice(max(int(b), 0), int(t) + 1, int(s)))
+        elif b <= 0 and s == 1:
+            index.append(slice(None))
+        else:  # (arcae needs the end of the axis)
+            raise NotImplementedError("a negative trc needs blc <= 0 and inc 1")
+    return tuple(index)
 
 
 # ---------------------------------------------------------------------------
@@ -240,7 +256,7 @@ class table:
 
     def _taql(self, command):
         """Run a TaQL command with ``$1`` bound to this table."""
-        return _at.Table.from_taql(command, tables=[self._t])
+        return _from_taql(command, [self._t])
 
     def taql(self, command, locals=None, globals=None):
         return taql(command, _depth=2)
@@ -571,10 +587,13 @@ class table:
                 raise
         return self._convert_read(data, columnname)
 
-    def getcolrows(self, columnname, rownrs):
-        """The cells of the ascending rows ``rownrs``, as getcol returns cells,
-        with one arcae read (python-casacore reads them through selectrows)."""
+    def getcolrows(self, columnname, rownrs, blc=None, trc=None):
+        """The cells of the ascending rows ``rownrs``, as getcol returns cells
+        (or their slices blc..trc, as getcolslice), with one arcae read
+        (python-casacore reads them through selectrows)."""
         index = (np.asarray(rownrs, dtype=np.int64),)
+        if blc is not None:
+            index += _cell_index(blc, trc)
         return self._convert_read(self._getcol(columnname, index), columnname)
 
     def getcolnp(self, columnname, nparray, startrow=0, nrow=-1, rowincr=1):
@@ -600,11 +619,7 @@ class table:
         return cell
 
     def getcellslice(self, columnname, rownr, blc, trc, inc=[]):  # noqa: B006
-        inc_list = list(inc) if inc is not None and len(inc) > 0 else [1] * len(blc)
-        cell_index = tuple(
-            slice(int(b), int(t) + 1, int(s))
-            for b, t, s in zip(blc, trc, inc_list, strict=True)
-        )
+        cell_index = _cell_index(blc, trc, inc)
         data = self._getcol(columnname, ([int(rownr)],) + cell_index)
         return self._convert_read(data.squeeze(axis=0), columnname)
 
@@ -613,11 +628,8 @@ class table:
             raise NotImplementedError("rowincr != 1 is not supported")
         if inc not in ([], None) and any(int(i) != 1 for i in np.atleast_1d(inc)):
             raise NotImplementedError("inc != 1 is not supported")
-        blc = np.atleast_1d(blc)
-        trc = np.atleast_1d(trc)
-        # blc/trc are C-order inclusive; build per-dimension slices after the
-        # row dimension (arcae indexes are C-order too)
-        dims = tuple(slice(int(b), int(t) + 1) for b, t in zip(blc, trc, strict=True))
+        # (arcae indexes are C-order too: the cell slices follow the row index)
+        dims = _cell_index(blc, trc)
         row_index = self._row_index(startrow, nrow)
         if row_index is None:
             row_index = (slice(0, self.nrows()),)
@@ -694,7 +706,7 @@ class table:
 
     def removerows(self, rownrs):
         rows = ", ".join(str(int(row)) for row in np.atleast_1d(rownrs))
-        if rows:  # (TaQL errors abort the process)
+        if rows:  # (TaQL rejects an empty IN list)
             self._taql(f"DELETE FROM $1 WHERE rowid() IN [{rows}]").close()
 
     def removecols(self, columnnames):
@@ -734,8 +746,8 @@ class table:
         """Raise python-casacore's error when writing ``data`` (rows first) from
         ``startrow`` would change the shape of a defined cell of a tiled column.
         casacore cannot reshape those cells (fixed shape, or TiledShapeStMan):
-        a TaQL update would abort the process and a cell-sliced write would
-        fill part of the cell."""
+        a TaQL update would fail with a TaQL error and a cell-sliced write
+        would fill part of the cell."""
         shapes = self._cell_shapes(columnname, startrow, data.shape[0])
         for offset, shape in enumerate(shapes):
             if shape is not None and tuple(shape) != data.shape[1:]:
@@ -1047,15 +1059,13 @@ class tablerow:
 
 _DOLLAR_NAME = re.compile(r"\$([A-Za-z_][A-Za-z_0-9]*)")
 
-# TaQL constructs that casacore rejects with a parse error. They must be
-# caught in Python because arcae's from_taql aborts the process on casacore
-# exceptions instead of raising.
-_EMPTY_IN_LIST = re.compile(r"\bIN\s*\[\s*\]", re.IGNORECASE)
 
-
-def _precheck_taql(command):
-    if _EMPTY_IN_LIST.search(command):
-        raise RuntimeError(f"Error in TaQL command: '{command}'\n  empty IN list")
+def _from_taql(command, tables):
+    """``Table.from_taql``, raising casacore's errors as ``RuntimeError``."""
+    try:
+        return _at.Table.from_taql(command, tables=tables)
+    except pa.ArrowInvalid as exc:
+        raise RuntimeError(str(exc)) from exc
 
 
 def taql(command, style="Python", tables=[], globals={}, locals={}, _depth=1):  # noqa: B006
@@ -1105,9 +1115,8 @@ def taql(command, style="Python", tables=[], globals={}, locals={}, _depth=1):  
         return match.group(0)
 
     command = _DOLLAR_NAME.sub(_substitute, command)
-    _precheck_taql(command)
     arcae_tables = [t._t for t in bound.values()]
-    result = _at.Table.from_taql(command, tables=arcae_tables or None)
+    result = _from_taql(command, arcae_tables or None)
     return table(_arcae_table=result)
 
 
@@ -1379,12 +1388,6 @@ def _create_table(tablename, tabledesc, nrow, dminfo):
     coldescs, deferred_keywords = _prepare_coldescs_for_json(
         _json_safe(_flatten_coldescs(tabledesc))
     )
-    # casacore's error for an unknown column of dminfo would abort the process
-    unknown = {
-        column for dm in (dminfo or {}).values() for column in dm.get("COLUMNS", [])
-    } - set(coldescs)
-    if unknown:
-        raise RuntimeError(f"Table column {sorted(unknown)[0]} is unknown")
     try:
         created = _at.Table.from_descriptor(
             tablename,

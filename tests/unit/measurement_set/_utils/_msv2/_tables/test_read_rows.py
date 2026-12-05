@@ -1009,7 +1009,7 @@ def test_read_rows_to_grid_bridge_fallback_other_shape(tmp_path):
 
 class GetcolSpy:
     """Table proxy with the read API of the arcae shim (no in-place reads) that
-    records the rows of every getcol (and getcolrows) call."""
+    records the rows of every getcol (getcolslice, getcolrows) call."""
 
     def __init__(self, tb):
         self._tb = tb
@@ -1022,9 +1022,9 @@ class GetcolSpy:
         if name != rr.ROW_READ_METHOD:
             return method
 
-        def getcolrows(col, rownrs):
+        def getcolrows(col, rownrs, *cells):
             self.rows_read.append(np.asarray(rownrs))
-            return method(col, rownrs)
+            return method(col, rownrs, *cells)
 
         return getcolrows
 
@@ -1032,13 +1032,17 @@ class GetcolSpy:
         self.rows_read.append(np.arange(startrow, startrow + nrow))
         return self._tb.getcol(col, startrow, nrow)
 
+    def getcolslice(self, col, blc, trc, inc, startrow, nrow):
+        self.rows_read.append(np.arange(startrow, startrow + nrow))
+        return self._tb.getcolslice(col, blc, trc, inc, startrow, nrow)
+
 
 def test_read_rows_to_grid_without_in_place_reads_bridges_fixed_shapes_only(
     rows_tb,
 ):
     """Without in-place reads (arcae) gaps are bridged in columns of a fixed
-    cell shape only: arcae reads a bridged gap of cells of another shape in a
-    time quadratic in the number of rows before the read fails."""
+    cell shape only: arcae's read of a bridged gap of cells of another shape
+    fails with a TypeError or IndexError, not casacore's RuntimeError."""
     tb, ref = rows_tb
     rows = np.r_[0:60, 62:130, 131:199]
     plan = rr.make_row_grid_plan(rows, np.arange(rows.size)[::-1], rows.size)
@@ -1066,21 +1070,24 @@ def test_read_rows_without_in_place_reads_bounds_every_getcol(
 ):
     """Without in-place reads (arcae) the runs are read with getcolrows calls
     (getcol calls of every run where the table has no getcolrows) of at most
-    GETCOL_MAX_BYTES of whole cells (also for a channel range), in one
-    ascending pass."""
+    GETCOL_MAX_BYTES of the cells read (of a channel range only, with sliced
+    reads), in one ascending pass."""
     tb, ref = rows_tb
     monkeypatch.setattr(rr, "GETCOL_MAX_BYTES", 7 * DATA_ROW_BYTES)
     rows = ROW_SELECTIONS["few_runs"]
     expected = ref["TSM_DATA"][rows][:, chan or slice(None)]
     spy = GetcolSpy(tb)
+    # rows of 7 whole cells per call, or of 14 cells of 3 of the 6 channels
+    step = 14 if chan is not None and rr.has_sliced_reads(spy) else 7
     out = sentinel_buffer(expected.shape, np.complex64)
     stats = rr.read_rows(spy, "TSM_DATA", rows, out, chan=chan)
     np.testing.assert_array_equal(out, expected)
     np.testing.assert_array_equal(np.concatenate(spy.rows_read), rows)
     if hasattr(tb, rr.ROW_READ_METHOD):  # one getcolrows for the runs
-        sizes = [7] * 14 + [1]
+        runs = [rows.size]
     else:
-        sizes = [7] * 5 + [2, 1] + [7] * 8 + [4, 1]
+        runs = rr.rows_to_runs(rows)[1].tolist()
+    sizes = [min(step, n - r0) for n in runs for r0 in range(0, n, step)]
     assert [c.size for c in spy.rows_read] == sizes
     assert stats["calls"] == len(spy.rows_read)
 
@@ -1339,6 +1346,10 @@ def test_has_in_place_reads(rows_tb):
     in_place = BACKEND != "arcae"
     assert rr.has_in_place_reads(tb) == rr.has_in_place_reads(tables.table) == in_place
     assert rr.backend_has_in_place_reads() == in_place
+    # both read a channel / polarization range alone; casatools does not (its
+    # getcolslice takes Fortran-order corners)
+    assert rr.has_sliced_reads(tb) and rr.has_sliced_reads(tables.table)
+    assert not rr.has_sliced_reads(type("Casatools", (), {"getcolslice": None}))
 
 
 def test_read_row_range(rows_tb):

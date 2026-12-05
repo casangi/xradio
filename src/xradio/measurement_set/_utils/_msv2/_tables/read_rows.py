@@ -32,7 +32,8 @@ Backends: python-casacore reads into the caller's buffers (``getcolnp``,
 ``getcolslicenp``) and makes reference tables of scattered rows
 (``selectrows``). The arcae shim (``casacore_from_arcae``, the default backend)
 has no ``getcolslicenp`` or ``selectrows``: there every
-call is a ``getcol`` (or a ``getcell`` for a one-row table) into a temporary
+call is a ``getcol`` (a ``getcolslice`` of a channel / polarization range, a
+``getcell`` for a one-row table) into a temporary
 that is copied into the buffer, with the same rules (ascending rows, at most
 ``max_elems`` elements per call, never the whole column), and scattered rows
 are read with one ``getcolrows`` call (a getcol of an array of row numbers)
@@ -145,6 +146,16 @@ def has_row_reads(table: Any, dst: np.ndarray, n_runs: int) -> bool:
         and dst.nbytes < n_runs * ROW_READ_MAX_RUN_BYTES
         and hasattr(table, ROW_READ_METHOD)
     )
+
+
+def has_sliced_reads(table: Any) -> bool:
+    """
+    Whether a table reads a channel / polarization range of cells alone:
+    python-casacore (``has_in_place_reads``) and the arcae shim (its
+    ``getcolslice`` and ``ROW_READ_METHOD`` take the range), not casatools
+    (whose ``getcolslice`` takes Fortran-order corners: whole cells are read).
+    """
+    return has_in_place_reads(table) or hasattr(table, ROW_READ_METHOD)
 
 
 def backend_has_in_place_reads() -> bool:
@@ -433,32 +444,41 @@ def _read_cells_getcol(
     """
     The getcol version of a getcolnp / getcolslicenp call, for tables without
     in-place reads: the rows [row0, row0 + nrow) are read with getcol calls of
-    at most GETCOL_MAX_BYTES (whole cells, also for a channel / polarization
-    range) and copied into dst. Errors are raised as RuntimeError (as casacore
-    raises them for undefined cells or cells of another shape). With ``rows``
-    (ascending, ``nrow`` of them from ``row0``), the cells of these rows are
-    read instead, with ``ROW_READ_METHOD`` calls.
+    at most GETCOL_MAX_BYTES and copied into dst. A channel / polarization
+    range is read alone (getcolslice calls) by a table with sliced reads
+    (``has_sliced_reads``), else taken from whole cells. Errors are raised as
+    RuntimeError (as casacore raises them for undefined cells or cells of
+    another shape). With ``rows`` (ascending, ``nrow`` of them from ``row0``),
+    the cells (or the range) of these rows are read instead, with
+    ``ROW_READ_METHOD`` calls.
 
     Returns
     -------
     int
         Number of getcol calls.
     """
+    sliced = slicer is not None and has_sliced_reads(table)
     try:
-        if slicer is None:
+        if slicer is None or sliced:
             cell_shape = tuple(dst.shape[1:])
         else:
             cell_shape = parse_shape_string(table.getcolshapestring(col, row0, 1)[0])
-        cells = (slice(None),) + _cell_slices(slicer, len(cell_shape))
+        cells = (slice(None),) + _cell_slices(
+            None if sliced else slicer, len(cell_shape)
+        )
         row_bytes = (int(np.prod(cell_shape, dtype=np.int64)) or 1) * dst.itemsize
         step = max(1, GETCOL_MAX_BYTES // row_bytes)
         n_calls = 0
         for r0 in range(0, nrow, step):
             n = min(step, nrow - r0)
-            if rows is None:
-                values = table.getcol(col, row0 + r0, n)
+            if rows is not None:
+                values = getattr(table, ROW_READ_METHOD)(
+                    col, rows[r0 : r0 + n], *(slicer if sliced else ())
+                )
+            elif sliced:
+                values = table.getcolslice(col, slicer[0], slicer[1], [], row0 + r0, n)
             else:
-                values = getattr(table, ROW_READ_METHOD)(col, rows[r0 : r0 + n])
+                values = table.getcol(col, row0 + r0, n)
             n_calls += 1
             if not isinstance(values, np.ndarray) or values.shape[1:] != cell_shape:
                 shape = values.shape if isinstance(values, np.ndarray) else type(values)
@@ -1200,9 +1220,9 @@ def read_rows_to_grid(
     way with getcol calls (and copies), and a temporary of several pieces
     with one ``ROW_READ_METHOD`` call of its partition rows
     (``has_row_reads``; else one call per run) instead of selectrows. No gap
-    is bridged there in a column without a fixed cell shape: arcae reads rows
-    of several cell shapes in one call as a variably shaped array before
-    failing, in a time quadratic in the number of rows.
+    is bridged there in a column without a fixed cell shape: it would save few
+    calls, and arcae's read of cells of another shape fails with a TypeError
+    or IndexError, not casacore's RuntimeError.
 
     Parameters
     ----------

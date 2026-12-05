@@ -17,18 +17,18 @@ expected_exception_msg = "Could not convert tuple"
 
 
 def test_create_weather_xds_with_asdm_empty(asdm_empty):
-    with pytest.raises(ValueError, match=expected_exception_msg):
-        create_weather_xds(asdm_empty)
+    weather_xds = create_weather_xds(asdm_empty)
+    assert weather_xds is None
 
 
 def test_create_weather_xds_with_asdm_default(asdm_with_spw_default):
-    with pytest.raises(ValueError, match=expected_exception_msg):
-        create_weather_xds(asdm_with_spw_default)
+    weather_xds = create_weather_xds(asdm_with_spw_default)
+    assert weather_xds is None
 
 
 def test_create_weather_xds_with_asdm_simple(asdm_with_spw_simple):
-    with pytest.raises(ValueError, match=expected_exception_msg):
-        create_weather_xds(asdm_with_spw_simple)
+    weather_xds = create_weather_xds(asdm_with_spw_simple)
+    assert weather_xds is None
 
 
 def test_create_weather_xds_with_asdm_antenna_station_weather(

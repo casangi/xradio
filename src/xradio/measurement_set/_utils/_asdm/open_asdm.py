@@ -19,7 +19,7 @@ def open_asdm(
     ephemeris_interpolate: bool = True,
 ) -> xr.DataTree:
     """
-    Open an ASDM (ALMA Sciende Data Model) and present it as an Xarray DataTree.
+    Open an ASDM (ALMA Science Data Model) and present it as an Xarray DataTree.
 
     The ASDM is partitioned according to the specified scheme and each
     partition is converted into a separate MSv4 (Measurement Set version 4).
@@ -29,10 +29,13 @@ def open_asdm(
     asdm_path : str
         Input ASDM path.
     partition_scheme : list[str], optional
-        List of axes to partition the data on. Default is ["fieldId"]. The
-        following partition axes are always used in addition to the ones given:
-        ["execBlockId", "dataDescriptionId", "scanIntent"]. The optional axes
-        are ["fieldId", "scanNumber", "subscanNumber", "antennaId"].
+        List of optional axes to partition the data on. ``None`` (the default)
+        uses ``["fieldId"]``. An empty list means no optional axes: partitions
+        are then defined only by the mandatory axes, so a partition can contain
+        multiple fields. The following partition axes are always used in
+        addition to the ones given: ["execBlockId", "dataDescriptionId",
+        "scanIntent"]. The optional axes are ["fieldId", "scanNumber",
+        "subscanNumber", "antennaId"].
     include_processor_types : list[str], optional
         When opening the ASDM, produce MSv4s only for partitions with these
         processor types. Possible values are (from the ASDM ProcessorType
@@ -77,7 +80,7 @@ def open_asdm(
         decreases.
     """
 
-    if not partition_scheme:
+    if partition_scheme is None:
         partition_scheme = ["fieldId"]
 
     if not include_processor_types:
@@ -99,6 +102,8 @@ def open_asdm(
         include_spectral_resolution_types,
     )
 
+    asdm_name = Path(asdm_path).name
+    msv4_name_idx_width = len(str(len(partitions) - 1))
     for msv4_idx, partition_descr in enumerate(partitions):
         xradio_logger().info(
             "Opening partition for: execBlock "
@@ -139,8 +144,8 @@ def open_asdm(
             )
             msv4_xdt = xr.DataTree()
 
-        msv4_idx = f"{msv4_idx:0>{len(str(len(partitions) - 1))}}"
-        msv4_name = f"{Path(asdm_path).name}_{msv4_idx}"
+        msv4_idx_suffix = f"{msv4_idx:0>{msv4_name_idx_width}}"
+        msv4_name = f"{asdm_name}_{msv4_idx_suffix}"
         ps_xdt[msv4_name] = msv4_xdt
 
     return ps_xdt

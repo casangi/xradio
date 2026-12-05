@@ -40,3 +40,15 @@ def test_create_pointing_xds_with_asdm_antenna_pointing(
     # The set of variables expected in this example
     for data_var in ["POINTING_BEAM", "POINTING_DISH_MEASURED"]:
         assert data_var in pointing_xds.data_vars
+
+
+def test_create_pointing_xds_with_single_sample_pointing(
+    asdm_with_single_sample_pointing,
+):
+    """A single-sample Pointing row must keep its sky-direction dimension."""
+    pointing_xds = create_pointing_xds(asdm_with_single_sample_pointing)
+    check_dataset(pointing_xds, PointingXds)
+    assert pointing_xds.sizes["time_pointing"] == 1
+    assert pointing_xds.sizes["antenna_name"] == 1
+    for data_var in ["POINTING_BEAM", "POINTING_DISH_MEASURED"]:
+        assert pointing_xds[data_var].shape == (1, 1, 2)

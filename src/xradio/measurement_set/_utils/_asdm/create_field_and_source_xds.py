@@ -1,5 +1,6 @@
-"""Create field and source metadata datasets from ASDM tables."""
+"""Create field and source xarray datasets from ASDM metadata tables."""
 
+import time
 from typing import Any
 
 import numpy as np
@@ -16,7 +17,7 @@ from xradio._utils.dict_helpers import (
     make_spectral_coord_measure_attrs,
     make_time_measure_attrs,
 )
-from xradio._utils.list_and_array import to_np_array
+from xradio._utils.list_and_array import check_if_consistent, to_np_array
 from xradio._utils.logging import xradio_logger
 from xradio.measurement_set._utils._asdm._utils.field_source import (
     get_source_direction_code,
@@ -38,7 +39,7 @@ def create_field_and_source_xds(
     partition_descr: dict[str, Any],
     spectral_window_id: int,
     is_single_dish: bool,
-    time_to_interpolate: xr.DataArray,  # | None = None,   # Needed for ephemeris/time coord
+    time_to_interpolate: xr.DataArray,  # Needed for ephemeris/time coord
     ephemeris_interpolate: bool = True,
 ) -> xr.Dataset:
     """
@@ -62,6 +63,12 @@ def create_field_and_source_xds(
     is_single_dish : bool
         If true, use the field reference direction; otherwise, use the phase
         direction.
+    time_to_interpolate : xr.DataArray
+        time array from the correlated_xds, to use when ephemeris_interpolate is
+        enabled.
+    ephemeris_interpolate: bool, optional
+        Whether to interpolate ephemeris data to the correlated_xds time
+        coordinate. True by default.
 
     Returns
     -------
@@ -73,12 +80,71 @@ def create_field_and_source_xds(
         dataset has ``type`` and ``is_ephemeris`` attributes.
     """
 
+    start_time = time.time()
+
+    xds, field_df = extract_field_info_xds_and_df(
+        asdm, partition_descr, spectral_window_id, is_single_dish
+    )
+
+    xds = _extract_source_info(xds, asdm, field_df, spectral_window_id)
+
+    xds = _extract_ephemeris_info(
+        xds, asdm, field_df, time_to_interpolate, ephemeris_interpolate
+    )
+
+    xradio_logger().debug(
+        f"create_field_and_source_xds(): execution time {time.time() - start_time:0.2f} s"
+    )
+
+    return xds
+
+
+def extract_field_info_xds_and_df(
+    asdm: pyasdm.ASDM,
+    partition_descr: dict[str, Any],
+    spectral_window_id: int,
+    is_single_dish: bool,
+) -> tuple[xr.Dataset, pd.DataFrame]:
+    """Extract field metadata for the selected partition fields.
+
+    Parameters
+    ----------
+    asdm : pyasdm.ASDM
+        ASDM object containing the Field table.
+    partition_descr : dict
+        Partition description containing the field IDs to include.
+    spectral_window_id : int
+        Spectral-window ID associated with the partition.
+    is_single_dish : bool
+        Whether to use reference directions for single-dish data.
+
+    Returns
+    -------
+    tuple of xr.Dataset and pd.DataFrame
+        Dataset containing field coordinates and center directions, plus the
+        selected Field-table rows.
+    """
     xds = xr.Dataset(attrs={"type": "field_and_source"})
 
     field_df = _read_field_table(asdm)
 
     field_id = partition_descr["fieldId"]
     field_df = field_df.loc[field_df["fieldId"].isin(field_id)]
+
+    if (field_df["numPoly"] > 1).any():
+        xradio_logger().warning(
+            "Field directions as polynomials with more than one "
+            "coefficient (numPoly > 1) are not supported. "
+            "Keeping only the first coefficient. If this is a "
+            "legitimate ASDM.Please report this as a bug/missing feature "
+        )
+        # keep only the first coefficient of the polynomial so that
+        # we can generate something in field_and_source_xds. Ordinary
+        # directions are already [ra, dec] and must be left unchanged.
+        for direction_var in ["phaseDir", "referenceDir"]:
+            field_df[direction_var] = field_df[direction_var].apply(
+                lambda x: x[0] if np.ndim(x) > 1 else x
+            )
 
     field_name = (
         field_df["fieldName"].astype("str").str.strip()
@@ -94,28 +160,52 @@ def create_field_and_source_xds(
     phase_or_reference = "REFERENCE" if is_single_dish else "PHASE"
     center_direction_dv = f"FIELD_{phase_or_reference}_CENTER_DIRECTION"
 
-    if is_single_dish:
-        # ignore the polynomial dimension
-        phase_or_ref_dir = field_df["referenceDir"].to_numpy()[0]
-    else:
-        phase_or_ref_dir = field_df["phaseDir"].to_numpy()[0]
+    center_direction = _make_field_center_direction(xds, field_df, is_single_dish)
     xds[center_direction_dv] = (
         ["field_name", "sky_dir_label"],
-        phase_or_ref_dir,
+        center_direction,
     )
-
-    direction_frame = retrieve_field_direction_frame(field_df, field_id)
+    direction_frame = [
+        retrieve_field_direction_frame(field_df, single_id) for single_id in field_id
+    ]
+    direction_frame = check_if_consistent(
+        np.array(direction_frame), "field direction code (frame)"
+    )
     xds.data_vars[center_direction_dv].attrs.update(
         make_sky_coord_measure_attrs("rad", direction_frame)
     )
 
-    xds = _extract_source_info(xds, asdm, field_df, spectral_window_id)
+    return xds, field_df
 
-    xds = _extract_ephemeris_info(
-        xds, asdm, field_df, time_to_interpolate, ephemeris_interpolate
-    )
 
-    return xds
+def _make_field_center_direction(
+    xds: xr.Dataset, field_df: pd.DataFrame, is_single_dish: bool
+) -> np.ndarray:
+    """Return field center directions as an RA/Dec array.
+
+    Parameters
+    ----------
+    xds : xr.Dataset
+        Field dataset providing the expected empty-array shape.
+    field_df : pd.DataFrame
+        Selected Field-table rows.
+    is_single_dish : bool
+        Whether to use reference rather than phase directions.
+
+    Returns
+    -------
+    np.ndarray
+        Field center directions with shape ``(field, sky direction)``.
+    """
+    direction_attribute = "referenceDir" if is_single_dish else "phaseDir"
+    center_direction = field_df[direction_attribute].to_numpy()
+    if center_direction.size > 0:
+        center_direction = np.vstack(center_direction)
+    else:
+        center_direction = np.empty(
+            xds.coords["field_name"].shape + (2,), dtype="float64"
+        )
+    return center_direction
 
 
 def _read_field_table(asdm: pyasdm.ASDM) -> pd.DataFrame:
@@ -133,7 +223,13 @@ def _read_field_table(asdm: pyasdm.ASDM) -> pd.DataFrame:
         optional attributes.
     """
 
-    sdm_field_required_attrs = ["fieldId", "fieldName", "phaseDir", "referenceDir"]
+    sdm_field_required_attrs = [
+        "fieldId",
+        "numPoly",
+        "fieldName",
+        "phaseDir",
+        "referenceDir",
+    ]
     sdm_field_optional_attrs = ["ephemerisId", "sourceId", "directionCode"]
     # sourceId is an opt attr, but so far always present in ALMA ASDMs. directionCode also seems to
     # always be present. ephemerisId is NOT always present.
@@ -187,28 +283,53 @@ def _extract_source_info(
     source_df = _read_source_table(asdm)
 
     source_id = field_df["sourceId"].unique()
+    # Intentionally take only first (and only) "timeInterval"
+    # - never seen more than one interval in the ASDM/Source table
+    # - multiple source intervals not considered in MSv4.
     source_df = source_df.loc[
         (source_df["spectralWindowId"] == spectral_window_id)
         & (source_df["sourceId"].isin(np.array(source_id)))
-    ]
+    ].drop_duplicates(subset=["sourceId", "spectralWindowId"], keep="first")
+    # align by sourceId in the field_df order, for next steps
+    source_df = pd.merge(field_df["sourceId"], source_df, on="sourceId")
+
+    if field_df["sourceId"].isnull().any():
+        raise RuntimeError(
+            "Unexpected inconsistency. sourceId is missing for some "
+            f"rows of the Field table. {spectral_window_id=}, "
+            f"{source_id=}.\n{field_df=}\n{source_df=}"
+        )
+
+    if len(source_df) != len(field_df):
+        raise RuntimeError(
+            "Unexpected inconsistency. Not all fields "
+            "have a corresponding row in the Source table. "
+            f"{spectral_window_id=}, {source_id=}.\n{field_df=}\n{source_df=}"
+        )
 
     source_name = source_df["sourceName"].to_numpy(dtype="str")
-    source_coords = {
-        "source_name": ("field_name", source_name),
-    }
+    source_coords = {"source_name": ("field_name", source_name)}
     xds = xds.assign_coords(source_coords)
 
-    source_direction = source_df["direction"].values[0]
-    source_key = (
-        source_df["sourceId"].item(),
-        source_df["timeInterval"].item(),
-        source_df["spectralWindowId"].item(),
-    )
-    direction_code = get_source_direction_code(asdm, source_key)
+    source_direction = np.vstack(source_df["direction"].to_numpy())
 
+    # Do we need all, other than to check uniqueness?
+    direction_code = []
+    for source_idx in range(len(source_direction)):
+        source_idx_index = source_df.index[source_idx]
+        source_key = (
+            source_df.at[source_idx_index, "sourceId"],
+            source_df.at[source_idx_index, "timeInterval"],
+            source_df.at[source_idx_index, "spectralWindowId"],
+        )
+        direction_code.append(get_source_direction_code(asdm, source_key))
+
+    direction_code = check_if_consistent(
+        np.array(direction_code), "source direction code (frame)"
+    )
     xds["SOURCE_DIRECTION"] = (
         ["field_name", "sky_dir_label"],
-        [[source_direction[0].get(), source_direction[1].get()]],
+        source_direction,
         make_sky_coord_measure_attrs("rad", direction_code),
     )
 
@@ -262,6 +383,7 @@ def _add_line_info(xds: xr.Dataset, source_df: pd.DataFrame) -> xr.Dataset:
     If any source row has line information, add line labels and names,
     rest frequencies, and systemic velocities as coordinates or variables.
 
+
     Parameters
     ----------
     xds : xr.Dataset
@@ -275,26 +397,21 @@ def _add_line_info(xds: xr.Dataset, source_df: pd.DataFrame) -> xr.Dataset:
         Dataset with line metadata when it is available; otherwise unchanged.
     """
 
-    line_info_available = (
-        pd.to_numeric(source_df["numLines"], errors="coerce") > 0
-    ).any()
+    max_line_info_len = int(pd.to_numeric(source_df["numLines"].fillna(0)).max())
+    line_info_available = max_line_info_len > 0
     if line_info_available:
-        line_name = (
-            source_df["transition"].explode().str.strip('"').to_numpy(dtype="str")
+        line_label = [f"{idx}" for idx in range(max_line_info_len)]
+
+        line_name = _strip_and_pad_line_values(
+            source_df["transition"], max_line_info_len
         )
-        line_name = line_name[np.newaxis, :] if line_name.ndim < 2 else line_name
-        line_label = [f"{idx}" for idx in np.arange(line_name.shape[-1])]
         line_coords = {
             "line_label": line_label,
             "line_name": (["field_name", "line_label"], line_name),
         }
         xds = xds.assign_coords(line_coords)
 
-        rest_freq = (
-            source_df["restFrequency"]
-            .explode()
-            .to_numpy(dtype="float64")[np.newaxis, :]
-        )
+        rest_freq = _pad_line_values(source_df["restFrequency"], max_line_info_len)
         frequency_frame = retrieve_source_frequency_frame(source_df)
         xds["LINE_REST_FREQUENCY"] = (
             ["field_name", "line_label"],
@@ -302,7 +419,7 @@ def _add_line_info(xds: xr.Dataset, source_df: pd.DataFrame) -> xr.Dataset:
             make_spectral_coord_measure_attrs("Hz", observer=frequency_frame),
         )
 
-        sys_vel = source_df["sysVel"].explode().to_numpy(dtype="float64")[np.newaxis, :]
+        sys_vel = _pad_line_values(source_df["sysVel"], max_line_info_len)
         xds["LINE_SYSTEMIC_VELOCITY"] = (
             ["field_name", "line_label"],
             sys_vel,
@@ -310,6 +427,71 @@ def _add_line_info(xds: xr.Dataset, source_df: pd.DataFrame) -> xr.Dataset:
         )
 
     return xds
+
+
+def _strip_and_pad_line_values(
+    values: pd.Series, max_line_info_len: int
+) -> np.ndarray[str]:
+    """Strip surrounding double quotes from line names and pad them by row.
+
+    The list-valued entries in ``values`` are expanded into a two-dimensional
+    array; missing entries and shorter rows are padded with empty strings.
+
+    Parameters
+    ----------
+    values : pd.Series
+        Per-source lists of line-name strings, or missing values.
+    max_line_info_len : int
+        Number of line columns in the output array. Rows are padded or
+        truncated to this width.
+
+    Returns
+    -------
+    np.ndarray
+        Two-dimensional array of stripped line names.
+    """
+    # use .apply(pd.Series) to expand into separate columns the elements of the line values (list)
+    # fill values are ""
+    padded_ndarray = (
+        values.apply(
+            lambda lst: (
+                [s.strip('"') for s in lst]
+                if isinstance(lst, (list, tuple, np.ndarray))
+                else []
+            )
+        )
+        .apply(pd.Series)
+        .reindex(columns=range(max_line_info_len))
+        .fillna("")
+        .to_numpy()
+    )
+    return padded_ndarray
+
+
+def _pad_line_values(
+    values: pd.Series, max_line_info_len: int
+) -> np.ndarray[np.float64]:
+    """Expand per-source numeric line values into a padded two-dimensional array.
+
+    Parameters
+    ----------
+    values : pd.Series
+        Per-source lists of numeric line values, or missing values.
+    max_line_info_len : int
+        Number of line columns in the output array. Rows are padded with
+        ``NaN`` or truncated to this width.
+
+    Returns
+    -------
+    np.ndarray
+        Two-dimensional array with missing entries padded by ``NaN``.
+    """
+    # use .apply(pd.Series) to expand into separate columns the elements of the line values (list)
+    # fill values are np.nan
+    padded_ndarray = (
+        values.apply(pd.Series).reindex(columns=range(max_line_info_len)).to_numpy()
+    )
+    return padded_ndarray
 
 
 def _extract_ephemeris_info(
@@ -356,13 +538,23 @@ def _extract_ephemeris_info(
         Dataset augmented with ephemeris-derived coordinates and variables.
     """
 
-    ephemeris_id = field_df["ephemerisId"].item()
-    if pd.isna(ephemeris_id):
+    ephemeris_id = field_df["ephemerisId"]
+    if pd.isna(ephemeris_id).all():
+        return xds
+
+    ephemeris_id = check_if_consistent(
+        ephemeris_id.to_numpy(),
+        "field ephemerisId",
+        "Multiple or mixed ephemerides per partition are not supported",
+    )
+    ephemeris_df = _read_ephemeris_table(asdm, ephemeris_id)
+    if ephemeris_df.empty:
+        xradio_logger().warning(
+            f"No ephemeris info for the ephemeris id: {ephemeris_id}. "
+        )
         return xds
 
     xds.attrs["type"] = "field_and_source_ephemeris"
-
-    ephemeris_df = _read_ephemeris_table(asdm, ephemeris_id)
 
     xds = _add_coord_ephemeris_time(xds, ephemeris_df)
 

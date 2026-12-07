@@ -21,6 +21,7 @@ from xradio.measurement_set._utils._msv2._tables.table_lock_file import (
     table_fingerprint,
     table_nrows,
     tables_state,
+    tables_state_within,
 )
 
 KEY_COLUMNS = (
@@ -504,6 +505,43 @@ def test_tables_state(ms_copy):
     assert tables_state(paths)[0] != written[0]
     os.remove(os.path.join(field, "table.lock"))
     assert tables_state(paths) is None
+
+
+def test_tables_state_of_key_columns(ms_copy):
+    """With key columns of a table whose data managers are memoised for its
+    state, tables_state has only its lock file data, table.dat and the files
+    of their data managers (entries of its state with all files): a change
+    of another data file keeps it (the fingerprint for these key columns
+    does not see it either), one of their files or of table.dat changes it;
+    without memoised data managers, all files."""
+    msname = ms_copy("dense")
+    key_columns = {msname: KEY_COLUMNS}
+    table_lock_file.DATA_MANAGERS_MEMO.clear()
+    everything = tables_state((msname,))
+    assert tables_state((msname,), key_columns) == everything
+    fingerprint = table_fingerprint(msname, KEY_COLUMNS)  # (memoises them)
+    state = tables_state((msname,), key_columns)
+    key_files = sorted(
+        name for dm in fingerprint["key_dms"].values() for name in dm["files"]
+    )
+    assert [entry[0] for entry in state[0][1:]] == ["table.dat"] + key_files
+    assert tables_state_within(state, everything)
+    assert not tables_state_within(everything, state)
+
+    def touch(name):
+        path = os.path.join(msname, name)
+        stat = os.stat(path)
+        os.utime(path, ns=(stat.st_atime_ns, stat.st_mtime_ns + 10**9))
+
+    touch(min(set(table_fingerprint(msname)["files"]) - set(key_files)))
+    assert tables_state((msname,), key_columns) == state
+    assert table_fingerprint(msname, KEY_COLUMNS) == fingerprint
+    assert tables_state_within(state, tables_state((msname,)))
+    touch(key_files[0])
+    changed = tables_state((msname,), key_columns)
+    assert changed != state
+    touch("table.dat")
+    assert tables_state((msname,), key_columns) not in (state, changed)
 
 
 def test_history_nrows(ms_copy):

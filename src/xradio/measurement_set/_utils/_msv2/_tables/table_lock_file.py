@@ -26,7 +26,7 @@ import dataclasses
 import os
 import struct
 import threading
-from collections.abc import Iterable, Mapping
+from collections.abc import Collection, Iterable, Mapping
 from contextlib import ExitStack
 from typing import Any
 
@@ -204,7 +204,10 @@ def read_table_lock(table_path: str) -> TableLockInfo | None:
     return parse_sync_data(content)
 
 
-def tables_state(table_paths: Iterable[str]) -> tuple | None:
+def tables_state(
+    table_paths: Iterable[str],
+    key_columns: Mapping[str, Collection[str]] | None = None,
+) -> tuple | None:
     """
     The state on disk of tables, which a flushed write of any of them
     changes, as any change of their files: per table, the synchronization
@@ -212,6 +215,13 @@ def tables_state(table_paths: Iterable[str]) -> tuple | None:
     other ``table.*`` files (``table.dat``, ``table.info`` and the files of
     its data managers), or None if it does not exist. None if the lock file
     of a table cannot be read.
+
+    Of a table with ``key_columns`` (by path) whose data managers are in
+    DATA_MANAGERS_MEMO for its state (``_data_managers_key``), only
+    ``table.dat`` and the files of the data managers of these columns: what
+    the fingerprint of the table for these key columns is made of
+    (``_make_fingerprint``). Its entries are then some of those of its state
+    with all its files (``tables_state_within``).
     """
     state = []
     for path in table_paths:
@@ -226,6 +236,17 @@ def tables_state(table_paths: Iterable[str]) -> tuple | None:
         if lock is None or not lock.lock_ok:
             return None
         files = [lock]
+        columns = (key_columns or {}).get(path)
+        dms = None
+        if columns is not None:
+            dms = DATA_MANAGERS_MEMO.get(_data_managers_key(path, lock))
+        if dms is not None:
+            names = ["table.dat"] + [
+                name
+                for _, _, seqnr, dm_columns in dms
+                if set(dm_columns) & set(columns)
+                for name in _data_manager_file_names(names, seqnr)
+            ]
         for name in names:
             if name.startswith("table.") and name != LOCK_FILE:
                 try:
@@ -235,6 +256,17 @@ def tables_state(table_paths: Iterable[str]) -> tuple | None:
                 files.append((name, stat.st_ino, stat.st_size, stat.st_mtime_ns))
         state.append(tuple(files))
     return tuple(state)
+
+
+def tables_state_within(part: tuple, whole: tuple) -> bool:
+    """Whether every entry of every table of a ``tables_state`` (``part``,
+    e.g. of key columns) is one of those of the same table in another
+    (``whole``, e.g. with all files): the files that both have were as in
+    ``whole`` when ``part`` was taken."""
+    return len(part) == len(whole) and all(
+        p == w or (p is not None and w is not None and all(e in w for e in p))
+        for p, w in zip(part, whole, strict=True)
+    )
 
 
 def ms_tables_state(ms_path: str) -> tuple | None:
@@ -420,6 +452,20 @@ def _data_managers_key(table_path: str, lock: TableLockInfo) -> tuple | None:
     )
 
 
+def _data_manager_file_names(file_names: Iterable[str], seqnr: int | None) -> list[str]:
+    """The files of a data manager among ``file_names``, sorted:
+    ``table.f<SEQNR>``, ``table.f<SEQNR>i`` and ``table.f<SEQNR>_*`` (e.g.
+    ``table.f3_TSM0``); none if ``seqnr`` is None."""
+    if seqnr is None:
+        return []
+    prefix = f"table.f{seqnr}"
+    return sorted(
+        name
+        for name in file_names
+        if name in (prefix, prefix + "i") or name.startswith(prefix + "_")
+    )
+
+
 def _file_stats(table_path: str, names: list[str]) -> dict[str, list[int]]:
     stats = {}
     for name in names:
@@ -456,13 +502,7 @@ def data_manager_files(
         return {}
     if file_names is None:
         file_names = os.listdir(table_path)
-    prefix = f"table.f{seqnr}"
-    names = sorted(
-        name
-        for name in file_names
-        if name in (prefix, prefix + "i") or name.startswith(prefix + "_")
-    )
-    return _file_stats(table_path, names)
+    return _file_stats(table_path, _data_manager_file_names(file_names, seqnr))
 
 
 # The types of tables whose rows live in other tables (table.dat)

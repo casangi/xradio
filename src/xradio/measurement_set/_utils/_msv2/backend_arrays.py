@@ -104,6 +104,7 @@ from xradio.measurement_set._utils._msv2._tables.table_lock_file import (
     followed_ms_fingerprint,
     read_table_lock,
     tables_state,
+    tables_state_within,
 )
 from xradio.measurement_set._utils._msv2._tables.table_query import open_table_ro
 from xradio.measurement_set._utils._msv2.backend_errors import (
@@ -566,11 +567,12 @@ def keys_token(ms_path: str, main_table: Any = None) -> str | None:
     own, e.g. forwarded to another MS). ``main_table``: MAIN, already opened
     (its data managers are taken from it, see followed_table_fingerprint).
     Memoised by the state on disk of the tables it describes
-    (``tables_state``, of tables with readable lock files).
+    (``tables_state``, of tables with readable lock files; of MAIN, that of
+    the data managers of its ROW_KEY_COLUMNS once they are memoised).
     """
-    state = tables_state(
-        (ms_path, *(os.path.join(ms_path, name) for name in FINGERPRINT_SUBTABLES))
-    )
+    paths = (ms_path, *(os.path.join(ms_path, name) for name in FINGERPRINT_SUBTABLES))
+    key_columns = {ms_path: ROW_KEY_COLUMNS}
+    state = tables_state(paths, key_columns)
     key = None if state is None else (ms_path, state)
     memoised = KEYS_TOKEN_MEMO.get(key, False)
     if memoised is not False:
@@ -590,9 +592,17 @@ def keys_token(ms_path: str, main_table: Any = None) -> str | None:
         text = json.dumps(fingerprint, sort_keys=True, default=str)
         token = hashlib.blake2b(text.encode(), digest_size=16).hexdigest()
     if key is not None:
-        if len(KEYS_TOKEN_MEMO) >= KEYS_TOKEN_MEMO_MAX_ENTRIES:
+        keys = [key]
+        # (a state taken before the fingerprint memoised MAIN's data managers
+        # has all MAIN's files: the token is also that of the state of its key
+        # data managers' files that the next calls take, while they are as in it)
+        after = tables_state(paths, key_columns)
+        if after is not None and after != state and tables_state_within(after, state):
+            keys.append((ms_path, after))
+        if len(KEYS_TOKEN_MEMO) + len(keys) > KEYS_TOKEN_MEMO_MAX_ENTRIES:
             KEYS_TOKEN_MEMO.clear()
-        KEYS_TOKEN_MEMO[key] = token
+        for memo_key in keys:
+            KEYS_TOKEN_MEMO[memo_key] = token
     return token
 
 
@@ -814,7 +824,7 @@ class _KeptMainTables:
     The MAIN tables of MSs kept open between the reads of this process, with
     arcae: the tiles a read loads serve the next reads of the MS (arcae's
     tile caches, per instance and storage manager), and a read opens no
-    table. One handle per MS, used while MAIN's state on disk
+    table. One handle per path of an MS, used while MAIN's state on disk
     (``_main_state``) is that of its open: closed, once its reads end, when a
     read sees that it changed, when a read with it fails, and when more than
     ``max_tables`` are kept (the least recently used). Not with
@@ -853,7 +863,7 @@ class _KeptMainTables:
             with open_table_ro(ms_path) as table:
                 yield table
             return
-        key = os.path.realpath(ms_path)
+        key = ms_path
         with self._lock:
             entry = self._entries.get(key)
             if entry is not None and entry.state != state:
@@ -1178,7 +1188,7 @@ class PartitionIndex:
     baseline) index of every row is taken from the per-process memo
     (``INDEX_MEMO``), or rebuilt from the MS (``calc_indx_for_row_split``, the
     converter's own) and checked against the shape and token. Pickles to
-    these fields only.
+    these fields only (not its memo key, made by every process).
 
     Parameters
     ----------
@@ -1216,6 +1226,7 @@ class PartitionIndex:
         "keys_token",
         "grouping",
         "scheme",
+        "_memo_key",
     )
 
     def __init__(
@@ -1239,6 +1250,7 @@ class PartitionIndex:
         self.keys_token = None if keys_token is None else str(keys_token)
         self.grouping = tuple((str(key), value) for key, value in grouping)
         self.scheme = tuple(str(key) for key in scheme)
+        self._memo_key = None
         if len(self.shape) != 2:
             raise ValueError(f"A (time, baseline) shape is expected, got {shape}")
 
@@ -1292,9 +1304,12 @@ class PartitionIndex:
         return index
 
     def __getstate__(self) -> dict:
-        return {name: getattr(self, name) for name in self.__slots__}
+        return {
+            name: getattr(self, name) for name in self.__slots__ if name != "_memo_key"
+        }
 
     def __setstate__(self, state: dict) -> None:
+        self._memo_key = None
         for name, value in state.items():
             setattr(self, name, value)
 
@@ -1304,13 +1319,16 @@ class PartitionIndex:
         return int(self.lengths.sum())
 
     def memo_key(self) -> tuple:
-        """Key of the index in INDEX_MEMO."""
-        return (
-            os.path.realpath(self.ms_path),
-            self.main_nrows,
-            _runs_digest(self.starts, self.lengths),
-            self.token,
-        )
+        """Key of the index in INDEX_MEMO (made once per process: the real
+        path of the MS and a digest of the rows, which every read uses)."""
+        if self._memo_key is None:
+            self._memo_key = (
+                os.path.realpath(self.ms_path),
+                self.main_nrows,
+                _runs_digest(self.starts, self.lengths),
+                self.token,
+            )
+        return self._memo_key
 
     def entry(self) -> _IndexEntry:
         """The index of the rows (from the memo, or rebuilt from the MS: once,

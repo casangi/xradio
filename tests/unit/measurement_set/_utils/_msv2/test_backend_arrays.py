@@ -692,6 +692,22 @@ def test_read_plans_are_kept_by_the_index(backend_ms, monkeypatch, variant):
     assert len(planned) == 3 and len(entry.plans) == 1
 
 
+def test_memo_key_of_a_partition_index_is_made_once(backend_ms, monkeypatch):
+    """The INDEX_MEMO key of a partition index is made at its first use and
+    kept, not pickled: every process makes its own."""
+    lazy, _, _ = lazy_and_reference(backend_ms("dense"), 0)
+    index = lazy["VISIBILITY"]._data.array.index
+    key = index.memo_key()
+    monkeypatch.setattr(
+        backend_arrays.os.path, "realpath", lambda path: pytest.fail(path)
+    )
+    assert index.memo_key() is key
+    copied = pickle.loads(pickle.dumps(index))
+    assert "_memo_key" not in index.__getstate__() and copied._memo_key is None
+    monkeypatch.undo()
+    assert copied.memo_key() == key
+
+
 def test_main_kept_open_between_reads(ms_copy, monkeypatch):
     """With arcae, the reads of an MS share one MAIN handle (KEPT_MAIN) while
     the lock file of MAIN shows no change: after a flushed write of a data
@@ -1629,7 +1645,10 @@ def test_keys_token_is_memoised_by_the_state_of_the_tables(ms_copy, monkeypatch)
     """keys_token computes the fingerprint once per state of the tables on
     disk (KEYS_TOKEN_MEMO): again after a flushed write of any of them, and
     after a change of a data file that the lock file does not show; the
-    memoised token is that of a fingerprint computed anew."""
+    memoised token is that of a fingerprint computed anew. A write of a MAIN
+    column that is not a key column changes the state, not the token: once
+    computed, it is also kept for the state of the files of MAIN's key
+    columns, which the next calls take."""
     msname = os.path.abspath(ms_copy("dense"))
     computed = []
     followed_ms_fingerprint = backend_arrays.followed_ms_fingerprint
@@ -1651,7 +1670,12 @@ def test_keys_token_is_memoised_by_the_state_of_the_tables(ms_copy, monkeypatch)
     data_file = os.path.join(msname, "FIELD", "table.f0")
     stat = os.stat(data_file)
     os.utime(data_file, ns=(stat.st_atime_ns, stat.st_mtime_ns + 10**9))
-    assert backend_arrays.keys_token(msname) != changed and len(computed) == 4
+    touched = backend_arrays.keys_token(msname)
+    assert touched != changed and len(computed) == 4
+    with tables.table(msname, readonly=False, ack=False) as t:
+        t.putcol("DATA", t.getcol("DATA") * 2)
+    assert backend_arrays.keys_token(msname) == touched and len(computed) == 5
+    assert backend_arrays.keys_token(msname) == touched and len(computed) == 5
 
 
 def _partition_of(msname, scheme, **keys):

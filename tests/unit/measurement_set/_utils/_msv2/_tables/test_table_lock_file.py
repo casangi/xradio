@@ -448,6 +448,42 @@ def test_followed_ms_fingerprint_with_the_opened_main_table(ms_copy):
         )
 
 
+def test_fingerprint_memoises_the_data_managers(ms_copy, monkeypatch):
+    """With readable lock files, the fingerprint of tables unchanged on disk
+    opens no table (their data managers from DATA_MANAGERS_MEMO) and equals
+    the one of opened tables; a new column is seen; the memo is bounded."""
+    msname = ms_copy("dense")
+    memo = table_lock_file.DATA_MANAGERS_MEMO
+    opened = []
+    open_table_ro = table_lock_file.open_table_ro
+
+    def spy(path):
+        opened.append(path)
+        return open_table_ro(path)
+
+    monkeypatch.setattr(table_lock_file, "open_table_ro", spy)
+    first = ms_fingerprint(msname, KEY_COLUMNS)
+    assert len(opened) == 4
+    opened.clear()
+    assert ms_fingerprint(msname, KEY_COLUMNS) == first and opened == []
+    memo.clear()
+    assert ms_fingerprint(msname, KEY_COLUMNS) == first and len(opened) == 4
+    field = os.path.join(msname, "FIELD")
+    with tables.table(field, readonly=False, ack=False) as table:
+        table.addcols(tables.maketabdesc([tables.makescacoldesc("XR_EXTRA", 0.0)]))
+    opened.clear()
+    after = ms_fingerprint(msname, KEY_COLUMNS)
+    assert opened == [field]
+    assert after["FIELD"]["dms"] != first["FIELD"]["dms"]
+    assert {k: v for k, v in after.items() if k != "FIELD"} == {
+        k: v for k, v in first.items() if k != "FIELD"
+    }
+    monkeypatch.setattr(memo, "max_entries", 2)
+    memo.clear()
+    ms_fingerprint(msname, KEY_COLUMNS)
+    assert len(memo) == 2
+
+
 def test_history_nrows(ms_copy):
     msname = ms_copy("dense")
     with tables.table(os.path.join(msname, "HISTORY"), ack=False) as history:

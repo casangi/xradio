@@ -21,9 +21,11 @@ The stat of ``table.lock`` itself is never used: lock requests rewrite its
 first bytes.
 """
 
+import collections
 import dataclasses
 import os
 import struct
+import threading
 from collections.abc import Mapping
 from contextlib import ExitStack
 from typing import Any
@@ -44,6 +46,8 @@ _AIPSIO_MAGIC = 0xBEBEBEBE
 # table.lock files are read up to this size (the sync data of a table with
 # 10,000 data managers is about 40 kB)
 _MAX_LOCK_FILE_BYTES = 1 << 20
+# Entries of DATA_MANAGERS_MEMO (the tables of the MSs read in a process)
+DATA_MANAGERS_MEMO_MAX_ENTRIES = 256
 
 
 @dataclasses.dataclass(frozen=True)
@@ -286,6 +290,81 @@ def data_managers(table) -> list[list]:
     return found
 
 
+class _DataManagersMemo:
+    """
+    Per-process LRU memo of the data managers of tables (``data_managers``),
+    keyed by the state of a table on disk (``_data_managers_key``), so that
+    the fingerprint of tables with readable lock files opens no table while
+    they do not change; at most ``max_entries``. Renewed (empty, with a new
+    lock) in a fork child.
+    """
+
+    def __init__(self, max_entries: int):
+        self.max_entries = int(max_entries)
+        self.reset_after_fork()
+
+    def reset_after_fork(self) -> None:
+        self._lock = threading.Lock()
+        self._entries: collections.OrderedDict[tuple, list[list]] = (
+            collections.OrderedDict()
+        )
+
+    def get(self, key: tuple | None) -> list[list] | None:
+        """A copy of the data managers of ``key``, None if not memoised."""
+        with self._lock:
+            found = None if key is None else self._entries.get(key)
+            if found is None:
+                return None
+            self._entries.move_to_end(key)
+        return [[*dm[:3], list(dm[3])] for dm in found]
+
+    def put(self, key: tuple | None, dms: list[list]) -> None:
+        if key is None:
+            return
+        with self._lock:
+            self._entries[key] = [[*dm[:3], list(dm[3])] for dm in dms]
+            self._entries.move_to_end(key)
+            while len(self._entries) > self.max_entries:
+                self._entries.popitem(last=False)
+
+    def clear(self) -> None:
+        with self._lock:
+            self._entries.clear()
+
+    def __len__(self) -> int:
+        return len(self._entries)
+
+
+DATA_MANAGERS_MEMO = _DataManagersMemo(DATA_MANAGERS_MEMO_MAX_ENTRIES)
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=DATA_MANAGERS_MEMO.reset_after_fork)
+
+
+def _data_managers_key(table_path: str, lock: TableLockInfo) -> tuple | None:
+    """
+    The state on disk of a table with a readable lock file, for
+    DATA_MANAGERS_MEMO: its path, the stat of its ``table.dat`` (which holds
+    the data managers and the column descriptions), and the modify and table
+    change counters of its lock file (every flushed write changes the
+    former, every new, removed or renamed column the latter). None if
+    ``table.dat`` cannot be stat'ed.
+    """
+    try:
+        stat = os.stat(os.path.join(table_path, "table.dat"))
+    except OSError:
+        return None
+    return (
+        table_path,
+        stat.st_dev,
+        stat.st_ino,
+        stat.st_size,
+        stat.st_mtime_ns,
+        lock.modify_counter,
+        lock.table_change_counter,
+    )
+
+
 def _file_stats(table_path: str, names: list[str]) -> dict[str, list[int]]:
     stats = {}
     for name in names:
@@ -415,7 +494,11 @@ def followed_table_fingerprint(
         The table, already opened (e.g. by the read that the fingerprint is
         checked for): its data managers are taken from it instead of a new
         open if the lock file is readable (otherwise the table is opened and
-        re-synchronized here, as without it).
+        re-synchronized here, as without it). With a readable lock file, the
+        data managers of a table whose state on disk is unchanged are taken
+        from DATA_MANAGERS_MEMO, without either: those on disk (a table this
+        process holds open for writing may have columns that it has not
+        flushed yet; its lock file data do not show their writes either).
 
     Returns
     -------
@@ -429,14 +512,20 @@ def followed_table_fingerprint(
         return None, None
     lock = read_table_lock(table_path)
     lock_ok = lock is not None and lock.lock_ok
-    with casatools_serialized(), ExitStack() as stack:
-        if table is None or not lock_ok:
-            table = stack.enter_context(open_table_ro(table_path))
-        if not lock_ok:
-            # (the rows of this process if it holds the table's write lock)
-            resync_unless_write_locked(table)
-        nrows = int(lock.nrrow) if lock_ok else int(table.nrows())
-        dms = data_managers(table)
+    memo_key = _data_managers_key(table_path, lock) if lock_ok else None
+    dms = DATA_MANAGERS_MEMO.get(memo_key)
+    if dms is None:
+        with casatools_serialized(), ExitStack() as stack:
+            if table is None or not lock_ok:
+                table = stack.enter_context(open_table_ro(table_path))
+            if not lock_ok:
+                # (the rows of this process if it holds the table's write lock)
+                resync_unless_write_locked(table)
+            nrows = int(lock.nrrow) if lock_ok else int(table.nrows())
+            dms = data_managers(table)
+        DATA_MANAGERS_MEMO.put(memo_key, dms)
+    else:
+        nrows = int(lock.nrrow)
     fingerprint = _make_fingerprint(
         table_path, key_columns, lock if lock_ok else None, nrows, dms
     )

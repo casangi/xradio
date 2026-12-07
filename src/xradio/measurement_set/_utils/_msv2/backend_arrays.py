@@ -147,6 +147,10 @@ CHANNEL_SLICE_MIN_CACHE_MIB = 16
 # Bound of the per-process memo of partition indices (bytes of index arrays).
 # The most recently used index is always kept.
 INDEX_MEMO_MAX_BYTES = 256 * 2**20
+# Bound of the read plans an index keeps (``PartitionIndex.read_plan``), as a
+# multiple of its bytes: those of every time block of the grid, for one
+# selection of baselines, take about twice them (32 bytes per row).
+READ_PLANS_MAX_FACTOR = 4
 # Number of locks that serialize the rebuilds of indices (by key hash), so
 # that threads reading one partition rebuild its index once
 INDEX_BUILD_LOCKS = 64
@@ -327,15 +331,6 @@ def is_range(selected: np.ndarray) -> bool:
     return (
         selected.size == 0 or int(selected[-1]) - int(selected[0]) + 1 == selected.size
     )
-
-
-def pad_cells_without_rows(grid: np.ndarray, plan: Any, pad: Any) -> None:
-    """Set the cells of a (time, baseline) ``grid`` that receive no row of
-    ``plan`` (``RowGridPlan``) to ``pad``."""
-    missing = np.ones(plan.ncells, dtype=bool)
-    missing[plan.gidx] = False
-    t, b = np.divmod(np.flatnonzero(missing), grid.shape[1])
-    grid[t, b] = pad
 
 
 def take_from_block(
@@ -961,7 +956,8 @@ class _IndexEntry:
     time index t, the first position of that order with a time index >= t.
     Also the grid's unique times (Unix seconds) and the antennas of its
     baselines, against which a read checks the rows it reads (None: not
-    checked, for indices made without them in tests).
+    checked, for indices made without them in tests), and the read plans
+    made with it (``PartitionIndex.read_plan``).
     """
 
     __slots__ = (
@@ -974,6 +970,9 @@ class _IndexEntry:
         "baseline_ant1",
         "baseline_ant2",
         "nbytes",
+        "plans",
+        "plans_nbytes",
+        "plans_lock",
     )
 
     def __init__(
@@ -1023,6 +1022,57 @@ class _IndexEntry:
             )
             if values is not None
         )
+        self.plans: dict[tuple, _ReadPlan] = {}
+        self.plans_nbytes = 0
+        self.plans_lock = threading.Lock()
+
+    def keep_read_plan(self, key: tuple, plan: "_ReadPlan") -> None:
+        """Keep a read plan made with the index: all are dropped when they
+        would take more than READ_PLANS_MAX_FACTOR times the index's bytes."""
+        limit = READ_PLANS_MAX_FACTOR * self.nbytes
+        if plan.nbytes > limit:
+            return
+        with self.plans_lock:
+            if self.plans_nbytes + plan.nbytes > limit:
+                self.plans.clear()
+                self.plans_nbytes = 0
+            old = self.plans.pop(key, None)  # (made by another read meanwhile)
+            if old is not None:
+                self.plans_nbytes -= old.nbytes
+            self.plans[key] = plan
+            self.plans_nbytes += plan.nbytes
+
+
+class _ReadPlan:
+    """
+    The rows of a (time, baseline) selection of a partition
+    (``PartitionIndex.read_plan``): their ``RowGridPlan`` on the grid of the
+    selection, their positions in the index, and the (time, baseline) cells
+    of that grid without a row (None if every cell has one). Read-only:
+    shared by the reads of the selection.
+    """
+
+    __slots__ = ("grid", "positions", "cells_without_rows", "nbytes")
+
+    def __init__(self, grid: Any, positions: np.ndarray, n_baselines: int):
+        self.grid, self.positions = grid, positions
+        self.cells_without_rows = None
+        if not grid.grid_is_full:
+            without = np.ones(grid.ncells, dtype=bool)
+            without[grid.gidx] = False
+            self.cells_without_rows = np.divmod(np.flatnonzero(without), n_baselines)
+        arrays = [
+            grid.rows,
+            grid.gidx,
+            grid.direct_offsets,
+            grid.direct_lengths,
+            grid.scatter_idx,
+            positions,
+            *(self.cells_without_rows or ()),
+        ]
+        self.nbytes = sum(values.nbytes for values in arrays)
+        for values in arrays:
+            values.flags.writeable = False
 
 
 class _IndexMemo:
@@ -1613,6 +1663,33 @@ class PartitionIndex:
         cells = time_cell * baselines.size + baseline_cell
         return entry.rows[pos], cells, pos
 
+    def read_plan(
+        self, times: np.ndarray, baselines: np.ndarray, entry: _IndexEntry
+    ) -> _ReadPlan:
+        """
+        The rows of the times ``times`` and baselines ``baselines`` of the grid
+        (``select_outer``) planned for a read into the grid of the selection
+        (``make_row_grid_plan``). Kept by the index ``entry`` for ranges of
+        times and baselines (those of the blocks of the lazy arrays): the
+        reads of the channel and polarization blocks of a (time, baseline)
+        block, and of every column, share one plan.
+        """
+        key = None
+        if times.size and baselines.size and is_range(times) and is_range(baselines):
+            key = (int(times[0]), times.size, int(baselines[0]), baselines.size)
+            plan = entry.plans.get(key)
+            if plan is not None:
+                return plan
+        rows, cells, positions = self.select_outer(times, baselines, entry)
+        plan = _ReadPlan(
+            make_row_grid_plan(rows, cells, times.size * baselines.size),
+            positions,
+            baselines.size,
+        )
+        if key is not None:
+            entry.keep_read_plan(key, plan)
+        return plan
+
 
 # --- the lazy data variables --------------------------------------------------
 
@@ -1923,7 +2000,7 @@ class MSv2MainColumnArray(MSv2BackendArray):
     def _read_cells(
         self,
         table: Any,
-        plan: Any,
+        plan: _ReadPlan,
         grid_shape: tuple[int, int],
         ranges: tuple[tuple[int, int], tuple[int, int]],
         out: np.ndarray | None = None,
@@ -1939,13 +2016,13 @@ class MSv2MainColumnArray(MSv2BackendArray):
         (c0, c1), (p0, p1) = ranges
         shape = tuple(grid_shape) + (c1 - c0, p1 - p0)
         grid = np.empty(shape, dtype=self.grid_dtype) if out is None else out
-        if not plan.grid_is_full:
-            pad_cells_without_rows(grid, plan, get_pad_value(self.grid_dtype))
-        if plan.rows.size:
+        if plan.cells_without_rows is not None:
+            grid[plan.cells_without_rows] = get_pad_value(self.grid_dtype)
+        if plan.grid.rows.size:
             read_rows_to_grid(
                 table,
                 self.col,
-                plan,
+                plan.grid,
                 grid,
                 chan=slice(c0, c1),
                 pol=slice(p0, p1),
@@ -2135,23 +2212,18 @@ class MSv2MainColumnArray(MSv2BackendArray):
                     step = max(1, SUB_BLOCK_BYTES // (n_baselines * cell_bytes))
                     for p0 in range(0, times.size, step):
                         sub_times = times[p0 : p0 + step]
-                        rows, cells, positions = self.index.select_outer(
-                            sub_times, baselines, entry
-                        )
-                        if rows.size and check_keys:
-                            moved = self.index.rows_moved(table, rows, positions, entry)
+                        plan = self.index.read_plan(sub_times, baselines, entry)
+                        if plan.grid.rows.size and check_keys:
+                            moved = self.index.rows_moved(
+                                table, plan.grid.rows, plan.positions, entry
+                            )
                             if moved:
                                 return None, moved
-                        del positions
-                        plan = make_row_grid_plan(
-                            rows, cells, sub_times.size * n_baselines
-                        )
-                        del rows, cells
                         if cell_ranges is None:
                             grid = read_grid(
                                 table,
                                 self.col,
-                                plan,
+                                plan.grid,
                                 (sub_times.size, n_baselines) + self.cell_shape,
                                 self.grid_dtype,
                                 transform=self.transform,

@@ -646,6 +646,52 @@ def test_sliced_reads_of_ranges_go_into_the_result(backend_ms, monkeypatch, vari
             assert (taken == []) == bool(direct and sliced), (name, sel)
 
 
+@pytest.mark.parametrize("variant", ["dense", "sparse_dup"])
+def test_read_plans_are_kept_by_the_index(backend_ms, monkeypatch, variant):
+    """The reads of the channel and polarization blocks of a (time, baseline)
+    block, of every column, share one read plan, kept (read-only) by the
+    index of the partition; other selections of times or baselines than
+    ranges are planned per read; the plans are dropped when they would take
+    more than READ_PLANS_MAX_FACTOR times the bytes of the index."""
+    lazy, reference, _ = lazy_and_reference(backend_ms(variant), 0)
+    planned = []
+    make_row_grid_plan = backend_arrays.make_row_grid_plan
+
+    def spy(*args, **kwargs):
+        planned.append(args[2])
+        return make_row_grid_plan(*args, **kwargs)
+
+    monkeypatch.setattr(backend_arrays, "make_row_grid_plan", spy)
+    selections = (
+        {"frequency": slice(0, 4)},
+        {"frequency": slice(4, 9), "polarization": slice(1, 2)},
+        {},
+    )
+    for sel in selections:
+        for name in ("VISIBILITY", "FLAG", "UVW"):
+            own = {dim: k for dim, k in sel.items() if dim in lazy[name].dims}
+            assert_same_values(
+                lazy[name].isel(own).values, reference[name].isel(own).values, sel
+            )
+    entry = lazy["VISIBILITY"]._data.array.index.entry()
+    assert len(planned) == 1 and len(entry.plans) == 1
+    (plan,) = entry.plans.values()
+    assert not plan.grid.rows.flags.writeable and not plan.positions.flags.writeable
+    assert entry.plans_nbytes == plan.nbytes
+    assert (plan.cells_without_rows is None) == plan.grid.grid_is_full
+    sel = {"time": [0, 2]}
+    assert_same_values(
+        lazy["VISIBILITY"].isel(sel).values, reference["VISIBILITY"].isel(sel).values
+    )
+    assert len(planned) == 2 and len(entry.plans) == 1
+    monkeypatch.setattr(backend_arrays, "READ_PLANS_MAX_FACTOR", 0)
+    sel = {"time": slice(1, 3)}
+    assert_same_values(
+        lazy["VISIBILITY"].isel(sel).values, reference["VISIBILITY"].isel(sel).values
+    )
+    assert len(planned) == 3 and len(entry.plans) == 1
+
+
 def test_main_kept_open_between_reads(ms_copy, monkeypatch):
     """With arcae, the reads of an MS share one MAIN handle (KEPT_MAIN) while
     the lock file of MAIN shows no change: after a flushed write of a data

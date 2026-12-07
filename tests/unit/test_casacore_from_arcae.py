@@ -632,7 +632,8 @@ def test_read_only_rows_and_writability_without_arcae_calls(
     (user locking without read locks, or no locking) asks arcae its number
     of rows once: it stays that of its open, as its reads do (other tables
     ask every time); a read-only table answers iswritable without arcae (an
-    arcae call waits for a free instance of the table's pool)."""
+    arcae call waits for a free instance of the table's pool). Closed, it
+    fails as other tables do."""
     path = str(tmp_path / "rows.tbl")
     desc = tables.maketabdesc([tables.makescacoldesc("S", 0)])
     tables.table(path, desc, nrow=2, readonly=False).close()
@@ -655,6 +656,9 @@ def test_read_only_rows_and_writability_without_arcae_calls(
         finally:
             tb._t = arcae_table
     assert calls == ["nrow"] * (1 if unsynced else 2)
+    for call in (tb.nrows, tb.iswritable):
+        with pytest.raises(ValueError, match="TableProxy is closed"):
+            call()
 
 
 def test_query_name_writes_a_reference_table(tmp_path):

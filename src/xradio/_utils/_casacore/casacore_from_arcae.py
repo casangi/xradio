@@ -270,8 +270,10 @@ class table:
             return self._name
 
     def iswritable(self):
-        # (a read-only table stays read-only: the shim never reopens a table)
-        return self._coldescs is None and bool(self._t.iswritable())
+        # (an open read-only table stays read-only: the shim never reopens one)
+        if self._coldescs is not None and not self._closed:
+            return False
+        return bool(self._t.iswritable())
 
     # -- taql helpers -------------------------------------------------------
 
@@ -285,9 +287,9 @@ class table:
     # -- structure ----------------------------------------------------------
 
     def nrows(self):
-        # (asked once of an unsynchronized read-only table: every arcae call
-        # waits for a free instance of its pool, behind the reads under way)
-        if self._nrows is not None:
+        # (asked once of an open unsynchronized read-only table: every arcae
+        # call waits for a free instance of its pool, behind the reads under way)
+        if self._nrows is not None and not self._closed:
             return self._nrows
         nrows = self._t.nrow()
         if self._unsynced:

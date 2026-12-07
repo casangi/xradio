@@ -621,6 +621,42 @@ def test_iswritable(tmp_path):
         assert not tb.iswritable()
 
 
+@pytest.mark.parametrize(
+    "lockoptions, unsynced",
+    [({"option": "usernoread"}, True), ("nolock", True), ("default", False)],
+)
+def test_read_only_rows_and_writability_without_arcae_calls(
+    tmp_path, lockoptions, unsynced
+):
+    """A read-only table that never synchronizes with the table's writers
+    (user locking without read locks, or no locking) asks arcae its number
+    of rows once: it stays that of its open, as its reads do (other tables
+    ask every time); a read-only table answers iswritable without arcae (an
+    arcae call waits for a free instance of the table's pool)."""
+    path = str(tmp_path / "rows.tbl")
+    desc = tables.maketabdesc([tables.makescacoldesc("S", 0)])
+    tables.table(path, desc, nrow=2, readonly=False).close()
+    calls = []
+    with tables.table(path, lockoptions=lockoptions) as tb:
+        arcae_table = tb._t
+
+        class Spy:
+            def __getattr__(self, name):
+                calls.append(name)
+                return getattr(arcae_table, name)
+
+        tb._t = Spy()
+        try:
+            assert tb.nrows() == 2 and not tb.iswritable()
+            with tables.table(path, readonly=False) as writer:
+                writer.addrows(1)
+            nrows = tb.nrows()
+            assert nrows == 2 or not unsynced
+        finally:
+            tb._t = arcae_table
+    assert calls == ["nrow"] * (1 if unsynced else 2)
+
+
 def test_query_name_writes_a_reference_table(tmp_path):
     path, ref = str(tmp_path / "plain.tbl"), str(tmp_path / "ref.tbl")
     desc = tables.maketabdesc([tables.makescacoldesc("S", 0)])

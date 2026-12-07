@@ -122,6 +122,12 @@ def _normalize_lockoptions(lockoptions):
     return lockoptions
 
 
+def _lock_option(lockoptions):
+    """The locking option of ``lockoptions`` (a name, or a dict with "option")."""
+    lockoptions = _normalize_lockoptions(lockoptions)
+    return lockoptions.get("option") if isinstance(lockoptions, dict) else lockoptions
+
+
 def _cell_index(blc, trc, inc=None):
     """The arcae index of the slice blc..trc of cells (C-order, inclusive trc,
     steps ``inc``). As in python-casacore, a negative blc is the start of its
@@ -147,6 +153,11 @@ _KEYWORD_HELPER_COLUMN = "_XRADIO_KEYWORD_HELPER_"
 
 # arcae's error for defined cells whose shape has a zero dimension
 _ZERO_SIZE_ERROR = "list_size needs to be a strict positive integer"
+
+# Locking options of a read-only table that never synchronizes with the
+# table's writers: user locking without read locks (the shim never locks) and
+# no locking. Its number of rows stays that of its open.
+_UNSYNCED_LOCK_OPTIONS = ("usernoread", "nolock")
 
 
 class table:
@@ -196,6 +207,9 @@ class table:
         self._closed = False
         # column descriptions of a read-only table (they cannot change)
         self._coldescs = None
+        # number of rows of an unsynchronized read-only table, once read
+        self._nrows = None
+        self._unsynced = False
         if _arcae_table is not None:
             self._t = _arcae_table
             self._name = _name or ""
@@ -222,6 +236,7 @@ class table:
                 raise RuntimeError(str(exc)) from exc
             if readonly:
                 self._coldescs = {}
+                self._unsynced = _lock_option(lockoptions) in _UNSYNCED_LOCK_OPTIONS
 
     # -- lifecycle ----------------------------------------------------------
 
@@ -255,7 +270,8 @@ class table:
             return self._name
 
     def iswritable(self):
-        return bool(self._t.iswritable())
+        # (a read-only table stays read-only: the shim never reopens a table)
+        return self._coldescs is None and bool(self._t.iswritable())
 
     # -- taql helpers -------------------------------------------------------
 
@@ -269,7 +285,14 @@ class table:
     # -- structure ----------------------------------------------------------
 
     def nrows(self):
-        return self._t.nrow()
+        # (asked once of an unsynchronized read-only table: every arcae call
+        # waits for a free instance of its pool, behind the reads under way)
+        if self._nrows is not None:
+            return self._nrows
+        nrows = self._t.nrow()
+        if self._unsynced:
+            self._nrows = nrows
+        return nrows
 
     def ncols(self):
         return self._t.ncolumns()

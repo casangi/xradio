@@ -9,6 +9,7 @@ import numpy as np
 import pytest
 import xarray as xr
 
+from xradio._utils._casacore.backend import BACKEND
 from xradio._utils.zarr.config import ZARR_FORMAT
 from xradio.measurement_set._utils._msv2 import (
     backend_arrays,
@@ -387,13 +388,17 @@ def test_partition_without_rows(backend_ms):
 
 @pytest.mark.skipif(not os.path.isdir("/proc/self/fd"), reason="needs /proc")
 def test_no_table_left_open(backend_ms, tmp_path, monkeypatch):
-    """No file of the MS is open after a partition opened, after a lazy read,
-    and after a failed open."""
+    """No file of the MS is open after a partition opened, after a lazy read
+    (with arcae, only the files of MAIN, kept open until closed), and after a
+    failed open."""
     msname = str(tmp_path / "copy.ms")
     shutil.copytree(backend_ms("rich"), msname)
     node = _open(msname, idx=1)
     assert _ms_fds(msname) == []
     node.ds.FLAG.values  # noqa: B018
+    main_files = {os.path.dirname(f) for f in _ms_fds(msname)}
+    assert main_files == ({os.path.realpath(msname)} if BACKEND == "arcae" else set())
+    backend_arrays.KEPT_MAIN.close_all()
     assert _ms_fds(msname) == []
 
     def failing(*args, **kwargs):

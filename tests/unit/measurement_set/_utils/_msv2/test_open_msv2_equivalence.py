@@ -609,13 +609,17 @@ def test_on_partition_error(backend_ms, failing_partitions, monkeypatch):
 
 @pytest.mark.skipif(not os.path.isdir("/proc/self/fd"), reason="needs /proc")
 def test_no_ms_file_left_open(backend_ms, tmp_path, failing_partitions):
-    """No file of the MS is open after an open, a read, a failed open and an
-    open that skipped a partition."""
+    """No file of the MS is open after an open, a read (with arcae, only the
+    files of MAIN, kept open until closed), a failed open and an open that
+    skipped a partition."""
     msname = str(tmp_path / "copy.ms")
     shutil.copytree(backend_ms("rich"), msname)
     tree = xr.open_datatree(msname, engine=ENGINE, chunks={})
     assert _ms_fds(msname) == []
     tree["copy_1"].VISIBILITY.values  # noqa: B018
+    main_files = {os.path.dirname(f) for f in _ms_fds(msname)}
+    assert main_files == ({os.path.realpath(msname)} if BACKEND == "arcae" else set())
+    backend_arrays.KEPT_MAIN.close_all()
     assert _ms_fds(msname) == []
     failing_partitions.add(2)
     with pytest.warns(RuntimeWarning):

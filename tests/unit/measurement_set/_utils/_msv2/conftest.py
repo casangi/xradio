@@ -485,5 +485,10 @@ def ms_copy(backend_ms, tmp_path):
 def _msv2_partition_cache_off(monkeypatch):
     """The partition cache of the MSv2 backend is off in these tests (the
     default of partition_cache=None): opening an MS never uses partitions of
-    an earlier open. Tests of the cache pass partition_cache explicitly."""
+    an earlier open. Tests of the cache pass partition_cache explicitly.
+    The MAIN tables kept open by the reads of a test are closed after it."""
+    from xradio.measurement_set._utils._msv2.backend_arrays import KEPT_MAIN
+
     monkeypatch.setenv("XRADIO_MSV2_PARTITION_CACHE", "off")
+    yield
+    KEPT_MAIN.close_all()

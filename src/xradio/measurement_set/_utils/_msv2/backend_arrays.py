@@ -27,8 +27,10 @@ CHANNEL_SLICED_COLUMNS), and whose 2-D (chan, pol) cells are stored in
 (pol, chan, row) tiles (``channel_tiling``, found when the MS is opened),
 python-casacore and arcae read only the selection's range of channels and
 its range of polarizations, with a bounded tile cache; the values are the
-same. Every read opens the MAIN table by name and closes it (no handle is
-kept); with casatools it holds the process-wide casatools lock
+same. With arcae, the MAIN table of an MS is kept open between reads while
+its lock file shows no change (``KEPT_MAIN``), so that the tiles a read loads
+serve the next reads; otherwise every read opens MAIN by name and closes it;
+with casatools it holds the process-wide casatools lock
 (``casatools_serialized``) over the open, the read, the close and the release
 of the table.
 
@@ -62,6 +64,7 @@ The arrays pickle to their path, runs, grouping keys and column description
 (about 1 kB plus 16 bytes per run), never per-row arrays or table handles.
 """
 
+import atexit
 import collections
 import contextlib
 import hashlib
@@ -76,6 +79,7 @@ import pandas as pd
 import xarray as xr
 from numpy.typing import DTypeLike
 
+from xradio._utils._casacore.backend import BACKEND, tables
 from xradio._utils._casacore.tables import casatools_serialized
 from xradio._utils.list_and_array import get_pad_value
 from xradio._utils.logging import xradio_logger
@@ -96,7 +100,9 @@ from xradio.measurement_set._utils._msv2._tables.read_rows import (
     runs_to_rows,
 )
 from xradio.measurement_set._utils._msv2._tables.table_lock_file import (
+    LOCK_FILE,
     followed_ms_fingerprint,
+    read_table_lock,
 )
 from xradio.measurement_set._utils._msv2._tables.table_query import open_table_ro
 from xradio.measurement_set._utils._msv2.backend_errors import (
@@ -710,6 +716,163 @@ class _TileCacheBounds:
 
 TILE_CACHE_BOUNDS = _TileCacheBounds()
 
+# MAIN tables kept open between reads (KEPT_MAIN), at most: the least recently
+# used is closed
+KEPT_MAIN_MAX_TABLES = 8
+# arcae instances of a kept MAIN (reads of an MS in parallel) when
+# XRADIO_ARCAE_NINSTANCES is not set
+KEPT_MAIN_NINSTANCES = 4
+# The bound (MiB) of the tile cache of every instance and storage manager of
+# a kept MAIN when XRADIO_ARCAE_CACHE_MIB is not set (arcae's default, 128,
+# holds too few tiles of all the channels of a band of rows to serve the
+# next reads of other channels of the same rows)
+KEPT_MAIN_CACHE_MIB = 256
+
+
+def _env_int(name: str, default: int | None, minimum: int) -> int | None:
+    """An integer environment variable, at least ``minimum``; ``default`` if
+    it is not set or not an integer."""
+    try:
+        return max(minimum, int(os.environ[name]))
+    except (KeyError, ValueError):
+        return default
+
+
+def _main_state(ms_path: str) -> tuple | None:
+    """
+    The state on disk of the MAIN table of an MS that a kept handle is used
+    for (KEPT_MAIN): the device and inode of its lock file (an MS written
+    again at the path has another one) and its synchronization data
+    (``read_table_lock``: rows, columns and change counters, which every
+    writer updates when it flushes). None if the lock file cannot be read.
+    """
+    try:
+        stat = os.stat(os.path.join(ms_path, LOCK_FILE))
+    except OSError:
+        return None
+    lock = read_table_lock(ms_path)
+    if lock is None or not lock.lock_ok:
+        return None
+    return stat.st_dev, stat.st_ino, lock
+
+
+def _open_kept_main(ms_path: str) -> Any:
+    """MAIN of an MS opened for KEPT_MAIN: read-only, without locks, with
+    XRADIO_ARCAE_NINSTANCES instances (default KEPT_MAIN_NINSTANCES) and tile
+    caches of XRADIO_ARCAE_CACHE_MIB MiB per instance and storage manager
+    (default KEPT_MAIN_CACHE_MIB; 0: unbounded)."""
+    return tables.table(
+        ms_path,
+        readonly=True,
+        lockoptions={"option": "usernoread"},
+        ack=False,
+        ninstances=_env_int("XRADIO_ARCAE_NINSTANCES", KEPT_MAIN_NINSTANCES, 1),
+        cache_size=_env_int("XRADIO_ARCAE_CACHE_MIB", KEPT_MAIN_CACHE_MIB, 0),
+    )
+
+
+class _KeptMain:
+    """A kept MAIN handle, the state of MAIN it was opened at, and its reads
+    under way."""
+
+    __slots__ = ("table", "state", "users", "retired")
+
+    def __init__(self, table: Any, state: tuple):
+        self.table, self.state, self.users, self.retired = table, state, 0, False
+
+
+class _KeptMainTables:
+    """
+    The MAIN tables of MSs kept open between the reads of this process, with
+    arcae: the tiles a read loads serve the next reads of the MS (arcae's
+    tile caches, per instance and storage manager), and a read opens no
+    table. One handle per MS, used while MAIN's state on disk
+    (``_main_state``) is that of its open: closed, once its reads end, when a
+    read sees that it changed, when a read with it fails, and when more than
+    ``max_tables`` are kept (the least recently used). Not with
+    python-casacore, which shares one table object per table in a process: a
+    kept handle would keep the write lock and the writable state that a
+    writer of the process leaves on it when it closes; nor with casatools.
+    In a fork child, the parent's handles are neither used nor closed. Closed
+    at exit.
+    """
+
+    def __init__(self, max_tables: int):
+        self.max_tables = int(max_tables)
+        self._inherited: list[_KeptMain] = []
+        self._lock = threading.Lock()
+        self._entries: collections.OrderedDict[str, _KeptMain] = (
+            collections.OrderedDict()
+        )
+
+    def reset_after_fork(self) -> None:
+        self._inherited.extend(self._entries.values())
+        self._lock = threading.Lock()
+        self._entries = collections.OrderedDict()
+
+    def __len__(self) -> int:
+        return len(self._entries)
+
+    @contextlib.contextmanager
+    def table(self, ms_path: str):
+        """MAIN of ``ms_path`` for a read: the kept handle, or one that the
+        read opens and closes (another backend than arcae, no readable lock
+        file, ``max_tables`` 0)."""
+        state = (
+            _main_state(ms_path) if BACKEND == "arcae" and self.max_tables > 0 else None
+        )
+        if state is None:
+            with open_table_ro(ms_path) as table:
+                yield table
+            return
+        key = os.path.realpath(ms_path)
+        with self._lock:
+            entry = self._entries.get(key)
+            if entry is not None and entry.state != state:
+                self._retire(key)
+                entry = None
+            if entry is None:
+                entry = _KeptMain(_open_kept_main(ms_path), state)
+                self._entries[key] = entry
+                while len(self._entries) > self.max_tables:
+                    self._retire(next(iter(self._entries)))
+            self._entries.move_to_end(key)
+            entry.users += 1
+        read = False
+        try:
+            yield entry.table
+            read = True
+        finally:
+            with self._lock:
+                entry.users -= 1
+                if not read and self._entries.get(key) is entry:
+                    self._retire(key)
+                else:
+                    self._close_unused(entry)
+
+    def close_all(self) -> None:
+        """Close every kept handle (those in use once their reads end)."""
+        with self._lock:
+            for key in list(self._entries):
+                self._retire(key)
+
+    def _retire(self, key: str) -> None:
+        entry = self._entries.pop(key)
+        entry.retired = True
+        self._close_unused(entry)
+
+    @staticmethod
+    def _close_unused(entry: _KeptMain) -> None:
+        if entry.retired and not entry.users:
+            try:
+                entry.table.close()
+            except Exception as exc:  # (the values were read)
+                xradio_logger().debug(f"A kept MAIN table was not closed: {exc}")
+
+
+KEPT_MAIN = _KeptMainTables(KEPT_MAIN_MAX_TABLES)
+atexit.register(KEPT_MAIN.close_all)
+
 
 def _runs_mask(starts: np.ndarray, ends: np.ndarray, r0: int, r1: int) -> np.ndarray:
     """Which rows of [r0, r1) are in the runs [starts, ends) (ascending,
@@ -912,6 +1075,7 @@ if hasattr(os, "register_at_fork"):
     os.register_at_fork(after_in_child=INDEX_MEMO.reset_after_fork)
     os.register_at_fork(after_in_child=CHECK_MEMO.reset_after_fork)
     os.register_at_fork(after_in_child=TILE_CACHE_BOUNDS.reset_after_fork)
+    os.register_at_fork(after_in_child=KEPT_MAIN.reset_after_fork)
 
 
 def clear_index_memo() -> None:
@@ -1884,8 +2048,8 @@ class MSv2MainColumnArray(MSv2BackendArray):
             try:
                 with contextlib.ExitStack() as stack:
                     if out.size:
-                        # opened in the thread / process that reads
-                        table = stack.enter_context(open_table_ro(self.index.ms_path))
+                        # (opened in the thread / process that reads)
+                        table = stack.enter_context(KEPT_MAIN.table(self.index.ms_path))
                         main_nrows = table.nrows()
                         if main_nrows != self.index.main_nrows:
                             raise self.index.changed_error(

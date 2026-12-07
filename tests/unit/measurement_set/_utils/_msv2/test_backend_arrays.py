@@ -14,7 +14,7 @@ import numpy as np
 import pytest
 import xarray as xr
 
-from xradio._utils._casacore.backend import BACKEND
+from xradio._utils._casacore.backend import BACKEND, tables
 from xradio.measurement_set._utils._msv2 import backend_arrays, conversion, stream_write
 from xradio.measurement_set._utils._msv2._tables.read_rows import ColumnStorage
 from xradio.measurement_set._utils._msv2.backend_arrays import (
@@ -613,6 +613,79 @@ def test_reads_hold_bounded_time_sub_blocks(backend_ms, monkeypatch):
     shapes.clear()
     lazy["VISIBILITY"].isel(time=5).values  # noqa: B018
     assert [s[0] for s in shapes] == [1]
+
+
+def test_main_kept_open_between_reads(ms_copy, monkeypatch):
+    """With arcae, the reads of an MS share one MAIN handle (KEPT_MAIN) while
+    the lock file of MAIN shows no change: after a flushed write of a data
+    column, the next read opens MAIN again and reads the new values; a failed
+    read closes it; at most max_tables are kept (the least recently used
+    closed). Other backends open and close MAIN per read."""
+    msname, other = ms_copy("dense"), ms_copy("dense", name="other.ms")
+    lazy, reference, _ = lazy_and_reference(msname, 0)
+    kept = backend_arrays.KEPT_MAIN
+    opened = []
+    open_kept_main = backend_arrays._open_kept_main
+
+    def spy(path):
+        opened.append(open_kept_main(path))
+        return opened[-1]
+
+    monkeypatch.setattr(backend_arrays, "_open_kept_main", spy)
+    for sel in ({"frequency": slice(0, 4)}, {"frequency": slice(4, 9)}, {}):
+        assert_same_values(
+            lazy["VISIBILITY"].isel(sel).values,
+            reference["VISIBILITY"].isel(sel).values,
+            sel,
+        )
+    if BACKEND != "arcae":
+        assert opened == [] and len(kept) == 0
+        return
+    assert len(opened) == 1 and len(kept) == 1
+    with tables.table(msname, readonly=False, ack=False) as table:
+        table.putcol("DATA", table.getcol("DATA") * 2)
+    doubled = reference["VISIBILITY"].values * 2
+    assert_same_values(lazy["VISIBILITY"].values, doubled)
+    assert len(opened) == 2 and opened[0]._closed and not opened[1]._closed
+
+    def failing(*args, **kwargs):
+        raise OSError("simulated read failure")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(backend_arrays, "read_grid", failing)
+        with pytest.raises(MSv2ReadError, match="simulated"):
+            lazy["VISIBILITY"].values  # noqa: B018
+    assert opened[1]._closed and len(kept) == 0
+    assert_same_values(lazy["VISIBILITY"].values, doubled)
+    monkeypatch.setattr(kept, "max_tables", 1)
+    lazy_other, _, _ = lazy_and_reference(other, 0)
+    lazy_other["VISIBILITY"].values  # noqa: B018
+    assert len(opened) == 4 and opened[2]._closed and len(kept) == 1
+
+
+def test_kept_main_options(monkeypatch):
+    """A kept MAIN is opened read-only without locks, with
+    XRADIO_ARCAE_NINSTANCES instances (default 4) and tile caches of
+    XRADIO_ARCAE_CACHE_MIB MiB (default 256)."""
+    calls = []
+    monkeypatch.setattr(tables, "table", lambda path, **kw: calls.append(kw))
+    monkeypatch.delenv("XRADIO_ARCAE_NINSTANCES", raising=False)
+    monkeypatch.delenv("XRADIO_ARCAE_CACHE_MIB", raising=False)
+    backend_arrays._open_kept_main("a.ms")
+    monkeypatch.setenv("XRADIO_ARCAE_NINSTANCES", "2")
+    monkeypatch.setenv("XRADIO_ARCAE_CACHE_MIB", "0")
+    backend_arrays._open_kept_main("a.ms")
+    monkeypatch.setenv("XRADIO_ARCAE_NINSTANCES", "many")
+    monkeypatch.setenv("XRADIO_ARCAE_CACHE_MIB", "lots")
+    backend_arrays._open_kept_main("a.ms")
+    assert [(c.pop("ninstances"), c.pop("cache_size")) for c in calls] == [
+        (4, 256),
+        (2, 0),
+        (4, 256),
+    ]
+    assert calls == 3 * [
+        {"readonly": True, "lockoptions": {"option": "usernoread"}, "ack": False}
+    ]
 
 
 def test_selections_read_only_their_times_and_baselines(backend_ms, monkeypatch):

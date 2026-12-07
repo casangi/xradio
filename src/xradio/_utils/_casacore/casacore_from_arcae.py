@@ -174,6 +174,9 @@ class table:
         ``IsolatedTableProxy`` pool. Setting ``ninstances > 1`` enables
         concurrent multi-threaded reads (e.g., via ``ThreadPoolExecutor``)
         without lock contention. Only supported when ``readonly=True``.
+    cache_size : int, optional
+        Bound (MiB) of the tile cache of every instance and storage manager
+        (arcae's ``cache_size``; None: arcae's default, 128 MiB; 0: unbounded).
     """
 
     def __init__(
@@ -188,6 +191,7 @@ class table:
         _arcae_table=None,
         _name=None,
         ninstances=1,
+        cache_size=None,
     ):
         self._closed = False
         # column descriptions of a read-only table (they cannot change)
@@ -211,6 +215,7 @@ class table:
                     ninstances=ninstances,
                     readonly=readonly,
                     lockoptions=_normalize_lockoptions(lockoptions),
+                    cache_size=cache_size,
                 )
             except Exception as exc:
                 # python-casacore raises RuntimeError for unopenable tables

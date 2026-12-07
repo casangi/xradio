@@ -358,6 +358,8 @@ with open(payload_path, "rb") as payload:
 seen = {"open_after_load": open_files(), "memo_after_load": len(backend_arrays.INDEX_MEMO)}
 computed = subset.compute()
 seen["open_after_compute"] = open_files()
+backend_arrays.KEPT_MAIN.close_all()
+seen["open_after_close"] = open_files()
 seen["rebuilds"] = backend_arrays.INDEX_MEMO.stats["rebuilds"]
 with open(out_path, "wb") as out:
     pickle.dump({"computed": computed, "seen": seen}, out)
@@ -442,7 +444,10 @@ def test_pickled_lazy_selection_computed_in_a_spawned_process(
     seen = compute_in_spawned_process(payload, msname, tmp_path)
     computed, seen = seen["computed"], seen["seen"]
     if seen["open_after_load"] is not None:  # (/proc/self/fd: Linux)
-        assert seen["open_after_load"] == [] and seen["open_after_compute"] == []
+        # (with arcae, MAIN is kept open after the compute, until closed)
+        kept = {os.path.dirname(f) for f in seen["open_after_compute"]}
+        assert kept == ({os.path.realpath(msname)} if BACKEND == "arcae" else set())
+        assert seen["open_after_load"] == [] and seen["open_after_close"] == []
     assert seen["memo_after_load"] == 0 and seen["rebuilds"] >= 1
 
     expected = subset.compute()

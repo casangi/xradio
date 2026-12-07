@@ -866,6 +866,26 @@ def test_channel_tiling(storage, cell_shape, dtype, expected):
     assert backend_arrays.channel_tiling(storage, cell_shape, dtype) == expected
 
 
+@pytest.mark.parametrize(
+    "cubes, expected",
+    [
+        ((_cube([4, 64], [4, 8, 16]),), True),
+        ((_cube([4, 64], [4, 64, 16], with_cell=False),), True),
+        ((_cube([4, 64], [2, 8, 16]),), False),
+        # every hypercube of the cell shape, not those of others
+        ((_cube([4, 64], [4, 8, 16]), _cube([4, 64], [1, 8, 32])), False),
+        ((_cube([4, 64], [4, 8, 16]), _cube([4, 32], [1, 8, 32])), True),
+        # no channel tiling
+        ((_cube([4, 64], [4, 8, 16]), _cube([4, 64], [4, 16, 16])), False),
+        ((), False),
+    ],
+)
+def test_tiles_hold_all_polarizations(cubes, expected):
+    storage = ColumnStorage(True, "TiledShapeStMan", 0, cubes)
+    assert backend_arrays.tiles_hold_all_polarizations(storage, (64, 4)) == expected
+    assert not backend_arrays.tiles_hold_all_polarizations(None, (64, 4))
+
+
 def test_channel_tiling_of_generated_columns(backend_ms):
     """The channel tiling of the columns of the "narrow_tiles" MS (two
     hypercubes per column, one per cell shape), as the arrays get it when
@@ -990,15 +1010,18 @@ def test_channel_sliced_reads_equal_the_converter_reads(backend_ms, monkeypatch,
     reversed SPW, padded and duplicated cells) give the values the converter
     reads, bit for bit, for channel ranges that straddle tiles, single
     channels and polarizations, lists and steps, also through dask chunks.
-    The read channels and polarizations are the selection's ranges; a
-    selection of every channel and polarization is read in whole cells.
+    The read channels and polarizations are the selection's ranges (of
+    one polarization, both are read from tiles of both); a selection of
+    every channel and polarization is read in whole cells.
     """
     lazy, reference, _ = lazy_and_reference(backend_ms("narrow_tiles"), idx)
     sliced = []
+    cell_pols = set()
     read_rows_to_grid = backend_arrays.read_rows_to_grid
 
     def spy(table, col, plan, grid, *args, **kwargs):
         sliced.append((kwargs.get("chan"), kwargs.get("pol")))
+        cell_pols.add(kwargs.get("cell_pols"))
         return read_rows_to_grid(table, col, plan, grid, *args, **kwargs)
 
     monkeypatch.setattr(backend_arrays, "read_rows_to_grid", spy)
@@ -1016,6 +1039,9 @@ def test_channel_sliced_reads_equal_the_converter_reads(backend_ms, monkeypatch,
         variable = lazy[name]
         array = variable._data.array
         assert array.tile_channels == width, name
+        # (WEIGHT_SPECTRUM: tiles of 1 polarization)
+        assert array.tile_all_pols == (name != "WEIGHT_CORRECTED"), name
+        cell_pols.clear()
         for sel in _channel_selections(n_chan):
             sliced.clear()
             got = variable.isel(sel).values
@@ -1032,6 +1058,7 @@ def test_channel_sliced_reads_equal_the_converter_reads(backend_ms, monkeypatch,
                 assert sliced and set(sliced) == {(chan, pol)}, (name, sel, sliced)
             else:
                 assert not sliced, (name, sel, sliced)
+        assert cell_pols == {2 if array.tile_all_pols else 0}, name
         chunked = variable.isel(frequency=slice(2, 9)).chunk({"time": 7})
         with dask.config.set(scheduler="threads"):
             assert_same_values(

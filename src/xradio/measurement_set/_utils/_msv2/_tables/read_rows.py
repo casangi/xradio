@@ -441,6 +441,7 @@ def _read_cells_getcol(
     nrow: int,
     rows: np.ndarray | None = None,
     dst_cells: np.ndarray | None = None,
+    keep: slice | None = None,
 ) -> int:
     """
     The getcol version of a getcolnp / getcolslicenp call, for tables without
@@ -452,7 +453,8 @@ def _read_cells_getcol(
     RuntimeError (as casacore raises them for undefined cells or cells of
     another shape). With ``rows`` (ascending, ``nrow`` of them from ``row0``),
     the cells (or the range) of these rows are read instead, with
-    ``ROW_READ_METHOD`` calls.
+    ``ROW_READ_METHOD`` calls. With ``keep`` (sliced reads), the
+    polarizations ``keep`` of the slicer's go into dst.
 
     Returns
     -------
@@ -463,11 +465,15 @@ def _read_cells_getcol(
     try:
         if slicer is None or sliced:
             cell_shape = tuple(dst.shape[1:])
+            if keep is not None:
+                cell_shape = cell_shape[:-1] + (slicer[1][-1] - slicer[0][-1] + 1,)
         else:
             cell_shape = parse_shape_string(table.getcolshapestring(col, row0, 1)[0])
         cells = (slice(None),) + _cell_slices(
             None if sliced else slicer, len(cell_shape)
         )
+        if keep is not None:
+            cells = cells[:-1] + (keep,)
         row_bytes = (int(np.prod(cell_shape, dtype=np.int64)) or 1) * dst.itemsize
         step = max(1, GETCOL_MAX_BYTES // row_bytes)
         n_calls = 0
@@ -1189,6 +1195,7 @@ def read_rows_to_grid(
     stats: dict[str, int] | None = None,
     min_read_bytes: int = DEFAULT_MIN_READ_BYTES,
     bridge: bool = True,
+    cell_pols: int = 0,
 ) -> dict[str, int]:
     """
     Read one column of the rows of ``plan`` into a dense grid, with few large
@@ -1272,6 +1279,13 @@ def read_rows_to_grid(
         or polarization range of a column whose other rows may hold cells of
         another shape, of which casacore reads a range beyond the cell
         without an error when the run starts with a larger cell.
+    cell_pols : int, optional
+        Polarizations of the cells, if a range of fewer of them (``pol``) is
+        to be read with all of them, and taken from them, by a table with
+        sliced reads (``has_sliced_reads``): casacore copies the values of a
+        range of fewer polarizations than its tiles hold one by one, several
+        times slower. Then no row is read straight into the grid. 0
+        (default): the range alone is read.
 
     Returns
     -------
@@ -1294,14 +1308,24 @@ def read_rows_to_grid(
         return stats
 
     col_dt = column_dtype(table, col)
-    cell_shape = grid.shape[2:]
+    cell_shape = read_shape = grid.shape[2:]
     slicer = _cell_slicer(len(cell_shape), chan, pol)
+    keep = None  # (the polarizations kept of those read)
+    if (
+        slicer is not None
+        and pol is not None
+        and pol.stop - pol.start < cell_pols
+        and has_sliced_reads(table)
+    ):
+        keep = pol
+        slicer = _cell_slicer(len(cell_shape), chan, slice(0, cell_pols))
+        read_shape = cell_shape[:-1] + (cell_pols,)
     table_nrows = table.nrows()
     if plan.rows[-1] >= table_nrows:
         raise IndexError(
             f"Row {plan.rows[-1]} out of range for a table of {table_nrows} rows"
         )
-    cell_elems = int(np.prod(cell_shape, dtype=np.int64)) or 1
+    cell_elems = int(np.prod(read_shape, dtype=np.int64)) or 1
     rows_per_call = max(1, max_elems // cell_elems)
     row_bytes = cell_elems * col_dt.itemsize
     flat = grid.reshape((plan.ncells,) + cell_shape)
@@ -1313,11 +1337,11 @@ def read_rows_to_grid(
         # (no temporary); never the whole column (see _read_run)
         whole = row0 == 0 and nrows == table_nrows
         n_calls = _read_cells_getcol(
-            table, col, flat, slicer, row0, nrows - whole, dst_cells=plan.gidx
+            table, col, flat, slicer, row0, nrows - whole, None, plan.gidx, keep
         )
         if whole:
             n_calls += _read_cells_getcol(
-                table, col, flat, slicer, nrows - 1, 1, dst_cells=plan.gidx[-1:]
+                table, col, flat, slicer, nrows - 1, 1, None, plan.gidx[-1:], keep
             )
         stats["calls"] = stats.get("calls", 0) + n_calls
         stats["scatter_rows"] = stats.get("scatter_rows", 0) + nrows
@@ -1326,7 +1350,12 @@ def read_rows_to_grid(
     # Direct segments read straight into the grid (large ones, if the grid has
     # the column dtype); the plan's other direct segments are copied from the
     # temporary as slices if they are long enough.
-    direct_ok = grid.dtype == col_dt and grid.dtype.isnative and grid.flags.aligned
+    direct_ok = (
+        keep is None
+        and grid.dtype == col_dt
+        and grid.dtype.isnative
+        and grid.flags.aligned
+    )
     min_direct = -(-int(min_read_bytes) // row_bytes)
     large = plan.direct_lengths >= max(1, min_direct)
     if not direct_ok:
@@ -1359,7 +1388,8 @@ def read_rows_to_grid(
         bridge = bridge and (in_place or not table.isvarcol(col))
         pieces = _tmp_pieces(tmp_rows_t, tmp_pos, row_bytes, tmp_rows, bridge=bridge)
         batches, tmp_n = _tmp_batches(pieces, tmp_rows)
-        tmp_full = np.empty((tmp_n,) + cell_shape, dtype=col_dt)
+        tmp_full = np.empty((tmp_n,) + read_shape, dtype=col_dt)
+        src = tmp_full if keep is None else tmp_full[..., keep]
         stats["max_tmp_bytes"] = max(stats.get("max_tmp_bytes", 0), tmp_full.nbytes)
 
     bridging = True  # off after a failed read of a piece with bridged rows
@@ -1475,12 +1505,12 @@ def read_rows_to_grid(
         ):
             start, end = max(start, pos0) - pos0, min(end, pos0 + n) - pos0
             if start > done:  # numpy assigns in index order: the last row wins
-                flat[cells[done:start]] = tmp_full[done:start]
+                flat[cells[done:start]] = src[done:start]
             g0 = int(cells[start])
-            flat[g0 : g0 + end - start] = tmp_full[start:end]
+            flat[g0 : g0 + end - start] = src[start:end]
             done = end
         if done < n:
-            flat[cells[done:]] = tmp_full[done:n]
+            flat[cells[done:]] = src[done:n]
         stats["scatter_rows"] = stats.get("scatter_rows", 0) + n
 
     def read_direct(k: int) -> None:

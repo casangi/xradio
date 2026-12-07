@@ -1786,6 +1786,31 @@ def channel_tiling(
     return min(channels.pop(), n_chan), band_bytes
 
 
+def tiles_hold_all_polarizations(
+    storage: ColumnStorage | None, cell_shape: tuple[int, ...]
+) -> bool:
+    """
+    Whether the tiles of a column with a channel tiling (``channel_tiling``)
+    hold all the polarizations of its cells of shape ``cell_shape`` (numpy
+    order (chan, pol)) in every hypercube of them, as CASA tiles them. A
+    sliced read of fewer polarizations then reads them all
+    (``read_rows_to_grid(cell_pols=)``): casacore copies the values of a
+    range of fewer one by one, several times slower; from tiles of fewer, it
+    would read more tiles.
+    """
+    if not channel_tiling(storage, cell_shape, np.uint8)[0]:
+        return False
+    n_chan, n_pol = (int(n) for n in cell_shape)
+    for cube in storage.hypercubes:
+        cube_cell = cube.get("CellShape")
+        if cube_cell is None:
+            cube_cell = np.asarray(cube.get("CubeShape", []))[:-1]
+        if [int(n) for n in np.asarray(cube_cell)] == [n_pol, n_chan]:
+            if int(np.asarray(cube["TileShape"])[0]) < n_pol:
+                return False
+    return True
+
+
 def one_cell_shape(storage: ColumnStorage | None, cell_shape: tuple[int, ...]) -> bool:
     """
     Whether every cell of a column stored in hypercubes (``column_storage``)
@@ -1827,8 +1852,10 @@ class MSv2MainColumnArray(MSv2BackendArray):
     that does not hold every element of the cells (``_cell_ranges``;
     casacore reads the tiles that hold them and copies the ranges alone);
     with casatools (no sliced reads), and for other columns, whole cells.
-    The selected channels and polarizations are taken in numpy afterwards
-    from what was read, so the values are the same.
+    A range of fewer polarizations than the cells' is read with all of them
+    if the tiles hold them all (``tile_all_pols``). The selected channels
+    and polarizations are taken in numpy afterwards from what was read, so
+    the values are the same.
 
     Parameters
     ----------
@@ -1875,6 +1902,9 @@ class MSv2MainColumnArray(MSv2BackendArray):
         Name of the column's data manager when the MS was opened
         (``ColumnStorage.dm_name``; "": not known), whose tile cache a
         channel-sliced read bounds (TILE_CACHE_BOUNDS).
+    tile_all_pols : bool, optional
+        Whether the column's tiles hold all the polarizations of the cells
+        (``tiles_hold_all_polarizations``), by default False.
     """
 
     def __init__(
@@ -1893,6 +1923,7 @@ class MSv2MainColumnArray(MSv2BackendArray):
         tile_band_bytes: int = 0,
         tile_bridge: bool = False,
         tile_dm: str = "",
+        tile_all_pols: bool = False,
     ):
         super().__init__(shape, dtype)
         if self.shape[:2] != index.shape:
@@ -1918,6 +1949,7 @@ class MSv2MainColumnArray(MSv2BackendArray):
         self.tile_band_bytes = max(0, int(tile_band_bytes)) if sliced else 0
         self.tile_bridge = bool(tile_bridge) and sliced
         self.tile_dm = str(tile_dm) if sliced else ""
+        self.tile_all_pols = bool(tile_all_pols) and sliced
 
     @classmethod
     def from_spec(
@@ -1934,11 +1966,13 @@ class MSv2MainColumnArray(MSv2BackendArray):
         from ``storage`` (``column_storage`` of the column when the MS is
         opened; None: whole cells are read)."""
         tile_channels, tile_band_bytes, tile_bridge = 0, 0, False
+        tile_all_pols = False
         if spec.col in CHANNEL_SLICED_COLUMNS:
             tile_channels, tile_band_bytes = channel_tiling(
                 storage, spec.cell_shape, spec.grid_dtype
             )
             tile_bridge = one_cell_shape(storage, spec.cell_shape)
+            tile_all_pols = tiles_hold_all_polarizations(storage, spec.cell_shape)
         return cls(
             index,
             spec.col,
@@ -1954,6 +1988,7 @@ class MSv2MainColumnArray(MSv2BackendArray):
             tile_band_bytes,
             tile_bridge,
             "" if storage is None else storage.dm_name,
+            tile_all_pols,
         )
 
     def _cell_bytes(self, ranges: tuple[tuple[int, int], ...] | None = None) -> int:
@@ -2045,6 +2080,7 @@ class MSv2MainColumnArray(MSv2BackendArray):
                 chan=slice(c0, c1),
                 pol=slice(p0, p1),
                 bridge=self.tile_bridge,
+                cell_pols=self.cell_shape[1] if self.tile_all_pols else 0,
             )
         if self.transform is not None:
             converted = self.transform(grid)

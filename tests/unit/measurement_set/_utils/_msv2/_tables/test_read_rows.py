@@ -1187,6 +1187,98 @@ def test_read_rows_to_grid_channel_slice(rows_tb):
     np.testing.assert_array_equal(grid, expected)
 
 
+class SliceSpy:
+    """Table proxy that records the polarizations (first, last) of every
+    sliced read (getcolslice, getcolslicenp, ROW_READ_METHOD), also of the
+    tables selectrows makes."""
+
+    def __init__(self, tb, pols=None):
+        self._tb = tb
+        self.pols = [] if pols is None else pols
+
+    def __getattr__(self, name):
+        method = getattr(self._tb, name)
+        if name == "selectrows":
+            return lambda *args: SliceSpy(method(*args), self.pols)
+        if name == "getcolslicenp":
+
+            def read(col, out, blc, trc, *args):
+                self.pols.append((blc[-1], trc[-1]))
+                return method(col, out, blc, trc, *args)
+
+        elif name == "getcolslice":
+
+            def read(col, blc, trc, *args):
+                self.pols.append((blc[-1], trc[-1]))
+                return method(col, blc, trc, *args)
+
+        elif name == rr.ROW_READ_METHOD:
+
+            def read(col, rownrs, *cells):
+                self.pols.append((cells[0][-1], cells[1][-1]))
+                return method(col, rownrs, *cells)
+
+        else:
+            return method
+        return read
+
+
+@pytest.mark.parametrize("col", ["TSM_DATA", "TSM_FLAG"])
+@pytest.mark.parametrize(
+    "case", ["one_run", "whole_table", "runs_and_direct_segments", "fragmented"]
+)
+def test_read_rows_to_grid_reads_all_polarizations(rows_tb, col, case):
+    """With ``cell_pols``, a range of fewer polarizations is read with all of
+    them and taken from them, in every way of reading a grid (one run of
+    shuffled cells, a whole table, runs with direct segments, which are not
+    read straight into the grid then, scattered rows): the same values as
+    the range alone."""
+    tb, ref = rows_tb
+    rng = np.random.default_rng(7)
+    if case == "one_run":
+        rows = np.arange(10, 60)
+    elif case == "whole_table":
+        rows = np.arange(NROWS)
+    elif case == "fragmented":
+        rows = np.arange(0, NROWS, 3)
+    if case == "runs_and_direct_segments":
+        rows, gidx, nt, nb = make_plan_case(3)
+        plan = rr.make_row_grid_plan(rows, gidx, nt * nb, min_direct_rows=2)
+    else:
+        nt, nb = rows.size + 5, 1
+        gidx = rng.permutation(nt)[: rows.size]
+        plan = rr.make_row_grid_plan(rows, gidx, nt * nb)
+    chan = slice(1, 4)
+    for pol in range(NPOL):
+        expected = sentinel_buffer((nt, nb, 3, 1), ref[col].dtype)
+        expected[gidx // nb, gidx % nb] = ref[col][rows][:, chan, pol : pol + 1]
+        for cell_pols, read in ((0, (pol, pol)), (NPOL, (0, NPOL - 1))):
+            spy = SliceSpy(tb)
+            grid = sentinel_buffer(expected.shape, expected.dtype)
+            stats = rr.read_rows_to_grid(
+                spy,
+                col,
+                plan,
+                grid,
+                chan=chan,
+                pol=slice(pol, pol + 1),
+                min_read_bytes=0,
+                cell_pols=cell_pols,
+            )
+            np.testing.assert_array_equal(grid, expected)
+            assert spy.pols and set(spy.pols) == {read}, (pol, cell_pols)
+            if cell_pols:
+                assert "direct_rows" not in stats
+    # all the polarizations: read as they are
+    spy = SliceSpy(tb)
+    grid = sentinel_buffer((nt, nb, 3, NPOL), ref[col].dtype)
+    rr.read_rows_to_grid(
+        spy, col, plan, grid, chan=chan, pol=slice(0, NPOL), cell_pols=NPOL
+    )
+    assert grid[gidx // nb, gidx % nb].tolist() == ref[col][rows][:, chan].tolist()
+    assert set(spy.pols) == {(0, NPOL - 1)}
+
+
 def test_read_rows_to_grid_one_run_without_in_place_reads(rows_tb):
     """Without in-place reads (arcae) the cells of one run of rows are read
     straight into their (shuffled) cells, without a temporary, with getcol

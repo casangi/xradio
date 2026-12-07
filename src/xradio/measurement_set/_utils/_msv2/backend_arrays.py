@@ -21,13 +21,13 @@ the converter's transform (TIME_CENTROID epoch, WEIGHT repeated along
 frequency, the real part of the CORRECTED_DATA and MODEL_DATA of single-dish
 data); the selected cell elements are taken afterwards in numpy. So the
 values are those the converter writes, for any key, and a read holds at most
-its result plus one sub-block. Channel-sliced reads: of a column whose values
-the converter writes as read, or converts value by value (the real part;
-CHANNEL_SLICED_COLUMNS), and whose 2-D (chan, pol) cells are stored in tiles
-of fewer channels than a cell (``channel_tiling``, found when the MS is
-opened), python-casacore and arcae read only the channels of the selection's
-range rounded out to whole tiles, with a bounded tile cache; the values are
-the same. Every read opens the MAIN table by name and closes it (no handle is
+its result plus one sub-block. Sliced reads: of a column whose values the
+converter writes as read, or converts value by value (the real part;
+CHANNEL_SLICED_COLUMNS), and whose 2-D (chan, pol) cells are stored in
+(pol, chan, row) tiles (``channel_tiling``, found when the MS is opened),
+python-casacore and arcae read only the selection's range of channels and
+its range of polarizations, with a bounded tile cache; the values are the
+same. Every read opens the MAIN table by name and closes it (no handle is
 kept); with casatools it holds the process-wide casatools lock
 (``casatools_serialized``) over the open, the read, the close and the release
 of the table.
@@ -1439,7 +1439,8 @@ def channel_tiling(
     How the channels of the cells of a column are tiled, from the hypercubes
     of its tiled storage manager (``column_storage``): the hypercubes of the
     cells of shape ``cell_shape`` (2-D, numpy order (chan, pol)) all have
-    tiles of the same number of channels T, fewer than the cell's channels.
+    tiles of the same number of channels T (at most the cell's channels:
+    tiles of more channels hold all of them).
 
     Parameters
     ----------
@@ -1459,7 +1460,7 @@ def channel_tiling(
         one tile (the largest among the hypercubes). (0, 0) if the channels
         are not tiled that way: not a plain table, another storage manager,
         no hypercube of that cell shape, hypercubes of other channel tiles,
-        tiles of all the channels, or the storage could not be described.
+        or the storage could not be described.
     """
     if (
         storage is None
@@ -1489,10 +1490,7 @@ def channel_tiling(
         return 0, 0
     if len(channels) != 1:
         return 0, 0
-    tile_channels = channels.pop()
-    if tile_channels >= n_chan:
-        return 0, 0
-    return tile_channels, band_bytes
+    return min(channels.pop(), n_chan), band_bytes
 
 
 def one_cell_shape(storage: ColumnStorage | None, cell_shape: tuple[int, ...]) -> bool:
@@ -1527,16 +1525,17 @@ class MSv2MainColumnArray(MSv2BackendArray):
     its partition, in the channel order of the MSv2 (a decreasing frequency
     axis is reversed by the caller, lazily).
 
-    Channel-sliced reads: the cells of a column of CHANNEL_SLICED_COLUMNS
-    (values as read: VISIBILITY*, SPECTRUM*, FLAG, WEIGHT from WEIGHT_SPECTRUM;
-    the real part of VISIBILITY_CORRECTED and VISIBILITY_MODEL in single-dish
-    data) whose 2-D (chan, pol) cells are stored in tiles of ``tile_channels``
-    channels (fewer than the cell's, ``channel_tiling``) are read, with
-    python-casacore or arcae, for the range of channels of a selection that
-    does not hold them all, rounded out to whole tiles (the tiles of a channel
-    are read whole); with casatools (no sliced reads), and for other columns,
-    whole cells. The selected channels and polarizations are taken in numpy
-    afterwards, as from whole cells, so the values are the same.
+    Sliced reads: the cells of a column of CHANNEL_SLICED_COLUMNS (values as
+    read: VISIBILITY*, SPECTRUM*, FLAG, WEIGHT from WEIGHT_SPECTRUM; the real
+    part of VISIBILITY_CORRECTED and VISIBILITY_MODEL in single-dish data)
+    whose 2-D (chan, pol) cells are stored in tiles of ``tile_channels``
+    channels (``channel_tiling``) are read, with python-casacore or arcae,
+    for the range of channels and the range of polarizations of a selection
+    that does not hold every element of the cells (``_cell_ranges``;
+    casacore reads the tiles that hold them and copies the ranges alone);
+    with casatools (no sliced reads), and for other columns, whole cells.
+    The selected channels and polarizations are taken in numpy afterwards
+    from what was read, so the values are the same.
 
     Parameters
     ----------
@@ -1566,10 +1565,11 @@ class MSv2MainColumnArray(MSv2BackendArray):
     node : str
         Name of the MSv4 node (for messages).
     tile_channels : int, optional
-        Channels of the column's tiles (``channel_tiling``, when the MS was
-        opened), 0 (default) for whole-cell reads. Ignored (0) for a column
-        that is not in CHANNEL_SLICED_COLUMNS, cells that are not 2-D or a
-        converted cell shape that is not the cell shape.
+        Channels of the column's tiles, at most the cell's
+        (``channel_tiling``, when the MS was opened), 0 (default) for
+        whole-cell reads. Ignored (0) for a column that is not in
+        CHANNEL_SLICED_COLUMNS, cells that are not 2-D or a converted cell
+        shape that is not the cell shape.
     tile_band_bytes : int, optional
         Bytes of the tiles of one band of ``tile_channels`` channels
         (``channel_tiling``), for the bound of the tile cache of a
@@ -1619,7 +1619,7 @@ class MSv2MainColumnArray(MSv2BackendArray):
             self.col in CHANNEL_SLICED_COLUMNS
             and len(self.cell_shape) == 2
             and self.shape[2:] == self.cell_shape
-            and 0 < int(tile_channels) < self.cell_shape[0]
+            and 0 < int(tile_channels) <= self.cell_shape[0]
         )
         self.tile_channels = int(tile_channels) if sliced else 0
         self.tile_band_bytes = max(0, int(tile_band_bytes)) if sliced else 0
@@ -1663,78 +1663,81 @@ class MSv2MainColumnArray(MSv2BackendArray):
             "" if storage is None else storage.dm_name,
         )
 
-    def _cell_bytes(self, channels: int | None = None) -> int:
+    def _cell_bytes(self, ranges: tuple[tuple[int, int], ...] | None = None) -> int:
         """Bytes of one (time, baseline) cell of a sub-block: the read cell and
-        the converted one (of ``channels`` channels for a channel-sliced
-        read, None: whole cells)."""
+        the converted one (of the channel and polarization ``ranges`` of a
+        sliced read, None: whole cells)."""
         read = int(np.prod(self.cell_shape, dtype=np.int64)) * self.grid_dtype.itemsize
         converted = int(np.prod(self.shape[2:], dtype=np.int64)) * self.dtype.itemsize
-        if channels is not None:
-            read = read // self.cell_shape[0] * channels
-            converted = converted // self.shape[2] * channels
+        if ranges is not None:
+            elements = int(np.prod([b - a for a, b in ranges], dtype=np.int64))
+            read = elements * self.grid_dtype.itemsize
+            converted = elements * self.dtype.itemsize
         return max(1, read + converted)
 
-    def _channel_range(self, channels: np.ndarray) -> tuple[int, int] | None:
+    def _cell_ranges(
+        self, cell_selections: tuple[np.ndarray, ...]
+    ) -> tuple[tuple[int, int], tuple[int, int]] | None:
         """
-        The channels [c0, c1) that a channel-sliced read of the selected
-        ``channels`` (sorted unique) reads: their range rounded out to whole
-        tiles of ``tile_channels`` channels, at most the cell's channels.
-        None (whole cells) if the column's channels are not tiled that way or
-        the range holds every channel.
+        The channels [c0, c1) and polarizations [p0, p1) that a sliced read
+        of the selected channels and polarizations (sorted unique) reads:
+        the range of each. None (whole cells) if the column is not read in
+        slices (``tile_channels`` 0) or the ranges hold every channel and
+        polarization.
         """
-        width = self.tile_channels
-        if not width or channels.size == 0:
+        if not self.tile_channels:
             return None
-        n_chan = self.cell_shape[0]
-        c0 = int(channels[0]) // width * width
-        c1 = min(n_chan, -(-(int(channels[-1]) + 1) // width) * width)
-        if c0 == 0 and c1 == n_chan:
+        ranges = tuple(
+            (int(sel[0]), int(sel[-1]) + 1) if sel.size else (0, n)
+            for sel, n in zip(cell_selections, self.cell_shape, strict=True)
+        )
+        if ranges == tuple((0, n) for n in self.cell_shape):
             return None
-        return c0, c1
+        return ranges
 
     def _channel_cache_mib(self, c0: int, c1: int) -> int:
         """
         The bound (MiB) of the tile cache of the column's data manager for a
-        read of the channels [c0, c1): twice the tiles of its bands of
-        channels for the rows of a tile (a row of tiles, and the next one), at
-        least CHANNEL_SLICE_MIN_CACHE_MIB.
+        read of the channels [c0, c1): twice the tiles of the bands of
+        channels that hold them for the rows of a tile (a row of tiles, and
+        the next one), at least CHANNEL_SLICE_MIN_CACHE_MIB.
 
         It caps memory, not the bytes read. casacore sizes the cache of every
         access itself (TSMDataColumn::accessSlicedCells): one tile for a range
-        of whole tiles, but for a range that ends inside a tile (the last,
-        partial band of cells whose channels are not a multiple of
-        ``tile_channels``) every tile of the band in the hypercube, up to a
-        quarter of the host's memory (not the process's limits), kept until
-        the table is closed (the last channel of runs of rows spread over a
-        column of 200,000 rows of 100 channels, in tiles of 8 channels and 64
-        rows: the 25 MiB of tiles read were kept; nothing with the bound). The
-        bytes read are the same without a bound and with bounds of 16 MiB to
-        1 GiB: the tiles that the rows of two runs share are read again either
-        way, as with whole cells. The bound is set while the read runs
+        of whole tiles, but for a range that ends inside a tile (most ranges
+        of a selection: they are not rounded out to whole tiles) every tile
+        of the band in the hypercube, up to a quarter of the host's memory
+        (not the process's limits), kept until the table is closed (the last
+        channel of runs of rows spread over a column of 200,000 rows of 100
+        channels, in tiles of 8 channels and 64 rows: the 25 MiB of tiles
+        read were kept; nothing with the bound). The bytes read are the same
+        without a bound and with bounds of 16 MiB to 1 GiB: the tiles that
+        the rows of two runs share are read again either way, as with whole
+        cells. The bound is set while the read runs
         (TILE_CACHE_BOUNDS), on the column's data manager (``tile_dm``): for
         the other columns it stores too, and for every handle of MAIN open in
         the process at that time.
         """
-        bands = -(-(c1 - c0) // self.tile_channels)
+        bands = (c1 - 1) // self.tile_channels - c0 // self.tile_channels + 1
         needed = -(-2 * bands * self.tile_band_bytes // 2**20)
         return max(CHANNEL_SLICE_MIN_CACHE_MIB, needed)
 
-    def _read_channels(
+    def _read_cells(
         self,
         table: Any,
         plan: Any,
         grid_shape: tuple[int, int],
-        chan_range: tuple[int, int],
+        ranges: tuple[tuple[int, int], tuple[int, int]],
     ) -> np.ndarray:
-        """The cells of the channels ``chan_range`` of the rows of ``plan`` on
-        the (time, baseline) grid of ``grid_shape``, as ``read_grid`` (padded
-        with get_pad_value; for duplicated cells the last row wins) but for
-        those channels only (the column is in CHANNEL_SLICED_COLUMNS: the
-        transform converts value by value, as for whole cells). Gaps of rows
-        of other partitions are bridged only in a column of one cell shape
-        (``tile_bridge``)."""
-        c0, c1 = chan_range
-        shape = tuple(grid_shape) + (c1 - c0, self.cell_shape[1])
+        """The channel and polarization ``ranges`` of the cells of the rows of
+        ``plan`` on the (time, baseline) grid of ``grid_shape``, as
+        ``read_grid`` (padded with get_pad_value; for duplicated cells the
+        last row wins) but for those ranges only (the column is in
+        CHANNEL_SLICED_COLUMNS: the transform converts value by value, as for
+        whole cells). Gaps of rows of other partitions are bridged only in a
+        column of one cell shape (``tile_bridge``)."""
+        (c0, c1), (p0, p1) = ranges
+        shape = tuple(grid_shape) + (c1 - c0, p1 - p0)
         if plan.grid_is_full:
             grid = np.empty(shape, dtype=self.grid_dtype)
         else:
@@ -1746,6 +1749,7 @@ class MSv2MainColumnArray(MSv2BackendArray):
                 plan,
                 grid,
                 chan=slice(c0, c1),
+                pol=slice(p0, p1),
                 bridge=self.tile_bridge,
             )
         return grid if self.transform is None else self.transform(grid)
@@ -1868,14 +1872,12 @@ class MSv2MainColumnArray(MSv2BackendArray):
         """The values of a selection read with the index ``entry``, or
         (None, why) if rows of the selection no longer have its keys. Of a
         column whose channels are tiled (``tile_channels``), with
-        python-casacore or arcae, only the channels of the selection's range
-        rounded out to whole tiles are read (``_channel_range``)."""
+        python-casacore or arcae, only the selection's ranges of channels and
+        polarizations are read (``_cell_ranges``)."""
         times, baselines, cell_selections = selections[0], selections[1], selections[2:]
         n_baselines = baselines.size
         out = np.empty(tuple(s.size for s in selections), dtype=self.dtype)
-        chan_range = (
-            self._channel_range(cell_selections[0]) if self.tile_channels else None
-        )
+        cell_ranges = self._cell_ranges(cell_selections)
         check_keys = True
         with casatools_serialized():
             table = None
@@ -1895,7 +1897,7 @@ class MSv2MainColumnArray(MSv2BackendArray):
                         check_keys = not self.index.check(table)
                         if self.col in spectrum_fallback_columns and not self.verified:
                             self._check_weight_spectrum_cells(table)
-                        if chan_range is not None:
+                        if cell_ranges is not None:
                             if has_in_place_reads(table):
                                 # (set again when the read ends, before the
                                 # table is closed)
@@ -1904,20 +1906,20 @@ class MSv2MainColumnArray(MSv2BackendArray):
                                         table,
                                         self.index.ms_path,
                                         self.col,
-                                        self._channel_cache_mib(*chan_range),
+                                        self._channel_cache_mib(*cell_ranges[0]),
                                         self.tile_dm,
                                     )
                                 )
                             # (arcae bounds its tile caches itself, 128 MiB
                             # by default; casatools reads whole cells)
                             elif not has_sliced_reads(table):
-                                chan_range = None
-                    if chan_range is None:
+                                cell_ranges = None
+                    if cell_ranges is None:
                         cell_bytes = self._cell_bytes()
                         offsets = [0] * len(selections)
                     else:
-                        cell_bytes = self._cell_bytes(chan_range[1] - chan_range[0])
-                        offsets = [0, 0, chan_range[0], 0]
+                        cell_bytes = self._cell_bytes(cell_ranges)
+                        offsets = [0, 0, cell_ranges[0][0], cell_ranges[1][0]]
                     step = max(1, SUB_BLOCK_BYTES // (n_baselines * cell_bytes))
                     for p0 in range(0, times.size, step):
                         sub_times = times[p0 : p0 + step]
@@ -1933,7 +1935,7 @@ class MSv2MainColumnArray(MSv2BackendArray):
                             rows, cells, sub_times.size * n_baselines
                         )
                         del rows, cells
-                        if chan_range is None:
+                        if cell_ranges is None:
                             grid = read_grid(
                                 table,
                                 self.col,
@@ -1943,8 +1945,8 @@ class MSv2MainColumnArray(MSv2BackendArray):
                                 transform=self.transform,
                             )
                         else:
-                            grid = self._read_channels(
-                                table, plan, (sub_times.size, n_baselines), chan_range
+                            grid = self._read_cells(
+                                table, plan, (sub_times.size, n_baselines), cell_ranges
                             )
                         del plan
                         out[p0 : p0 + sub_times.size] = take_from_block(

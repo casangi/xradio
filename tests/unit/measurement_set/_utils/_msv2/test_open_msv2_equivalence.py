@@ -28,7 +28,11 @@ from xradio.measurement_set import (
     open_msv2,
     open_processing_set,
 )
-from xradio.measurement_set._utils._msv2 import backend_open, partition_cache
+from xradio.measurement_set._utils._msv2 import (
+    backend_arrays,
+    backend_open,
+    partition_cache,
+)
 from xradio.measurement_set._utils._msv2._tables import read_rows
 from xradio.measurement_set._utils._msv2.partition_cache import PARTITIONS_MEMO
 from xradio.schema.check import check_datatree
@@ -502,7 +506,7 @@ def test_relative_path_and_chdir(backend_ms, tmp_path, monkeypatch):
 @pytest.fixture
 def grid_reads(monkeypatch):
     """The MAIN grid reads: (column, number of rows) of every
-    read_rows_to_grid call."""
+    read_rows_to_grid call (of whole cells, or sliced)."""
     reads = []
     read_rows_to_grid = read_rows.read_rows_to_grid
 
@@ -511,6 +515,7 @@ def grid_reads(monkeypatch):
         return read_rows_to_grid(table, col, plan, *args, **kwargs)
 
     monkeypatch.setattr(read_rows, "read_rows_to_grid", spy)
+    monkeypatch.setattr(backend_arrays, "read_rows_to_grid", spy)
     return reads
 
 

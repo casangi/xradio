@@ -44,7 +44,9 @@ processing set, as the converter writes it. ``xr.open_dataset`` cannot open an M
 partition the coordinates and the sub-datasets (antenna, field and source, system calibration, ...) as the converter
 builds them. The main data variables (``VISIBILITY`` or ``SPECTRUM`` and those of the other data groups, ``FLAG``,
 ``WEIGHT``, ``UVW``, ``TIME_CENTROID``, ``EFFECTIVE_INTEGRATION_TIME``) are read from the MAIN table only when they are
-indexed or computed: only the rows of the selected times and baselines, in whole cells, at most 128 MiB at a time.
+indexed or computed: only the rows of the selected times and baselines, at most 128 MiB at a time, in whole cells
+(visibilities, flags and spectral weights in tiled storage, read with python-casacore or arcae: only the selected range
+of channels and range of polarizations).
 Opening reads one cell of each of their MAIN columns per partition, that of its first row, whose type gives the
 variable's dtype, as the converter does (for a column in tiled storage, this reads the tiles that hold that cell; the
 ``CORRECTED_DATA`` and ``MODEL_DATA`` of single-dish data give the type of their real part, which is what they hold).

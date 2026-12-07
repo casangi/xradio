@@ -611,7 +611,7 @@ def test_reads_hold_bounded_time_sub_blocks(backend_ms, monkeypatch):
         bound = max(1, backend_arrays.SUB_BLOCK_BYTES // (10 * array._cell_bytes()))
         assert len(shapes) == -(-30 // bound) and max(s[0] for s in shapes) <= bound
     shapes.clear()
-    lazy["VISIBILITY"].isel(time=5, frequency=2).values  # noqa: B018
+    lazy["VISIBILITY"].isel(time=5).values  # noqa: B018
     assert [s[0] for s in shapes] == [1]
 
 
@@ -679,10 +679,11 @@ def _cube(cell, tile, bucket=None, with_cell=True):
         (ColumnStorage(True, "TiledShapeStMan", 0, (_cube([4, 64], [4, 8, 16], 10), _cube([4, 32], [4, 32, 16], 20))), (64, 4), np.complex64, (8, 10)),
         # several hypercubes of the cell shape: one channel tiling, the largest tiles
         (ColumnStorage(True, "TiledShapeStMan", 0, (_cube([4, 64], [4, 8, 16], 10), _cube([4, 64], [4, 8, 32], 20))), (64, 4), np.complex64, (8, 20)),
-        # not one channel tiling, or tiles of all the channels: whole cells
+        # tiles of all the channels, or of more (T: the cell's channels)
+        (ColumnStorage(True, "TiledShapeStMan", 0, (_cube([4, 64], [4, 64, 16]),)), (64, 4), np.complex64, (64, 4 * 64 * 16 * 8)),
+        (ColumnStorage(True, "TiledShapeStMan", 0, (_cube([4, 64], [2, 128, 16]),)), (64, 4), np.complex64, (64, 2 * 2 * 128 * 16 * 8)),
+        # not one channel tiling: whole cells
         (ColumnStorage(True, "TiledShapeStMan", 0, (_cube([4, 64], [4, 8, 16], 10), _cube([4, 64], [4, 16, 16], 20))), (64, 4), np.complex64, (0, 0)),
-        (ColumnStorage(True, "TiledShapeStMan", 0, (_cube([4, 64], [4, 64, 16]),)), (64, 4), np.complex64, (0, 0)),
-        (ColumnStorage(True, "TiledShapeStMan", 0, (_cube([4, 64], [4, 128, 16]),)), (64, 4), np.complex64, (0, 0)),
         (ColumnStorage(True, "TiledShapeStMan", 0, (_cube([4, 32], [4, 8, 16]),)), (64, 4), np.complex64, (0, 0)),
         (ColumnStorage(True, "TiledShapeStMan", 0, ()), (64, 4), np.complex64, (0, 0)),
         (ColumnStorage(True, "TiledShapeStMan", 0, (_cube([4, 64], [4, 8]),)), (64, 4), np.complex64, (0, 0)),
@@ -702,8 +703,9 @@ def test_channel_tiling(storage, cell_shape, dtype, expected):
 def test_channel_tiling_of_generated_columns(backend_ms):
     """The channel tiling of the columns of the "narrow_tiles" MS (two
     hypercubes per column, one per cell shape), as the arrays get it when
-    the MS is opened; whole cells for MODEL_DATA (tiles of all channels) and
-    for the columns of the other MSs."""
+    the MS is opened, MODEL_DATA in tiles of all the channels of each cell
+    shape; the DATA tiles of all channels of the other MSs, and whole cells
+    for their FLAG in a standard storage manager."""
     from xradio._utils._casacore.backend import tables
     from xradio.measurement_set._utils._msv2._tables.read_rows import column_storage
 
@@ -712,7 +714,7 @@ def test_channel_tiling_of_generated_columns(backend_ms):
         "CORRECTED_DATA": (5, 880),
         "FLAG": (4, 13),  # booleans: 2 x 4 x 13 bits
         "WEIGHT_SPECTRUM": (4, 2 * 112),  # tiles of 1 polarization
-        "MODEL_DATA": (0, 0),
+        "MODEL_DATA": {16: (16, 1792), 24: (24, 2688)},  # 2 x 16 (24) x 7 x 8
     }
     with tables.table(backend_ms("narrow_tiles"), ack=False) as main_tb:
         for col, tiling in expected.items():
@@ -722,14 +724,19 @@ def test_channel_tiling_of_generated_columns(backend_ms):
             dtype = main_tb.getcell(col, 0).dtype
             for cell_shape in ((16, 2), (24, 2)):
                 found = backend_arrays.channel_tiling(storage, cell_shape, dtype)
-                assert found == tiling, (col, cell_shape)
-    for variant, col in (("dense", "DATA"), ("rich", "DATA"), ("rich", "FLAG")):
+                if isinstance(tiling, dict):
+                    assert found == tiling[cell_shape[0]], (col, cell_shape)
+                else:
+                    assert found == tiling, (col, cell_shape)
+    for variant, col, tiling in (
+        ("dense", "DATA", (16, 2 * 16 * 1024 * 16)),  # complex128
+        ("rich", "DATA", (16, 2 * 16 * 7 * 8)),
+        ("rich", "FLAG", (0, 0)),
+    ):
         with tables.table(backend_ms(variant), ack=False) as main_tb:
             storage = column_storage(main_tb, col)
-            assert backend_arrays.channel_tiling(storage, (16, 2), np.complex64) == (
-                0,
-                0,
-            )
+            found = backend_arrays.channel_tiling(storage, (16, 2), np.complex64)
+            assert found == tiling, (variant, col)
 
 
 def test_channel_sliced_columns_are_read_as_written():
@@ -750,7 +757,8 @@ def test_channel_sliced_columns_are_read_as_written():
     [
         ("DATA", (16, 2), (2, 3, 16, 2), 3, 3),
         ("FLAG", (16, 2), (2, 3, 16, 2), 15, 15),
-        ("DATA", (16, 2), (2, 3, 16, 2), 16, 0),  # tiles of all channels
+        ("DATA", (16, 2), (2, 3, 16, 2), 16, 16),  # tiles of all channels
+        ("DATA", (16, 2), (2, 3, 16, 2), 17, 0),  # (channel_tiling: at most 16)
         ("WEIGHT", (2,), (2, 3, 16, 2), 3, 0),  # repeated along frequency
         ("UVW", (3,), (2, 3, 3), 1, 0),
         ("TIME_CENTROID", (), (2, 3), 1, 0),
@@ -759,8 +767,8 @@ def test_channel_sliced_columns_are_read_as_written():
 )
 def test_channel_sliced_arrays(col, cell_shape, shape, tile_channels, expected):
     """Only arrays of CHANNEL_SLICED_COLUMNS with 2-D cells read slices of
-    channels; the tiling and the data manager are kept in the pickled
-    state."""
+    their cells, also in tiles of all the channels; the tiling and the data
+    manager are kept in the pickled state."""
     index = PartitionIndex("/x.ms", [0], [6], 6, shape[:2], "t" * 32)
     array = MSv2MainColumnArray(
         index,
@@ -811,29 +819,30 @@ def _channel_selections(n_chan):
 @pytest.mark.parametrize("idx", [0, 3])
 def test_channel_sliced_reads_equal_the_converter_reads(backend_ms, monkeypatch, idx):
     """
-    Channel-sliced reads (tiles of 3, 5 and 4 channels, of one or two
-    polarizations, two hypercubes per column, a reversed SPW, padded and
-    duplicated cells) give the values the converter reads, bit for bit, for
-    channel ranges that straddle tiles, single channels, lists and steps,
-    also through dask chunks; MODEL_DATA (tiles of all channels) and a
-    selection of every channel are read in whole cells. The read channels
-    are the selection's range rounded out to whole tiles.
+    Sliced reads (tiles of 3, 5 and 4 channels, of one or two polarizations,
+    and of all the channels (MODEL_DATA), two hypercubes per column, a
+    reversed SPW, padded and duplicated cells) give the values the converter
+    reads, bit for bit, for channel ranges that straddle tiles, single
+    channels and polarizations, lists and steps, also through dask chunks.
+    The read channels and polarizations are the selection's ranges; a
+    selection of every channel and polarization is read in whole cells.
     """
     lazy, reference, _ = lazy_and_reference(backend_ms("narrow_tiles"), idx)
     sliced = []
     read_rows_to_grid = backend_arrays.read_rows_to_grid
 
     def spy(table, col, plan, grid, *args, **kwargs):
-        sliced.append((col, kwargs.get("chan")))
+        sliced.append((kwargs.get("chan"), kwargs.get("pol")))
         return read_rows_to_grid(table, col, plan, grid, *args, **kwargs)
 
     monkeypatch.setattr(backend_arrays, "read_rows_to_grid", spy)
+    n_chan = lazy["VISIBILITY"].sizes["frequency"]
     tiles = {
         "VISIBILITY": 3,
         "VISIBILITY_CORRECTED": 5,
         "FLAG": 4,
         "WEIGHT_CORRECTED": 4,
-        "VISIBILITY_MODEL": 0,
+        "VISIBILITY_MODEL": n_chan,
     }
     vis = reference["VISIBILITY"].values
     assert np.isnan(vis).any()  # padded cells
@@ -841,7 +850,6 @@ def test_channel_sliced_reads_equal_the_converter_reads(backend_ms, monkeypatch,
         variable = lazy[name]
         array = variable._data.array
         assert array.tile_channels == width, name
-        n_chan = variable.sizes["frequency"]
         for sel in _channel_selections(n_chan):
             sliced.clear()
             got = variable.isel(sel).values
@@ -851,14 +859,11 @@ def test_channel_sliced_reads_equal_the_converter_reads(backend_ms, monkeypatch,
             ).reshape(-1)
             if idx >= 2:  # (reversed: the MS's channel order)
                 channels = np.sort(n_chan - 1 - channels)
-            c0 = channels[0] // width * width if width else 0
-            c1 = min(n_chan, -(-(channels[-1] + 1) // width) * width) if width else 0
-            if width and (c0, c1) != (0, n_chan):
-                assert sliced and all(chan == slice(c0, c1) for _, chan in sliced), (
-                    name,
-                    sel,
-                    sliced,
-                )
+            pols = np.arange(2)[sel.get("polarization", slice(None))].reshape(-1)
+            chan = slice(int(channels[0]), int(channels[-1]) + 1)
+            pol = slice(int(pols.min()), int(pols.max()) + 1)
+            if (chan, pol) != (slice(0, n_chan), slice(0, 2)):
+                assert sliced and set(sliced) == {(chan, pol)}, (name, sel, sliced)
             else:
                 assert not sliced, (name, sel, sliced)
         chunked = variable.isel(frequency=slice(2, 9)).chunk({"time": 7})
@@ -898,7 +903,7 @@ def test_channel_sliced_reads_bound_the_tile_cache(backend_ms, monkeypatch):
 
     monkeypatch.setattr(backend_arrays, "open_table_ro", recording)
     variable, array = lazy["VISIBILITY"], lazy["VISIBILITY"]._data.array
-    sel = {"frequency": slice(2, 7)}  # tiles [0, 3) and [3, 6) and [6, 9)
+    sel = {"frequency": slice(2, 7)}  # in tiles [0, 3) and [3, 6) and [6, 9)
     assert_same_values(
         variable.isel(sel).values, reference["VISIBILITY"].isel(sel).values
     )
@@ -909,15 +914,17 @@ def test_channel_sliced_reads_bound_the_tile_cache(backend_ms, monkeypatch):
     variable.isel(sel).values  # noqa: B018
     assert calls == [("DATA", 42), ("DATA", 0)]
     assert array._channel_cache_mib(0, 3) == 16 and array._channel_cache_mib(0, 9) == 42
+    assert array._channel_cache_mib(2, 7) == 42 and array._channel_cache_mib(3, 6) == 16
     assert len(backend_arrays.TILE_CACHE_BOUNDS) == 0
-    # sub-blocks of the read channels (9 of 16): 3 times of all baselines each,
+    # sub-blocks of the read channels (5 of 16): 3 times of all baselines each,
     # where whole cells would give 1
-    assert (
-        array._cell_bytes(9) == 9 * 2 * 8 * 2 and array._cell_bytes() == 16 * 2 * 8 * 2
-    )
+    ranges = ((2, 7), (0, 2))
+    assert array._cell_bytes(ranges) == 5 * 2 * 8 * 2
+    assert array._cell_bytes(((2, 7), (1, 2))) == 5 * 8 * 2
+    assert array._cell_bytes() == 16 * 2 * 8 * 2
     n_times, n_baselines = variable.sizes["time"], variable.sizes["baseline_id"]
     monkeypatch.setattr(
-        backend_arrays, "SUB_BLOCK_BYTES", 3 * n_baselines * array._cell_bytes(9)
+        backend_arrays, "SUB_BLOCK_BYTES", 3 * n_baselines * array._cell_bytes(ranges)
     )
     steps = []
     select_outer = backend_arrays.PartitionIndex.select_outer
@@ -1219,7 +1226,7 @@ def test_channel_sliced_reads_of_interleaved_rows(
         array = lazy[name]._data.array
         assert array.tile_channels and array.tile_bridge == (kind == "one_shape")
     n_times = lazy["VISIBILITY"].sizes["time"]
-    for sub_block_bytes in (128 * 2**20, 1, 5000):
+    for sub_block_bytes in (128 * 2**20, 1, 300):
         monkeypatch.setattr(backend_arrays, "SUB_BLOCK_BYTES", sub_block_bytes)
         steps.clear()
         for name in names:
@@ -1233,7 +1240,7 @@ def test_channel_sliced_reads_of_interleaved_rows(
                 )
         if sub_block_bytes == 1:
             assert set(steps) == {1}
-        elif sub_block_bytes == 5000:
+        elif sub_block_bytes == 300:
             assert 1 < max(steps) < n_times
     in_place = BACKEND != "arcae"
     assert stats["calls"] and bool(stats.get("selectrows_calls")) == in_place

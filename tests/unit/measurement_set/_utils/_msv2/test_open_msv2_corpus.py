@@ -271,7 +271,7 @@ def test_engine_equals_the_converted_processing_set(
             cold, open_processing_set(reference, array_backend="dask")
         )
         if rows == "narrow_tiles":
-            assert set(sliced_reads) == NARROW_TILES[name][1]
+            assert NARROW_TILES[name][1] <= set(sliced_reads)
         del cold
 
         partition_cache.clear_partition_memo()

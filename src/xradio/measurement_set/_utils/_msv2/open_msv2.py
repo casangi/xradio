@@ -109,7 +109,10 @@ def open_msv2(
           reference or concatenated MS). The shapes of the cells of the
           POINTING array columns, which the first open in a process scans,
           are kept in memory the same way, while the POINTING table is
-          unchanged (its fingerprint).
+          unchanged (its fingerprint). With "auto" and "read", an open of an
+          MS none of whose tables changed since an open in the process with
+          the same options and selected partitions gets a copy of the tree of
+          that open (its creation_date too), without building it again.
         - on_partition_error : str. "skip" (default): a partition that cannot
           be opened is left out (logged with its traceback, and a
           RuntimeWarning); a RuntimeError is raised only if none can be

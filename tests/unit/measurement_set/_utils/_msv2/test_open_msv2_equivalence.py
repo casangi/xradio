@@ -8,6 +8,7 @@ file handles.
 """
 
 import contextlib
+import copy
 import hashlib
 import json
 import os
@@ -923,6 +924,105 @@ def test_memo_bounds(backend_ms, monkeypatch):
     monkeypatch.setattr(PARTITIONS_MEMO, "max_bytes", 1)
     partition_cache.load_or_create_partitions(path, ["STATE_ID"], "read")
     assert len(PARTITIONS_MEMO) == 1  # (the most recent entry is kept)
+
+
+# --- the tree memo -------------------------------------------------------------
+
+
+@pytest.fixture
+def builds(monkeypatch):
+    """The MSv4s built by opens (_build_tree calls)."""
+    built = []
+    build_tree = backend_open._build_tree
+
+    def spy(*args, **kwargs):
+        built.append(args[2])
+        return build_tree(*args, **kwargs)
+
+    monkeypatch.setattr(backend_open, "_build_tree", spy)
+    return built
+
+
+def test_tree_memo(ms_copy, builds):
+    """An open ("auto", "read") of an MS none of whose tables changed since
+    an open with the same options and selected partitions that saw no change
+    gets a copy of its tree (its creation_date too; the lazy arrays shared,
+    the rest copied); a change of any table of the MS, other options or
+    selections and the other modes build the MSv4s."""
+    msname = ms_copy("rich")
+
+    def open_tree(**options):
+        options.setdefault("partition_cache", "auto")
+        return xr.open_datatree(msname, engine=ENGINE, **options)
+
+    def field_names(tree):
+        return {
+            str(name)
+            for node in tree.subtree
+            if "field_name" in node.dataset.variables
+            for name in np.ravel(node.dataset["field_name"].values)
+        }
+
+    trees = [open_tree(), open_tree(chunks={})]
+    # (python-casacore: the first open stores the partitions in the MS)
+    kept = 2 if STORES_PARTITIONS else 1
+    first = trees[kept - 1]
+    assert len(builds) == kept and len(backend_open.TREE_MEMO) == 1
+    again = open_tree(partition_cache="read", cache=False)
+    assert len(builds) == kept + 1  # (another mode: another key)
+    again = open_tree(cache=False)
+    assert len(builds) == kept + 1
+    xr.testing.assert_identical(again, first)
+    name = sorted(first.children)[0]
+    copied, stored = again[name], open_tree(cache=False)[name]
+    # (xarray wraps the lazy arrays of every tree: CopyOnWriteArray, LazilyIndexedArray)
+    assert copied.VISIBILITY.variable._data.array.array is (
+        stored.VISIBILITY.variable._data.array.array
+    )
+    copied.attrs["changed"] = True
+    copied["antenna_xds"].dataset["ANTENNA_POSITION"].values[...] += 1  # (in memory)
+    assert not again.identical(first)
+    xr.testing.assert_identical(open_tree(), first)
+    assert len(builds) == kept + 1
+    open_tree(drop_variables=["UVW"])
+    open_tree(partition_filter=_ddi(0))
+    assert len(builds) == kept + 3
+    open_tree(partition_filter=_ddi(0))  # (another callable, the same selection)
+    assert len(builds) == kept + 3
+    for mode in ("off", "rebuild"):
+        open_tree(partition_cache=mode)
+    assert len(builds) == kept + 5
+    with tables.table(os.path.join(msname, "FIELD"), readonly=False, ack=False) as t:
+        t.putcell("NAME", 0, "renamed")
+    changed = open_tree()
+    assert len(builds) == kept + 6
+    assert "renamed_0" in field_names(changed) - field_names(first)  # (name_id)
+
+
+def test_tree_memo_keeps_only_complete_trees(backend_ms, builds, failing_partitions):
+    """Trees with partitions that failed to open are not kept."""
+    msname = backend_ms("dense")
+    failing_partitions.add(1)
+    for _ in range(2):
+        with pytest.warns(RuntimeWarning, match=r"Partition 1"):
+            xr.open_datatree(msname, engine=ENGINE, partition_cache="read")
+    assert len(builds) == 2 and len(backend_open.TREE_MEMO) == 0
+
+
+def test_tree_memo_bounds(backend_ms, builds, monkeypatch):
+    memo = backend_open.TREE_MEMO
+    monkeypatch.setattr(memo, "max_entries", 2)
+    msname = backend_ms("rich")
+    for scheme in ([], ["FIELD_ID"], ["SCAN_NUMBER"]):
+        xr.open_datatree(
+            msname, engine=ENGINE, partition_cache="read", partition_scheme=scheme
+        )
+    assert len(memo) == 2
+    memo.clear()
+    monkeypatch.setattr(memo, "max_nodes", 1)
+    tree = xr.open_datatree(msname, engine=ENGINE, partition_cache="read")
+    assert len(tree.children) > 1 and len(memo) == 0
+    assert copy.deepcopy(tree) is not tree
 
 
 @pytest.mark.skipif(not hasattr(os, "fork"), reason="needs os.fork")

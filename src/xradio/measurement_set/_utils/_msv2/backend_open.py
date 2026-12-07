@@ -8,10 +8,15 @@ the main data variables read lazily from the MS (see backend_partition.py and
 backend_arrays.py). The partitions are computed on the first open and
 stored in the MS (its XRADIO_PARTITIONS sub-table), then read from it or
 from a per-process memo while the MS is unchanged (see partition_cache.py).
+The trees of opens are memoised too (``TREE_MEMO``): an open of an MS none
+of whose tables changed since an open with the same options gets a copy of
+its tree.
 """
 
+import collections
 import copy
 import os
+import threading
 import time
 import traceback
 import warnings
@@ -28,6 +33,7 @@ from xradio.measurement_set._utils._msv2._tables.subtable_cache import (
     subtable_cache_supported,
 )
 from xradio.measurement_set._utils._msv2._tables.table_lock_file import (
+    ms_tables_state,
     read_table_lock,
     resync_unless_write_locked,
 )
@@ -63,6 +69,112 @@ ON_PARTITION_ERROR = ("skip", "raise")
 # Opening more partitions than this warns (each costs about 0.05-0.2 s to
 # build, plus 3-12 ms and 70-200 kB per node in xarray)
 LARGE_TREE_PARTITIONS = 1000
+# The partition_cache modes whose opens use and fill TREE_MEMO
+TREE_MEMO_MODES = ("auto", "read")
+# Bounds of TREE_MEMO: trees, and MSv4 nodes of all its trees
+TREE_MEMO_MAX_ENTRIES = 8
+TREE_MEMO_MAX_NODES = 1000
+
+
+class _TreeMemo:
+    """
+    The trees of opens (open_msv2_tree) by their options and selected
+    partitions, each with the state on disk of all the tables of its MS
+    (``ms_tables_state``) before and after its open: an open with the same
+    options and selection of an MS in that state gets a copy of the tree
+    (``copy.deepcopy``: new nodes, variables, attributes and values, the
+    lazy arrays shared). Only trees of opens that saw no change of the MS,
+    and opened every selected partition. The least recently used are
+    dropped beyond ``max_entries`` trees or ``max_nodes`` nodes. Emptied in
+    a fork child.
+    """
+
+    def __init__(self, max_entries: int, max_nodes: int):
+        self.max_entries, self.max_nodes = int(max_entries), int(max_nodes)
+        self._lock = threading.Lock()
+        self._entries: collections.OrderedDict[tuple, tuple] = collections.OrderedDict()
+
+    def reset_after_fork(self) -> None:
+        self._lock = threading.Lock()
+        self._entries = collections.OrderedDict()
+
+    def __len__(self) -> int:
+        return len(self._entries)
+
+    def clear(self) -> None:
+        with self._lock:
+            self._entries.clear()
+
+    def get(self, key: tuple | None, state: tuple | None) -> xr.DataTree | None:
+        """A copy of the tree of ``key`` if it was opened in ``state``
+        (dropped if not); None if there is none."""
+        if key is None or state is None:
+            return None
+        with self._lock:
+            entry = self._entries.get(key)
+            if entry is None:
+                return None
+            if entry[0] != state:
+                del self._entries[key]
+                return None
+            self._entries.move_to_end(key)
+        return copy.deepcopy(entry[1])
+
+    def put(self, key: tuple, state: tuple, tree: xr.DataTree) -> None:
+        """Keep a copy of ``tree``, opened in ``state``."""
+        n_nodes = len(tree.children)
+        if n_nodes > self.max_nodes or self.max_entries < 1:
+            return
+        stored = copy.deepcopy(tree)
+        with self._lock:
+            self._entries[key] = (state, stored, n_nodes)
+            self._entries.move_to_end(key)
+            while len(self._entries) > self.max_entries or (
+                sum(entry[2] for entry in self._entries.values()) > self.max_nodes
+            ):
+                self._entries.popitem(last=False)
+
+
+TREE_MEMO = _TreeMemo(TREE_MEMO_MAX_ENTRIES, TREE_MEMO_MAX_NODES)
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=TREE_MEMO.reset_after_fork)
+
+
+def _tree_memo_key(
+    path: str,
+    build_options: dict,
+    drop_variables: list[str] | None,
+    on_partition_error: str,
+    selected: list[tuple[str, int]],
+) -> tuple | None:
+    """The key of an open in TREE_MEMO: its options and selected partitions
+    (None if an option is not hashable)."""
+    options = {k: v for k, v in build_options.items() if k != "keys_token"}
+    key = (
+        path,
+        _frozen(options),
+        _frozen(drop_variables),
+        on_partition_error,
+        tuple(selected),
+    )
+    try:
+        hash(key)
+    except TypeError:
+        return None
+    return key
+
+
+def _frozen(value: Any) -> Any:
+    """A hashable form of a value of options (dicts and lists as tuples)."""
+    if isinstance(value, dict):
+        try:
+            items = sorted(value.items())
+        except TypeError:
+            items = list(value.items())
+        return (dict, tuple((k, _frozen(v)) for k, v in items))
+    if isinstance(value, (list, tuple)):
+        return (type(value), tuple(_frozen(v) for v in value))
+    return value
 
 
 def open_msv2_tree(
@@ -123,6 +235,9 @@ def open_msv2_tree(
         # (the mode asked for, also when the partitions are computed again)
         "pointing_cache_mode": mode,
     }
+    # (all the tables, before anything is read: a tree is kept only if they
+    # are the same after its open)
+    state = ms_tables_state(path) if mode in TREE_MEMO_MODES else None
     for attempt in (1, 2):
         # (a MAIN table that this process holds open with another number of
         # rows than its files is re-synchronized with them first, unless the
@@ -142,6 +257,15 @@ def open_msv2_tree(
             _warn_large_tree(path, len(selected))
         built = time.perf_counter()
         build_options["keys_token"] = token
+        memo_key = None
+        if state is not None and attempt == 1 and not own_rows and token is not None:
+            memo_key = _tree_memo_key(
+                path, build_options, drop_variables, on_partition_error, selected
+            )
+        tree = TREE_MEMO.get(memo_key, state)
+        memoised = tree is not None
+        if memoised:
+            break
         try:
             _check_main_is_current(path, result.main_nrows)
             # Partitions from the cache are checked against their rows, and so
@@ -154,7 +278,7 @@ def open_msv2_tree(
                 # one thread at a time, a no-op with python-casacore)
                 with casatools_serialized():
                     verify = RowCheck(partition_key_maps(path), scheme)
-            tree = _build_tree(
+            tree, complete = _build_tree(
                 path,
                 result,
                 selected,
@@ -163,6 +287,8 @@ def open_msv2_tree(
                 on_partition_error,
                 verify,
             )
+            if memo_key is not None and complete and ms_tables_state(path) == state:
+                TREE_MEMO.put(memo_key, state, tree)
             break
         except StalePartitionsError as exc:
             if attempt == 2:
@@ -193,7 +319,8 @@ def open_msv2_tree(
     xradio_logger().info(
         f"Opened {path} with the xradio_msv2 engine: {len(tree.children)} MSv4s of "
         f"{len(selected)} selected partitions ({len(result.partitions)} in all, "
-        f"partition_scheme {scheme}, partitions {result.status}) in "
+        f"partition_scheme {scheme}, partitions {result.status}"
+        f"{', MSv4s of an earlier open' if memoised else ''}) in "
         f"{end - start:.2f} s (partitions {built - start:.2f} s, MSv4s "
         f"{end - built:.2f} s)"
     )
@@ -340,7 +467,7 @@ def _build_tree(
     drop_variables: list[str] | None,
     on_partition_error: str,
     verify: RowCheck | None = None,
-) -> xr.DataTree:
+) -> tuple[xr.DataTree, bool]:
     """
     The processing set root and one MSv4 node per selected partition with
     MAIN rows (a partition without rows consumes its id and has no node, as
@@ -350,7 +477,8 @@ def _build_tree(
     RuntimeError is raised. With ``verify``, every partition's description
     is checked against its rows: StalePartitionsError (whatever
     on_partition_error). A window of non-monotonic frequencies raises
-    NonMonotonicAxisError (whatever on_partition_error).
+    NonMonotonicAxisError (whatever on_partition_error). Returned with
+    whether every selected partition opened.
     """
     root = xr.DataTree()
     root.attrs["type"] = "processing_set"
@@ -408,4 +536,4 @@ def _build_tree(
             f"opened (on_partition_error='skip'); the first error: "
             f"{type(failed[0][1]).__name__}: {failed[0][1]}"
         ) from failed[0][1]
-    return root
+    return root, not failed

@@ -394,6 +394,11 @@ class MSv2BackendArray(xr.backends.BackendArray):
         self._shape = shape
         self._dtype = np.dtype(dtype)
 
+    def __deepcopy__(self, memo: dict) -> "MSv2BackendArray":
+        """The array itself: it describes values of the MS (read by path,
+        none kept), which copies of a tree share."""
+        return self
+
     @property
     def shape(self) -> tuple[int, ...]:
         return self._shape

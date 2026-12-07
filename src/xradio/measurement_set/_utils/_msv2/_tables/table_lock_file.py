@@ -237,6 +237,28 @@ def tables_state(table_paths: Iterable[str]) -> tuple | None:
     return tuple(state)
 
 
+def ms_tables_state(ms_path: str) -> tuple | None:
+    """
+    The state on disk of all the tables of an MS (``tables_state``), with
+    their paths: MAIN and every directory under it with a ``table.dat`` (its
+    sub-tables and theirs, e.g. the ephemeris tables of FIELD; a link to a
+    table is listed, not followed). None if a lock file cannot be read.
+    """
+    paths = []
+    for dirpath, dirnames, filenames in os.walk(ms_path):
+        dirnames.sort()
+        if "table.dat" in filenames:
+            paths.append(dirpath)
+        for name in dirnames:
+            linked = os.path.join(dirpath, name)
+            if os.path.islink(linked) and os.path.isfile(
+                os.path.join(linked, "table.dat")
+            ):
+                paths.append(linked)
+    state = tables_state(paths)
+    return None if state is None else (tuple(paths), state)
+
+
 def write_locked_here(table) -> bool:
     """
     Whether this process holds the write lock of an opened table: casacore

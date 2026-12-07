@@ -104,6 +104,12 @@ MS is unchanged. ``partition_cache`` sets what is done:
 - ``"rebuild"``: compute the partitions again;
 - ``"off"``: compute the partitions, neither use nor keep them.
 
+With ``"auto"`` and ``"read"``, an open of an MS none of whose tables changed since an open in the process with the same
+options and selected partitions gets a copy of the tree of that open (its ``creation_date`` too), without building its
+MSv4s again: the lazy variables are shared, the others copied. The trees of the 8 most recent such opens, of at most
+1,000 MSv4s in all, are kept (only those of opens during which the MS did not change, and that opened every selected
+partition).
+
 The default is the value of the environment variable ``XRADIO_MSV2_PARTITION_CACHE`` if it is set, else ``"auto"``.
 The partitions of reference and
 concatenated MSs (a multi-MS), and of MSs whose MAIN key columns are forwarded to other MSs (as ``msconcat`` makes them),

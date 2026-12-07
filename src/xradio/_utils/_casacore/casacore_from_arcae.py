@@ -554,7 +554,8 @@ class table:
         dtype = self._col_dtype(columnname)
         if dtype is not None and data.dtype != dtype:
             if dtype == np.dtype(bool):
-                data = data.astype(bool)
+                # (arcae's uint8 of C++ bools: 0 or 1, no copy needed)
+                data = data.view(bool) if data.dtype == np.uint8 else data.astype(bool)
             elif np.can_cast(data.dtype, dtype, casting="same_kind"):
                 data = data.astype(dtype)
         elif data.dtype == object:

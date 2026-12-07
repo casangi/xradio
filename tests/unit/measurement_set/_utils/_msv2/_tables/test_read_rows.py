@@ -1187,6 +1187,29 @@ def test_read_rows_to_grid_channel_slice(rows_tb):
     np.testing.assert_array_equal(grid, expected)
 
 
+def test_read_rows_to_grid_one_run_without_in_place_reads(rows_tb):
+    """Without in-place reads (arcae) the cells of one run of rows are read
+    straight into their (shuffled) cells, without a temporary, with getcol
+    calls of the run; of a whole table, of all its rows but the last, then
+    the last."""
+    tb, ref = rows_tb
+    for rows in (np.arange(10, 60), np.arange(NROWS)):
+        ncells = rows.size + 5
+        gidx = np.random.default_rng(1).permutation(ncells)[: rows.size]
+        plan = rr.make_row_grid_plan(rows, gidx, ncells)
+        spy = GetcolSpy(tb)
+        grid = sentinel_buffer((ncells, 1, NCHAN, NPOL), np.complex64)
+        stats = rr.read_rows_to_grid(spy, "TSM_DATA", plan, grid)
+        expected = sentinel_buffer(grid.shape, np.complex64)
+        expected[gidx, 0] = ref["TSM_DATA"][rows]
+        np.testing.assert_array_equal(grid, expected)
+        assert "max_tmp_bytes" not in stats and stats["scatter_rows"] == rows.size
+        whole = int(rows.size == NROWS)
+        calls = [(int(rows[0]), rows.size - whole)] + [(NROWS - 1, 1)] * whole
+        assert [(int(r[0]), r.size) for r in spy.rows_read] == calls
+        assert stats["calls"] == len(calls)
+
+
 def test_read_rows_to_grid_rejects_wrong_grid(rows_tb):
     tb, _ = rows_tb
     plan = rr.make_row_grid_plan(np.arange(4), np.arange(4), 4)

@@ -440,11 +440,13 @@ def _read_cells_getcol(
     row0: int,
     nrow: int,
     rows: np.ndarray | None = None,
+    dst_cells: np.ndarray | None = None,
 ) -> int:
     """
     The getcol version of a getcolnp / getcolslicenp call, for tables without
     in-place reads: the rows [row0, row0 + nrow) are read with getcol calls of
-    at most GETCOL_MAX_BYTES and copied into dst. A channel / polarization
+    at most GETCOL_MAX_BYTES and copied into dst (with ``dst_cells``, into
+    the cells ``dst[dst_cells]``, in row order). A channel / polarization
     range is read alone (getcolslice calls) by a table with sliced reads
     (``has_sliced_reads``), else taken from whole cells. Errors are raised as
     RuntimeError (as casacore raises them for undefined cells or cells of
@@ -485,7 +487,14 @@ def _read_cells_getcol(
                 raise RuntimeError(
                     f"Column {col}: read cells of shape {shape}, expected {cell_shape}"
                 )
-            _copy_cells(col, values[cells], dst[r0 : r0 + n])
+            if dst_cells is None:
+                _copy_cells(col, values[cells], dst[r0 : r0 + n])
+            elif values.shape[0] != n:
+                raise RuntimeError(
+                    f"Column {col}: read {values.shape[0]} rows, not {n}"
+                )
+            else:
+                dst[dst_cells[r0 : r0 + n]] = values[cells]
         return n_calls
     except (MemoryError, RuntimeError):
         raise
@@ -1217,8 +1226,9 @@ def read_rows_to_grid(
     storage managers keeps about one row-slab of tiles.
 
     A table without in-place reads (``has_in_place_reads``) is read the same
-    way with getcol calls (and copies), and a temporary of several pieces
-    with one ``ROW_READ_METHOD`` call of its partition rows
+    way with getcol calls (and copies), but rows of one run, whose getcol
+    arrays go straight into their cells (no temporary), and a temporary of
+    several pieces with one ``ROW_READ_METHOD`` call of its partition rows
     (``has_row_reads``; else one call per run) instead of selectrows. No gap
     is bridged there in a column without a fixed cell shape: it would save few
     calls, and arcae's read of cells of another shape fails with a TypeError
@@ -1250,7 +1260,8 @@ def read_rows_to_grid(
     stats : dict[str, int] | None, optional
         Dict to accumulate counters into: "calls", "selectrows_calls",
         "direct_rows" (read straight into the grid), "scatter_rows" (partition
-        rows read through the temporary), "gap_rows" (bridged rows read and
+        rows scattered into the grid: from the temporary, or from the getcol
+        arrays of one run), "gap_rows" (bridged rows read and
         discarded), "bridge_fallbacks", "max_tmp_bytes".
     min_read_bytes : int, optional
         Minimum read size (bytes of cells), see above. 0 reads every direct
@@ -1295,6 +1306,22 @@ def read_rows_to_grid(
     row_bytes = cell_elems * col_dt.itemsize
     flat = grid.reshape((plan.ncells,) + cell_shape)
     in_place = has_in_place_reads(table)
+    row0 = int(plan.rows[0])
+    if not in_place and int(plan.rows[-1]) - row0 == nrows - 1 and table_nrows > 1:
+        # One run of a table without in-place reads (the arcae shim), whose
+        # getcol makes new arrays: their values go straight into their cells
+        # (no temporary); never the whole column (see _read_run)
+        whole = row0 == 0 and nrows == table_nrows
+        n_calls = _read_cells_getcol(
+            table, col, flat, slicer, row0, nrows - whole, dst_cells=plan.gidx
+        )
+        if whole:
+            n_calls += _read_cells_getcol(
+                table, col, flat, slicer, nrows - 1, 1, dst_cells=plan.gidx[-1:]
+            )
+        stats["calls"] = stats.get("calls", 0) + n_calls
+        stats["scatter_rows"] = stats.get("scatter_rows", 0) + nrows
+        return stats
 
     # Direct segments read straight into the grid (large ones, if the grid has
     # the column dtype); the plan's other direct segments are copied from the

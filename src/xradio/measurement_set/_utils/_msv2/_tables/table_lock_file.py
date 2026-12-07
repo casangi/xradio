@@ -48,6 +48,9 @@ _AIPSIO_MAGIC = 0xBEBEBEBE
 _MAX_LOCK_FILE_BYTES = 1 << 20
 # Entries of DATA_MANAGERS_MEMO (the tables of the MSs read in a process)
 DATA_MANAGERS_MEMO_MAX_ENTRIES = 256
+# Entries of TABLE_FILES_MEMO and of _SYNC_DATA_MEMO
+TABLE_FILES_MEMO_MAX_ENTRIES = 256
+SYNC_DATA_MEMO_MAX_ENTRIES = 256
 
 
 @dataclasses.dataclass(frozen=True)
@@ -84,6 +87,10 @@ class TableLockInfo:
     table_change_counter: int | None = None
     dm_change_counters: tuple[int, ...] | None = None
     error: str | None = None
+
+
+# The synchronization data of lock file contents (read_table_lock)
+_SYNC_DATA_MEMO: dict[bytes, TableLockInfo] = {}
 
 
 class _BigEndianReader:
@@ -197,11 +204,28 @@ def read_table_lock(table_path: str) -> TableLockInfo | None:
         False if it holds no readable synchronization data.
     """
     try:
-        with open(os.path.join(table_path, LOCK_FILE), "rb") as lock_file:
-            content = lock_file.read(_MAX_LOCK_FILE_BYTES)
+        return _read_table_lock(table_path)
     except OSError:
         return None
-    return parse_sync_data(content)
+
+
+def _read_table_lock(table_path: str) -> TableLockInfo:
+    """``read_table_lock``, OSError if the lock file cannot be read. With one
+    open, read and close (``open`` also makes fstat, ioctl and lseek calls):
+    under threads, every system call of a read waits for the GIL again."""
+    fd = os.open(os.path.join(table_path, LOCK_FILE), os.O_RDONLY)
+    try:
+        content = os.read(fd, _MAX_LOCK_FILE_BYTES)
+    finally:
+        os.close(fd)
+    # (parsed once per content: the parse holds the GIL)
+    info = _SYNC_DATA_MEMO.get(content)
+    if info is None:
+        info = parse_sync_data(content)
+        if len(_SYNC_DATA_MEMO) >= SYNC_DATA_MEMO_MAX_ENTRIES:
+            _SYNC_DATA_MEMO.clear()
+        _SYNC_DATA_MEMO[content] = info
+    return info
 
 
 def tables_state(
@@ -222,24 +246,47 @@ def tables_state(
     the fingerprint of the table for these key columns is made of
     (``_make_fingerprint``). Its entries are then some of those of its state
     with all its files (``tables_state_within``).
+
+    The names of the files of a table are listed again only when its
+    ``table.dat`` or the change counters of its lock file changed
+    (``TABLE_FILES_MEMO``): a data manager that adds a file also changes one
+    that is stat'ed, its own (e.g. ``table.f3`` for ``table.f3_TSM1``).
     """
     state = []
     for path in table_paths:
         try:
-            names = sorted(os.listdir(path))
+            lock = _read_table_lock(path)
         except FileNotFoundError:
+            if os.path.isdir(path):
+                return None
             state.append(None)
             continue
         except OSError:
             return None
-        lock = read_table_lock(path)
-        if lock is None or not lock.lock_ok:
+        if not lock.lock_ok:
             return None
+        key = _data_managers_key(path, lock)
+        names = TABLE_FILES_MEMO.get(key)
+        if names is None:
+            try:
+                names = tuple(
+                    sorted(
+                        name
+                        for name in os.listdir(path)
+                        if name.startswith("table.") and name != LOCK_FILE
+                    )
+                )
+            except OSError:
+                return None
+            if key is not None:
+                if len(TABLE_FILES_MEMO) >= TABLE_FILES_MEMO_MAX_ENTRIES:
+                    TABLE_FILES_MEMO.clear()
+                TABLE_FILES_MEMO[key] = names
         files = [lock]
         columns = (key_columns or {}).get(path)
         dms = None
         if columns is not None:
-            dms = DATA_MANAGERS_MEMO.get(_data_managers_key(path, lock))
+            dms = DATA_MANAGERS_MEMO.get(key)
         if dms is not None:
             names = ["table.dat"] + [
                 name
@@ -248,12 +295,15 @@ def tables_state(
                 for name in _data_manager_file_names(names, seqnr)
             ]
         for name in names:
-            if name.startswith("table.") and name != LOCK_FILE:
-                try:
-                    stat = os.stat(os.path.join(path, name))
-                except OSError:
-                    return None
-                files.append((name, stat.st_ino, stat.st_size, stat.st_mtime_ns))
+            if name == "table.dat" and key is not None:
+                # (stat'ed by _data_managers_key)
+                files.append((name, *key[2:5]))
+                continue
+            try:
+                stat = os.stat(os.path.join(path, name))
+            except OSError:
+                return None
+            files.append((name, stat.st_ino, stat.st_size, stat.st_mtime_ns))
         state.append(tuple(files))
     return tuple(state)
 
@@ -423,6 +473,9 @@ class _DataManagersMemo:
 
 
 DATA_MANAGERS_MEMO = _DataManagersMemo(DATA_MANAGERS_MEMO_MAX_ENTRIES)
+# The names of the table.* files of tables (but table.lock), keyed as
+# DATA_MANAGERS_MEMO, for tables_state; at most TABLE_FILES_MEMO_MAX_ENTRIES
+TABLE_FILES_MEMO: dict[tuple, tuple[str, ...]] = {}
 
 if hasattr(os, "register_at_fork"):
     os.register_at_fork(after_in_child=DATA_MANAGERS_MEMO.reset_after_fork)

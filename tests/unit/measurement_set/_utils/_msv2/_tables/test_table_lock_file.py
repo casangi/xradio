@@ -544,6 +544,64 @@ def test_tables_state_of_key_columns(ms_copy):
     assert tables_state((msname,), key_columns) not in (state, changed)
 
 
+def test_tables_state_lists_the_files_of_a_table_once_per_state(ms_copy, monkeypatch):
+    """tables_state lists the files of a table again only when its table.dat
+    or the counters of its lock file changed (TABLE_FILES_MEMO, bounded): a
+    file that only appears is seen from the next flushed write."""
+    msname = ms_copy("dense")
+    field = os.path.join(msname, "FIELD")
+    paths = (msname, field)
+    listed = []
+    listdir = os.listdir
+
+    def spy(path):
+        listed.append(path)
+        return listdir(path)
+
+    monkeypatch.setattr(table_lock_file.os, "listdir", spy)
+    table_lock_file.TABLE_FILES_MEMO.clear()
+    first = tables_state(paths)
+    assert listed == [msname, field]
+    listed.clear()
+    assert tables_state(paths) == first and listed == []
+    open(os.path.join(field, "table.f99"), "wb").close()
+    assert tables_state(paths) == first and listed == []
+    with tables.table(field, readonly=False, ack=False) as table:
+        table.putcell("NAME", 0, "renamed")
+    written = tables_state(paths)
+    assert listed == [field] and written[0] == first[0]
+    assert "table.f99" in [entry[0] for entry in written[1][1:]]
+    monkeypatch.setattr(table_lock_file, "TABLE_FILES_MEMO_MAX_ENTRIES", 1)
+    table_lock_file.TABLE_FILES_MEMO.clear()
+    assert tables_state(paths) == written
+    assert len(table_lock_file.TABLE_FILES_MEMO) == 1
+
+
+def test_read_table_lock_parses_a_content_once(ms_copy, monkeypatch):
+    """read_table_lock parses the content of a lock file once
+    (_SYNC_DATA_MEMO, bounded), and that of a written table again."""
+    msname = ms_copy("dense")
+    field = os.path.join(msname, "FIELD")
+    parsed = []
+
+    def spy(content):
+        parsed.append(content)
+        return parse_sync_data(content)
+
+    monkeypatch.setattr(table_lock_file, "parse_sync_data", spy)
+    table_lock_file._SYNC_DATA_MEMO.clear()
+    first = read_table_lock(field)
+    assert read_table_lock(field) == first and len(parsed) == 1
+    with tables.table(field, readonly=False, ack=False) as table:
+        table.putcell("NAME", 0, "renamed")
+    written = read_table_lock(field)
+    assert len(parsed) == 2 and written.modify_counter != first.modify_counter
+    monkeypatch.setattr(table_lock_file, "SYNC_DATA_MEMO_MAX_ENTRIES", 1)
+    table_lock_file._SYNC_DATA_MEMO.clear()
+    assert read_table_lock(msname).lock_ok and read_table_lock(field) == written
+    assert len(table_lock_file._SYNC_DATA_MEMO) == 1
+
+
 def test_history_nrows(ms_copy):
     msname = ms_copy("dense")
     with tables.table(os.path.join(msname, "HISTORY"), ack=False) as history:

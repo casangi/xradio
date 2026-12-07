@@ -20,6 +20,7 @@ from xradio.measurement_set._utils._msv2._tables.table_lock_file import (
     read_table_lock,
     table_fingerprint,
     table_nrows,
+    tables_state,
 )
 
 KEY_COLUMNS = (
@@ -482,6 +483,27 @@ def test_fingerprint_memoises_the_data_managers(ms_copy, monkeypatch):
     memo.clear()
     ms_fingerprint(msname, KEY_COLUMNS)
     assert len(memo) == 2
+
+
+def test_tables_state(ms_copy):
+    """tables_state changes with a flushed write of any of the tables and
+    with a change of one of their files; a missing table is None in it, a
+    table without a readable lock file makes it None."""
+    msname = ms_copy("dense")
+    field = os.path.join(msname, "FIELD")
+    paths = (msname, field, os.path.join(msname, "NO_SUCH_TABLE"))
+    first = tables_state(paths)
+    assert first is not None and first[2] is None and tables_state(paths) == first
+    with tables.table(field, readonly=False, ack=False) as table:
+        table.putcell("NAME", 0, "renamed")
+    written = tables_state(paths)
+    assert written[0] == first[0] and written[1] != first[1]
+    data_file = os.path.join(msname, "table.f0")
+    stat = os.stat(data_file)
+    os.utime(data_file, ns=(stat.st_atime_ns, stat.st_mtime_ns + 10**9))
+    assert tables_state(paths)[0] != written[0]
+    os.remove(os.path.join(field, "table.lock"))
+    assert tables_state(paths) is None
 
 
 def test_history_nrows(ms_copy):

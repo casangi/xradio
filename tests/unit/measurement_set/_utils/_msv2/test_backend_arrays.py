@@ -615,6 +615,37 @@ def test_reads_hold_bounded_time_sub_blocks(backend_ms, monkeypatch):
     assert [s[0] for s in shapes] == [1]
 
 
+@pytest.mark.parametrize("variant", ["sparse_dup", "narrow_tiles"])
+def test_sliced_reads_of_ranges_go_into_the_result(backend_ms, monkeypatch, variant):
+    """Sliced reads (of tiled columns) of a range of channels and a range of
+    polarizations read their time sub-blocks straight into the result (no
+    take_from_block), cells without a row padded as by the converter; other
+    selections, and reads of whole cells, take theirs from what was read."""
+    lazy, reference, _ = lazy_and_reference(backend_ms(variant), 0)
+    taken = []
+    take_from_block = backend_arrays.take_from_block
+
+    def spy(*args):
+        taken.append(args[0].shape)
+        return take_from_block(*args)
+
+    monkeypatch.setattr(backend_arrays, "take_from_block", spy)
+    monkeypatch.setattr(backend_arrays, "SUB_BLOCK_BYTES", 5000)
+    for sel, direct in (
+        ({"frequency": slice(2, 7), "polarization": slice(1, 2)}, True),
+        ({"frequency": slice(3, 13, 4)}, False),
+    ):
+        for name in ("VISIBILITY", "FLAG"):
+            taken.clear()
+            assert_same_values(
+                lazy[name].isel(sel).values,
+                reference[name].isel(sel).values,
+                f"{name} {sel}",
+            )
+            sliced = lazy[name]._data.array.tile_channels and BACKEND != "casatools"
+            assert (taken == []) == bool(direct and sliced), (name, sel)
+
+
 def test_main_kept_open_between_reads(ms_copy, monkeypatch):
     """With arcae, the reads of an MS share one MAIN handle (KEPT_MAIN) while
     the lock file of MAIN shows no change: after a flushed write of a data
@@ -1546,6 +1577,35 @@ def test_rows_are_checked_only_after_writes(ms_copy, layout, monkeypatch):
     index.keys_token = None
     assert_same_values(lazy["UVW"].values, reference["UVW"].values)
     assert checks == [300]
+
+
+def test_keys_token_is_memoised_by_the_state_of_the_tables(ms_copy, monkeypatch):
+    """keys_token computes the fingerprint once per state of the tables on
+    disk (KEYS_TOKEN_MEMO): again after a flushed write of any of them, and
+    after a change of a data file that the lock file does not show; the
+    memoised token is that of a fingerprint computed anew."""
+    msname = os.path.abspath(ms_copy("dense"))
+    computed = []
+    followed_ms_fingerprint = backend_arrays.followed_ms_fingerprint
+
+    def spy(*args, **kwargs):
+        computed.append(args[0])
+        return followed_ms_fingerprint(*args, **kwargs)
+
+    monkeypatch.setattr(backend_arrays, "followed_ms_fingerprint", spy)
+    first = backend_arrays.keys_token(msname)
+    assert first is not None
+    assert backend_arrays.keys_token(msname) == first and len(computed) == 1
+    with tables.table(os.path.join(msname, "FIELD"), readonly=False, ack=False) as t:
+        t.putcell("NAME", 0, "renamed")
+    changed = backend_arrays.keys_token(msname)
+    assert changed != first and len(computed) == 2
+    backend_arrays.KEYS_TOKEN_MEMO.clear()
+    assert backend_arrays.keys_token(msname) == changed and len(computed) == 3
+    data_file = os.path.join(msname, "FIELD", "table.f0")
+    stat = os.stat(data_file)
+    os.utime(data_file, ns=(stat.st_atime_ns, stat.st_mtime_ns + 10**9))
+    assert backend_arrays.keys_token(msname) != changed and len(computed) == 4
 
 
 def _partition_of(msname, scheme, **keys):

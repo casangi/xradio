@@ -103,6 +103,7 @@ from xradio.measurement_set._utils._msv2._tables.table_lock_file import (
     LOCK_FILE,
     followed_ms_fingerprint,
     read_table_lock,
+    tables_state,
 )
 from xradio.measurement_set._utils._msv2._tables.table_query import open_table_ro
 from xradio.measurement_set._utils._msv2.backend_errors import (
@@ -163,6 +164,10 @@ ROW_KEY_COLUMNS = GRID_KEY_COLUMNS + PARTITION_KEY_COLUMNS
 CHECK_WINDOW_ROWS = 2**20
 # Bound of the per-process memo of partition checks (entries)
 CHECK_MEMO_MAX_ENTRIES = 4096
+# keys_token by MS and the state of the tables it describes (tables_state):
+# emptied when it holds KEYS_TOKEN_MEMO_MAX_ENTRIES, and in a fork child
+KEYS_TOKEN_MEMO: dict[tuple, str | None] = {}
+KEYS_TOKEN_MEMO_MAX_ENTRIES = 1024
 # The partitions and columns (INDEX_MEMO key, WEIGHT_SPECTRUM or SIGMA_SPECTRUM)
 # whose cells a read of a weight found all readable in this process
 # (MSv2MainColumnArray._check_weight_spectrum_cells), and the bound of their
@@ -322,6 +327,15 @@ def is_range(selected: np.ndarray) -> bool:
     return (
         selected.size == 0 or int(selected[-1]) - int(selected[0]) + 1 == selected.size
     )
+
+
+def pad_cells_without_rows(grid: np.ndarray, plan: Any, pad: Any) -> None:
+    """Set the cells of a (time, baseline) ``grid`` that receive no row of
+    ``plan`` (``RowGridPlan``) to ``pad``."""
+    missing = np.ones(plan.ncells, dtype=bool)
+    missing[plan.gidx] = False
+    t, b = np.divmod(np.flatnonzero(missing), grid.shape[1])
+    grid[t, b] = pad
 
 
 def take_from_block(
@@ -551,7 +565,16 @@ def keys_token(ms_path: str, main_table: Any = None) -> str | None:
     concatenated MAIN, key columns in a data manager without files of its
     own, e.g. forwarded to another MS). ``main_table``: MAIN, already opened
     (its data managers are taken from it, see followed_table_fingerprint).
+    Memoised by the state on disk of the tables it describes
+    (``tables_state``, of tables with readable lock files).
     """
+    state = tables_state(
+        (ms_path, *(os.path.join(ms_path, name) for name in FINGERPRINT_SUBTABLES))
+    )
+    key = None if state is None else (ms_path, state)
+    memoised = KEYS_TOKEN_MEMO.get(key, False)
+    if memoised is not False:
+        return memoised
     fingerprint, unfollowed = followed_ms_fingerprint(
         ms_path,
         ROW_KEY_COLUMNS,
@@ -562,10 +585,15 @@ def keys_token(ms_path: str, main_table: Any = None) -> str | None:
     tables_found = [fingerprint["main"]] + [
         fingerprint[name] for name in FINGERPRINT_SUBTABLES if fingerprint[name]
     ]
-    if unfollowed is not None or not all(found["lock_ok"] for found in tables_found):
-        return None
-    text = json.dumps(fingerprint, sort_keys=True, default=str)
-    return hashlib.blake2b(text.encode(), digest_size=16).hexdigest()
+    token = None
+    if unfollowed is None and all(found["lock_ok"] for found in tables_found):
+        text = json.dumps(fingerprint, sort_keys=True, default=str)
+        token = hashlib.blake2b(text.encode(), digest_size=16).hexdigest()
+    if key is not None:
+        if len(KEYS_TOKEN_MEMO) >= KEYS_TOKEN_MEMO_MAX_ENTRIES:
+            KEYS_TOKEN_MEMO.clear()
+        KEYS_TOKEN_MEMO[key] = token
+    return token
 
 
 def current_keys_token(table: Any, ms_path: str) -> str | None:
@@ -1076,6 +1104,7 @@ if hasattr(os, "register_at_fork"):
     os.register_at_fork(after_in_child=CHECK_MEMO.reset_after_fork)
     os.register_at_fork(after_in_child=TILE_CACHE_BOUNDS.reset_after_fork)
     os.register_at_fork(after_in_child=KEPT_MAIN.reset_after_fork)
+    os.register_at_fork(after_in_child=KEYS_TOKEN_MEMO.clear)
 
 
 def clear_index_memo() -> None:
@@ -1892,6 +1921,7 @@ class MSv2MainColumnArray(MSv2BackendArray):
         plan: Any,
         grid_shape: tuple[int, int],
         ranges: tuple[tuple[int, int], tuple[int, int]],
+        out: np.ndarray | None = None,
     ) -> np.ndarray:
         """The channel and polarization ``ranges`` of the cells of the rows of
         ``plan`` on the (time, baseline) grid of ``grid_shape``, as
@@ -1899,13 +1929,13 @@ class MSv2MainColumnArray(MSv2BackendArray):
         last row wins) but for those ranges only (the column is in
         CHANNEL_SLICED_COLUMNS: the transform converts value by value, as for
         whole cells). Gaps of rows of other partitions are bridged only in a
-        column of one cell shape (``tile_bridge``)."""
+        column of one cell shape (``tile_bridge``). Read into ``out`` (of
+        the grid's shape and dtype, and the transform's) if given."""
         (c0, c1), (p0, p1) = ranges
         shape = tuple(grid_shape) + (c1 - c0, p1 - p0)
-        if plan.grid_is_full:
-            grid = np.empty(shape, dtype=self.grid_dtype)
-        else:
-            grid = np.full(shape, get_pad_value(self.grid_dtype), dtype=self.grid_dtype)
+        grid = np.empty(shape, dtype=self.grid_dtype) if out is None else out
+        if not plan.grid_is_full:
+            pad_cells_without_rows(grid, plan, get_pad_value(self.grid_dtype))
         if plan.rows.size:
             read_rows_to_grid(
                 table,
@@ -1916,7 +1946,13 @@ class MSv2MainColumnArray(MSv2BackendArray):
                 pol=slice(p0, p1),
                 bridge=self.tile_bridge,
             )
-        return grid if self.transform is None else self.transform(grid)
+        if self.transform is not None:
+            converted = self.transform(grid)
+            if out is None:
+                return converted
+            if converted is not out:  # (the transform is the identity for most)
+                out[...] = converted
+        return grid
 
     def _message(self, key: tuple[slice, ...], exc: BaseException) -> str:
         block = ", ".join(f"{k.start}:{k.stop}" for k in key)
@@ -2084,6 +2120,13 @@ class MSv2MainColumnArray(MSv2BackendArray):
                     else:
                         cell_bytes = self._cell_bytes(cell_ranges)
                         offsets = [0, 0, cell_ranges[0][0], cell_ranges[1][0]]
+                    # (ranges of channels and polarizations, as read: the
+                    # sub-blocks are read straight into the result)
+                    direct = (
+                        cell_ranges is not None
+                        and self.grid_dtype == self.dtype
+                        and all(is_range(sel) for sel in cell_selections)
+                    )
                     step = max(1, SUB_BLOCK_BYTES // (n_baselines * cell_bytes))
                     for p0 in range(0, times.size, step):
                         sub_times = times[p0 : p0 + step]
@@ -2110,18 +2153,23 @@ class MSv2MainColumnArray(MSv2BackendArray):
                             )
                         else:
                             grid = self._read_cells(
-                                table, plan, (sub_times.size, n_baselines), cell_ranges
+                                table,
+                                plan,
+                                (sub_times.size, n_baselines),
+                                cell_ranges,
+                                out[p0 : p0 + sub_times.size] if direct else None,
                             )
                         del plan
-                        out[p0 : p0 + sub_times.size] = take_from_block(
-                            grid,
-                            (
-                                np.arange(sub_times.size),
-                                np.arange(n_baselines),
+                        if not direct:
+                            out[p0 : p0 + sub_times.size] = take_from_block(
+                                grid,
+                                (
+                                    np.arange(sub_times.size),
+                                    np.arange(n_baselines),
+                                )
+                                + tuple(cell_selections),
+                                offsets,
                             )
-                            + tuple(cell_selections),
-                            offsets,
-                        )
                         del grid
             except MSv2ChangedError:
                 raise

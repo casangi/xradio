@@ -26,7 +26,7 @@ import dataclasses
 import os
 import struct
 import threading
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from contextlib import ExitStack
 from typing import Any
 
@@ -202,6 +202,39 @@ def read_table_lock(table_path: str) -> TableLockInfo | None:
     except OSError:
         return None
     return parse_sync_data(content)
+
+
+def tables_state(table_paths: Iterable[str]) -> tuple | None:
+    """
+    The state on disk of tables, which a flushed write of any of them
+    changes, as any change of their files: per table, the synchronization
+    data of its lock file and the name, inode, size and mtime of each of its
+    other ``table.*`` files (``table.dat``, ``table.info`` and the files of
+    its data managers), or None if it does not exist. None if the lock file
+    of a table cannot be read.
+    """
+    state = []
+    for path in table_paths:
+        try:
+            names = sorted(os.listdir(path))
+        except FileNotFoundError:
+            state.append(None)
+            continue
+        except OSError:
+            return None
+        lock = read_table_lock(path)
+        if lock is None or not lock.lock_ok:
+            return None
+        files = [lock]
+        for name in names:
+            if name.startswith("table.") and name != LOCK_FILE:
+                try:
+                    stat = os.stat(os.path.join(path, name))
+                except OSError:
+                    return None
+                files.append((name, stat.st_ino, stat.st_size, stat.st_mtime_ns))
+        state.append(tuple(files))
+    return tuple(state)
 
 
 def write_locked_here(table) -> bool:

@@ -487,11 +487,15 @@ def _msv2_partition_cache_off(monkeypatch):
     default of partition_cache=None): opening an MS never uses partitions of
     an earlier open. Tests of the cache pass partition_cache explicitly.
     The MAIN tables kept open by the reads of a test are closed after it,
-    and the trees of its opens forgotten."""
-    from xradio.measurement_set._utils._msv2.backend_arrays import KEPT_MAIN
+    and the bands of tiles they keep and the trees of its opens forgotten."""
+    from xradio.measurement_set._utils._msv2.backend_arrays import (
+        KEPT_MAIN,
+        SHARED_BANDS,
+    )
     from xradio.measurement_set._utils._msv2.backend_open import TREE_MEMO
 
     monkeypatch.setenv("XRADIO_MSV2_PARTITION_CACHE", "off")
     yield
     KEPT_MAIN.close_all()
+    SHARED_BANDS.clear()
     TREE_MEMO.clear()

@@ -581,6 +581,45 @@ def _read_run(
         done += n
 
 
+def read_run_cells(
+    table: tables.table, col: str, row0: int, nrow: int, chan: slice, pol: slice
+) -> np.ndarray:
+    """
+    The channels ``chan`` and polarizations ``pol`` of the cells of the rows
+    [row0, row0 + nrow) of a table with sliced reads but without in-place
+    reads (the arcae shim, ``has_sliced_reads``), in row order: an array
+    (nrow, channels, polarizations) of the column's dtype, the one that a
+    getcolslice call returns if it holds at most GETCOL_MAX_BYTES (else one
+    filled by several calls). Never the whole column (see ``_read_run``).
+    Errors are raised as RuntimeError.
+    """
+    slicer = _cell_slicer(2, chan, pol)
+    shape = (int(nrow), chan.stop - chan.start, pol.stop - pol.start)
+    whole = row0 == 0 and nrow == table.nrows()
+    col_dt = column_dtype(table, col)
+    if not whole and nrow * shape[1] * shape[2] * col_dt.itemsize <= GETCOL_MAX_BYTES:
+        try:
+            values = table.getcolslice(col, slicer[0], slicer[1], [], row0, nrow)
+        except (MemoryError, RuntimeError):
+            raise
+        except Exception as exc:
+            raise RuntimeError(f"Reading column {col} failed: {exc}") from exc
+        if not isinstance(values, np.ndarray) or values.shape != shape:
+            got = values.shape if isinstance(values, np.ndarray) else type(values)
+            raise RuntimeError(
+                f"Column {col}: read cells of shape {got}, expected {shape}"
+            )
+        return values
+    values = np.empty(shape, dtype=col_dt)
+    if whole and nrow == 1:
+        _read_single_row_table(table, col, values, slicer, in_place=False)
+        return values
+    _read_cells_getcol(table, col, values[: nrow - whole], slicer, row0, nrow - whole)
+    if whole:
+        _read_cells_getcol(table, col, values[-1:], slicer, nrow - 1, 1)
+    return values
+
+
 def _read_rows_unchecked(
     table: tables.table,
     col: str,

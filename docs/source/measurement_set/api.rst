@@ -49,7 +49,11 @@ indexed or computed: only the rows of the selected times and baselines, at most 
 of channels and range of polarizations). With arcae, the reads of an MS share a MAIN table kept open in the process
 (until its lock file shows that it changed, and at exit), so that the tiles a read loads serve the next reads:
 ``XRADIO_ARCAE_NINSTANCES`` instances (default 4) read in parallel, each with a tile cache of ``XRADIO_ARCAE_CACHE_MIB``
-MiB per storage manager (default 256, ``0`` for no bound).
+MiB per storage manager (default 256, ``0`` for no bound). Where the tiles hold fewer channels than a cell and every
+polarization, a read of part of a band of tiles (chunks of channels across tiles, or of fewer polarizations) reads the
+band whole and keeps it until the reads of its other values took them (casacore keeps one tile for such reads, so each
+would read the band's tiles again): the bands kept hold at most ``XRADIO_MSV2_SHARED_BANDS_MIB`` MiB (default 256,
+``0`` keeps none), and the reads of a band that does not fit read their own values.
 Opening reads no value of their MAIN columns: a variable's dtype is that of its column's description, the type of the
 cell of the partition's first row that the converter reads (only a column of another value type than boolean, integer,
 float or complex has that cell read; the ``CORRECTED_DATA`` and ``MODEL_DATA`` of single-dish data give the type of

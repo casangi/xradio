@@ -71,6 +71,7 @@ import hashlib
 import json
 import os
 import threading
+import time
 from collections.abc import Callable
 from typing import Any
 
@@ -90,12 +91,14 @@ from xradio.measurement_set._utils._msv2._tables.read_rows import (
     ColumnStorage,
     MainTableRows,
     _scan_cell_shapes,
+    column_dtype,
     has_in_place_reads,
     has_sliced_reads,
     make_row_grid_plan,
     read_column_rows,
     read_grid,
     read_rows_to_grid,
+    read_run_cells,
     rows_to_runs,
     runs_to_rows,
 )
@@ -853,15 +856,16 @@ class _KeptMainTables:
 
     @contextlib.contextmanager
     def table(self, ms_path: str):
-        """MAIN of ``ms_path`` for a read: the kept handle, or one that the
-        read opens and closes (another backend than arcae, no readable lock
-        file, ``max_tables`` 0)."""
+        """MAIN of ``ms_path`` for a read, and the state of MAIN on disk it
+        reads (``_main_state``): the kept handle, or one that the read opens
+        and closes (another backend than arcae, no readable lock file,
+        ``max_tables`` 0; state None)."""
         state = (
             _main_state(ms_path) if BACKEND == "arcae" and self.max_tables > 0 else None
         )
         if state is None:
             with open_table_ro(ms_path) as table:
-                yield table
+                yield table, None
             return
         key = ms_path
         with self._lock:
@@ -878,7 +882,7 @@ class _KeptMainTables:
             entry.users += 1
         read = False
         try:
-            yield entry.table
+            yield entry.table, state
             read = True
         finally:
             with self._lock:
@@ -910,6 +914,235 @@ class _KeptMainTables:
 
 KEPT_MAIN = _KeptMainTables(KEPT_MAIN_MAX_TABLES)
 atexit.register(KEPT_MAIN.close_all)
+
+# The bound (MiB) of the bands of tiles that channel-sliced reads keep for
+# the reads of their other values (SHARED_BANDS), when
+# XRADIO_MSV2_SHARED_BANDS_MIB is not set (0: none is kept)
+SHARED_BANDS_MIB = 256
+# Longest wait (s) of a read for a band of tiles that another read reads;
+# then it reads its own values
+SHARED_BAND_WAIT_S = 60.0
+# A band that no read used for this long (s) is dropped (by the next read
+# that needs room, else at most as long again later)
+SHARED_BAND_IDLE_S = 10.0
+# The most bands not kept of which SHARED_BANDS records the values that no
+# read needed yet (the oldest dropped first)
+SHARED_BAND_RECORDS = 4096
+
+
+class _SharedBand:
+    """A band of tiles of SHARED_BANDS: the values of the rows of a read, its
+    channels and every polarization (None until ``ready`` is set, and if its
+    read failed); which (channel, polarization) values no read needed yet;
+    the bytes claimed for it while it is read; when a read last used it."""
+
+    __slots__ = ("values", "left", "ready", "claimed", "used")
+
+    def __init__(self, left: np.ndarray, nbytes: int):
+        self.values: np.ndarray | None = None
+        self.left = left
+        self.ready = threading.Event()
+        self.claimed = nbytes
+        self.used = time.monotonic()
+
+
+def _base_array(values: np.ndarray) -> np.ndarray:
+    """The array that holds the values of ``values`` (of which it is a view)."""
+    while isinstance(values.base, np.ndarray):
+        values = values.base
+    return values
+
+
+class _SharedBands:
+    """
+    Bands of tiles read whole by the channel-sliced reads of a process (with
+    the arcae shim: ``MSv2MainColumnArray._read_shared``) for the reads of
+    their other values.
+
+    casacore reads whole tiles, and keeps few of them for the next read of
+    another range of their channels or polarizations: a cache of one tile for
+    a range of all the polarizations of whole tiles, each arcae instance its
+    own. So the reads of the chunks of a band of tiles (chunks of channels
+    across bands, one polarization of two per chunk) each read its tiles. Here
+    the first read that needs part of a band reads it whole (``claim``,
+    ``publish``); the others take their part, or wait while it is read. A
+    band is dropped once every value was needed by a read (``claim``), and if
+    its read failed. The bands kept and read hold at most ``max_bytes`` (each
+    array that kept bands are views of counted once; 0 keeps none): a band
+    that does not fit is not kept, and the reads that need it read their own
+    values, as without the store. A band is dropped before all its values
+    were needed only to make room (the least recently used first), if no
+    read used it for SHARED_BAND_IDLE_S or every channel was needed by a read
+    (it waits for reads of other polarizations, which a selection of one
+    polarization never makes), and by a timer once no read used it for
+    SHARED_BAND_IDLE_S. Of a band not kept (no room, dropped, its read
+    failed) the values that no read needed yet are recorded (at most
+    SHARED_BAND_RECORDS bands): kept later, it is dropped once the reads of
+    those values took them. Keyed by the read (its MS, the state of
+    MAIN on disk, column, rows) and the band. In a fork child, the parent's
+    bands are not used.
+    """
+
+    def __init__(self, max_bytes: int):
+        self.max_bytes = int(max_bytes)
+        self.reset_after_fork()
+
+    def reset_after_fork(self) -> None:
+        """Empty, with a new lock (registered with os.register_at_fork)."""
+        self._lock = threading.Lock()
+        self._bands: collections.OrderedDict[tuple, _SharedBand] = (
+            collections.OrderedDict()
+        )
+        # (the bytes and the number of bands of the arrays that the kept bands
+        # are views of, by id)
+        self._arrays: dict[int, list[int]] = {}
+        self._nbytes = 0
+        # (the values that no read needed yet of bands not kept)
+        self._left: collections.OrderedDict[tuple, np.ndarray] = (
+            collections.OrderedDict()
+        )
+        # (the timer of the next drop of idle bands, while bands are kept)
+        self._timer: threading.Timer | None = None
+
+    def clear(self) -> None:
+        """Empty."""
+        timer = self._timer
+        self.reset_after_fork()
+        if timer is not None:
+            timer.cancel()
+
+    def __len__(self) -> int:
+        return len(self._bands)
+
+    @property
+    def nbytes(self) -> int:
+        return self._nbytes
+
+    def claim(
+        self,
+        key: tuple,
+        shape: tuple[int, int],
+        nbytes: int,
+        taken: tuple[slice, slice],
+    ) -> tuple[_SharedBand | None, bool]:
+        """
+        The band of ``key`` (``shape``: its channels and polarizations) for a
+        read that needs its values ``taken`` (channels, polarizations of the
+        band), and whether that read is the first to need it: then it reads
+        it (``nbytes``) and calls ``publish``, also if the read fails; else
+        it takes its values once ``ready``. (None, False) if the band is not
+        kept, and no other read needs it or there is no room for it: the read
+        reads its own values.
+        """
+        with self._lock:
+            now = time.monotonic()
+            band = self._bands.get(key)
+            if band is not None:
+                band.used = now
+                band.left[taken] = False
+                if band.ready.is_set() and not band.left.any():
+                    self._drop(key, band)
+                else:
+                    self._bands.move_to_end(key)
+                return band, False
+            left = self._left.pop(key, None)
+            if left is None:
+                left = np.ones(shape, dtype=bool)
+            left[taken] = False
+            if not left.any():
+                return None, False
+            for old_key, old in list(self._bands.items()):
+                if self._nbytes + nbytes <= self.max_bytes:
+                    break
+                # (idle, or every channel was needed by a read: the band waits
+                # for reads of other polarizations, if any)
+                if old.ready.is_set() and (
+                    now - old.used >= SHARED_BAND_IDLE_S
+                    or not old.left.all(axis=1).any()
+                ):
+                    self._drop(old_key, old)
+                    self._record(old_key, old.left)
+            if self._nbytes + nbytes > self.max_bytes:
+                self._record(key, left)
+                return None, False
+            band = self._bands[key] = _SharedBand(left, nbytes)
+            self._nbytes += nbytes
+            return band, True
+
+    def publish(self, key: tuple, band: _SharedBand, values: np.ndarray | None) -> None:
+        """The values of a claimed band (None: its read failed)."""
+        with self._lock:
+            band.used = time.monotonic()
+            kept = self._bands.get(key) is band  # (not if cleared meanwhile)
+            if kept:
+                self._nbytes -= band.claimed
+            band.claimed = 0
+            band.values = values
+            if kept and (values is None or not band.left.any()):
+                del self._bands[key]
+                if values is None:
+                    self._record(key, band.left)
+            elif kept:
+                array = _base_array(values)
+                held = self._arrays.get(id(array))
+                if held is None:
+                    held = self._arrays[id(array)] = [array.nbytes, 0]
+                    self._nbytes += array.nbytes
+                held[1] += 1
+                if self._timer is None:
+                    self._start_timer()
+        band.ready.set()
+
+    def _start_timer(self) -> None:
+        """Drop the idle bands in SHARED_BAND_IDLE_S (with the lock held)."""
+        self._timer = threading.Timer(SHARED_BAND_IDLE_S, self._drop_idle)
+        self._timer.daemon = True
+        self._timer.start()
+
+    def _drop_idle(self) -> None:
+        """Drop the bands that no read used for SHARED_BAND_IDLE_S (their
+        values left recorded); again later while bands are kept."""
+        with self._lock:
+            if threading.current_thread() is not self._timer:
+                return  # (cleared meanwhile)
+            now = time.monotonic()
+            for key, band in list(self._bands.items()):
+                if band.ready.is_set() and now - band.used >= SHARED_BAND_IDLE_S:
+                    self._drop(key, band)
+                    self._record(key, band.left)
+            if self._bands:
+                self._start_timer()
+            else:
+                self._timer = None
+
+    def _record(self, key: tuple, left: np.ndarray) -> None:
+        """Record the values ``left`` that no read needed yet of a band not
+        kept."""
+        if left.any():
+            self._left[key] = left
+            while len(self._left) > SHARED_BAND_RECORDS:
+                self._left.popitem(last=False)
+
+    def _drop(self, key: tuple, band: _SharedBand) -> None:
+        """Drop a band (if kept)."""
+        if self._bands.get(key) is not band:
+            return
+        del self._bands[key]
+        if band.claimed:
+            self._nbytes -= band.claimed
+            band.claimed = 0
+        elif band.values is not None:
+            array_id = id(_base_array(band.values))
+            held = self._arrays[array_id]
+            held[1] -= 1
+            if not held[1]:
+                del self._arrays[array_id]
+                self._nbytes -= held[0]
+
+
+SHARED_BANDS = _SharedBands(
+    _env_int("XRADIO_MSV2_SHARED_BANDS_MIB", SHARED_BANDS_MIB, 0) * 2**20
+)
 
 
 def _runs_mask(starts: np.ndarray, ends: np.ndarray, r0: int, r1: int) -> np.ndarray:
@@ -1169,6 +1402,7 @@ if hasattr(os, "register_at_fork"):
     os.register_at_fork(after_in_child=CHECK_MEMO.reset_after_fork)
     os.register_at_fork(after_in_child=TILE_CACHE_BOUNDS.reset_after_fork)
     os.register_at_fork(after_in_child=KEPT_MAIN.reset_after_fork)
+    os.register_at_fork(after_in_child=SHARED_BANDS.reset_after_fork)
     os.register_at_fork(after_in_child=KEYS_TOKEN_MEMO.clear)
 
 
@@ -2057,6 +2291,7 @@ class MSv2MainColumnArray(MSv2BackendArray):
         grid_shape: tuple[int, int],
         ranges: tuple[tuple[int, int], tuple[int, int]],
         out: np.ndarray | None = None,
+        share_key: tuple | None = None,
     ) -> np.ndarray:
         """The channel and polarization ``ranges`` of the cells of the rows of
         ``plan`` on the (time, baseline) grid of ``grid_shape``, as
@@ -2065,13 +2300,27 @@ class MSv2MainColumnArray(MSv2BackendArray):
         CHANNEL_SLICED_COLUMNS: the transform converts value by value, as for
         whole cells). Gaps of rows of other partitions are bridged only in a
         column of one cell shape (``tile_bridge``). Read into ``out`` (of
-        the grid's shape and dtype, and the transform's) if given."""
+        the grid's shape and dtype, and the transform's) if given. With
+        ``share_key`` (the read's MS, state of MAIN and column), the bands of
+        tiles that the ranges hold part of are shared with the reads of
+        their other values (``_read_shared``)."""
         (c0, c1), (p0, p1) = ranges
         shape = tuple(grid_shape) + (c1 - c0, p1 - p0)
         grid = np.empty(shape, dtype=self.grid_dtype) if out is None else out
         if plan.cells_without_rows is not None:
             grid[plan.cells_without_rows] = get_pad_value(self.grid_dtype)
-        if plan.grid.rows.size:
+        rows = plan.grid.rows
+        if (
+            share_key is not None
+            and rows.size
+            and self._shares_bands(ranges)
+            and int(rows[-1]) - int(rows[0]) == rows.size - 1
+            and not has_in_place_reads(table)
+            and has_sliced_reads(table)
+            and table.nrows() > 1
+        ):
+            self._read_shared(table, plan, grid, ranges, share_key)
+        elif rows.size:
             read_rows_to_grid(
                 table,
                 self.col,
@@ -2089,6 +2338,114 @@ class MSv2MainColumnArray(MSv2BackendArray):
             if converted is not out:  # (the transform is the identity for most)
                 out[...] = converted
         return grid
+
+    def _shares_bands(self, ranges: tuple[tuple[int, int], tuple[int, int]]) -> bool:
+        """Whether a read of the channel and polarization ``ranges`` shares
+        bands of tiles (SHARED_BANDS, not 0): the tiles hold every
+        polarization and fewer channels than a cell, and the ranges hold part
+        of a band (a range of fewer polarizations, or channels from or to
+        inside a band)."""
+        if SHARED_BANDS.max_bytes <= 0 or not self.tile_all_pols:
+            return False
+        (c0, c1), (p0, p1) = ranges
+        T, (n_chan, n_pol) = self.tile_channels, self.cell_shape
+        return T < n_chan and (
+            p1 - p0 < n_pol or c0 % T != 0 or (c1 % T != 0 and c1 != n_chan)
+        )
+
+    def _read_shared(
+        self,
+        table: Any,
+        plan: _ReadPlan,
+        grid: np.ndarray,
+        ranges: tuple[tuple[int, int], tuple[int, int]],
+        share_key: tuple,
+    ) -> None:
+        """
+        The read of ``_read_cells`` of one run of rows by a table with sliced
+        reads but without in-place reads (the arcae shim), whose ranges hold
+        part of a band of tiles (``_shares_bands``): every band of which the
+        ranges hold part is read whole (its channels, every polarization) by
+        the first read that needs it, the others take their part of it
+        (SHARED_BANDS); a band that the store has no room for is read in part
+        by each read that needs it, as without the store. What a read reads
+        (the bands it is the first to need, and its values of the other bands
+        it takes nothing from) is read in one call per run of consecutive
+        channels (the cost of a call grows with its rows more than with its
+        channels). A read waits for a band that another reads only once it
+        read the rest, at most SHARED_BAND_WAIT_S (then it reads its part).
+        """
+        (c0, c1), (p0, p1) = ranges
+        T, (n_chan, n_pol) = self.tile_channels, self.cell_shape
+        rows = plan.grid.rows
+        row0, nrow = int(rows[0]), int(rows.size)
+        flat = grid.reshape((plan.grid.ncells,) + grid.shape[2:])
+        gidx = plan.grid.gidx
+        pols, pols_all = slice(p0, p1), slice(0, n_pol)
+        channel_bytes = nrow * n_pol * column_dtype(table, self.col).itemsize
+
+        def key(lo: int) -> tuple:
+            return share_key + (row0, nrow, lo)
+
+        def read(lo: int, hi: int) -> np.ndarray:
+            # (every polarization: casacore copies fewer than a tile holds
+            # value by value)
+            return read_run_cells(table, self.col, row0, nrow, slice(lo, hi), pols_all)
+
+        def scatter(values: np.ndarray, lo: int, a: int, b: int) -> None:
+            # (this read's channels [a, b) of values of the channels from lo)
+            flat[gidx, a - c0 : b - c0] = values[:, a - lo : b - lo, pols]
+
+        # (channels to read: a claimed band's, else this read's [a, b) of the
+        # band; the bands to take this read's [a, b) of)
+        to_read: list[tuple[int, int, _SharedBand | None]] = []
+        to_take: list[tuple[int, int, int, _SharedBand]] = []
+        claimed: list[tuple[int, _SharedBand]] = []
+        try:
+            for lo in range(c0 - c0 % T, c1, T):
+                hi = min(lo + T, n_chan)
+                a, b = max(c0, lo), min(c1, hi)
+                band, mine = None, False
+                if not (a == lo and b == hi and p1 - p0 == n_pol):
+                    # (part of the band: shared)
+                    band, mine = SHARED_BANDS.claim(
+                        key(lo),
+                        (hi - lo, n_pol),
+                        (hi - lo) * channel_bytes,
+                        (slice(a - lo, b - lo), pols),
+                    )
+                if mine:
+                    claimed.append((lo, band))
+                    to_read.append((lo, hi, band))
+                elif band is None:
+                    to_read.append((a, b, None))
+                else:
+                    to_take.append((lo, a, b, band))
+            run = 0
+            for i in range(1, len(to_read) + 1):
+                if i < len(to_read) and to_read[i][0] == to_read[i - 1][1]:
+                    continue
+                lo0, hi1 = to_read[run][0], to_read[i - 1][1]
+                values = read(lo0, hi1)
+                for lo, hi, band in to_read[run:i]:
+                    if band is not None:
+                        SHARED_BANDS.publish(
+                            key(lo), band, values[:, lo - lo0 : hi - lo0]
+                        )
+                        claimed.remove((lo, band))
+                scatter(values, lo0, max(c0, lo0), min(c1, hi1))
+                run = i
+            # (the ready bands first)
+            to_take.sort(key=lambda item: not item[3].ready.is_set())
+            for lo, a, b, band in to_take:
+                if band.ready.wait(SHARED_BAND_WAIT_S) and band.values is not None:
+                    scatter(band.values, lo, a, b)
+                else:  # (its read failed, or is not done: this read's values)
+                    scatter(read(a, b), a, a, b)
+        except BaseException:
+            for lo, band in claimed:
+                SHARED_BANDS.publish(key(lo), band, None)
+            raise
 
     def _message(self, key: tuple[slice, ...], exc: BaseException) -> str:
         block = ", ".join(f"{k.start}:{k.stop}" for k in key)
@@ -2209,19 +2566,25 @@ class MSv2MainColumnArray(MSv2BackendArray):
         (None, why) if rows of the selection no longer have its keys. Of a
         column whose channels are tiled (``tile_channels``), with
         python-casacore or arcae, only the selection's ranges of channels and
-        polarizations are read (``_cell_ranges``)."""
+        polarizations are read (``_cell_ranges``); with arcae, the bands of
+        tiles they hold part of are shared with the reads of their other
+        values (``_read_shared``)."""
         times, baselines, cell_selections = selections[0], selections[1], selections[2:]
         n_baselines = baselines.size
         out = np.empty(tuple(s.size for s in selections), dtype=self.dtype)
         cell_ranges = self._cell_ranges(cell_selections)
         check_keys = True
         with casatools_serialized():
-            table = None
+            table = share_key = None
             try:
                 with contextlib.ExitStack() as stack:
                     if out.size:
                         # (opened in the thread / process that reads)
-                        table = stack.enter_context(KEPT_MAIN.table(self.index.ms_path))
+                        table, state = stack.enter_context(
+                            KEPT_MAIN.table(self.index.ms_path)
+                        )
+                        if state is not None:
+                            share_key = (self.index.memo_key(), state, self.col)
                         main_nrows = table.nrows()
                         if main_nrows != self.index.main_nrows:
                             raise self.index.changed_error(
@@ -2289,6 +2652,7 @@ class MSv2MainColumnArray(MSv2BackendArray):
                                 (sub_times.size, n_baselines),
                                 cell_ranges,
                                 out[p0 : p0 + sub_times.size] if direct else None,
+                                share_key,
                             )
                         del plan
                         if not direct:

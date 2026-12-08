@@ -215,12 +215,11 @@ VALUE_READ_METHODS = (
 )
 
 
-def test_open_reads_the_first_cell_of_each_column(backend_ms, monkeypatch):
+def test_open_reads_no_value_of_the_data_columns(backend_ms, monkeypatch):
     """
-    Of the MAIN columns of the main data variables, opening an MS reads one
-    cell per partition, that of the partition's first row (the converter's
-    build takes the dtype from it: _partition_cell_shape_and_dtype), with
-    getcell, and no other value (api.rst, "What is read when").
+    Opening an MS reads no value of the MAIN columns of the main data
+    variables: their dtypes are those of the column descriptions
+    (_partition_cell_shape_and_dtype; api.rst, "What is read when").
     """
     from _xradio_xarray_backends import MSv2BackendEntrypoint
     from xradio._utils._casacore.backend import tables
@@ -257,15 +256,7 @@ def test_open_reads_the_first_cell_of_each_column(backend_ms, monkeypatch):
     _, runs = create_partitions_with_main_rows(msname, [])
     n_partitions = len(runs.bounds) - 1
     assert len(tree.children) == n_partitions
-    first_rows = sorted(int(runs.starts[runs.bounds[i]]) for i in range(n_partitions))
-    assert {method for method, _, _ in opened} == {"getcell"}
-    rows = {}
-    for _, col, (row,) in opened:
-        rows.setdefault(col, []).append(int(row))
-    # (WEIGHT_SPECTRUM is read, so WEIGHT is not)
-    assert set(rows) == columns - {"WEIGHT"}
-    for col, found in rows.items():
-        assert sorted(found) == first_rows, col
+    assert opened == []
 
 
 def test_placeholders_left_are_an_error():

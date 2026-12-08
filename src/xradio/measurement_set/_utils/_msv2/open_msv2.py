@@ -125,7 +125,8 @@ def open_msv2(
           makes; for WEIGHT_SPECTRUM (SIGMA_SPECTRUM), the WEIGHT (SIGMA)
           column is read instead.
           Some columns can only be checked by reading them (e.g. cells of
-          several shapes in a StandardStMan column): a read of their cells
+          several shapes in a StandardStMan column, files of a storage
+          manager that cannot be read): a read of their cells
           that cannot be read then raises an MSv2ReadError that names this
           remedy (for a weight from WEIGHT_SPECTRUM or SIGMA_SPECTRUM, every
           read of a partition

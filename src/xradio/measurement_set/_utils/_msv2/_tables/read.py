@@ -1484,12 +1484,23 @@ def _partition_cell_shape_and_dtype(
     """
     table = main_rows.table
     first_row = int(main_rows.rows[0])
-    if table.isscalarcol(col):
+    scalar = table.isscalarcol(col)
+    if scalar:
         extra_dimensions = ()
     else:
+        # (raises if the cell is undefined)
         extra_dimensions = parse_shape_string(
             table.getcolshapestring(col, first_row, 1)[0]
         )
+    # The dtype of the cell as the bindings return it, without reading it (a
+    # cell of a tiled column reads a whole tile): arrays of the column dtype,
+    # Python scalars (np.array() of them: bool, int64, float64, complex128)
+    value_type = table.getcoldesc(col).get("valueType")
+    if value_type in CASACORE_TO_NUMPY_DTYPE:
+        if not scalar:
+            return extra_dimensions, CASACORE_TO_NUMPY_DTYPE[value_type]
+        if value_type in _TABLEROW_SCALAR_STACK_DTYPES:
+            return extra_dimensions, _TABLEROW_SCALAR_STACK_DTYPES[value_type]
     col_dtype = np.array(table.getcell(col, first_row)).dtype
     return extra_dimensions, col_dtype
 

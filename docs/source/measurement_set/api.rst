@@ -50,9 +50,10 @@ of channels and range of polarizations). With arcae, the reads of an MS share a 
 (until its lock file shows that it changed, and at exit), so that the tiles a read loads serve the next reads:
 ``XRADIO_ARCAE_NINSTANCES`` instances (default 4) read in parallel, each with a tile cache of ``XRADIO_ARCAE_CACHE_MIB``
 MiB per storage manager (default 256, ``0`` for no bound).
-Opening reads one cell of each of their MAIN columns per partition, that of its first row, whose type gives the
-variable's dtype, as the converter does (for a column in tiled storage, this reads the tiles that hold that cell; the
-``CORRECTED_DATA`` and ``MODEL_DATA`` of single-dish data give the type of their real part, which is what they hold).
+Opening reads no value of their MAIN columns: a variable's dtype is that of its column's description, the type of the
+cell of the partition's first row that the converter reads (only a column of another value type than boolean, integer,
+float or complex has that cell read; the ``CORRECTED_DATA`` and ``MODEL_DATA`` of single-dish data give the type of
+their real part, which is what they hold).
 Cells without a MAIN row are NaN, and their ``FLAG`` is False, as in the converted processing set. The
 ``pointing_xds`` is lazy too, whatever the size of the POINTING table: opening reads its ``TIME`` and ``ANTENNA_ID``
 columns, the shapes (not the values) of the cells of its array columns (scanned by the first open in a process, see
@@ -67,9 +68,9 @@ the converter's code when the MS is opened (the values are not kept) and again w
 
 **Columns only a read can check.** The converter leaves out a MAIN column whose cells cannot be read (for
 ``WEIGHT_SPECTRUM`` and ``SIGMA_SPECTRUM`` it reads ``WEIGHT`` and ``SIGMA`` instead). For most storage managers the engine finds such cells when the MS is
-opened and does the same. Where only a read can tell (cells of several shapes in a ``StandardStMan`` column, reference
-and concatenated MSs), the variable is opened and a read of cells that cannot be read raises
-:py:class:`MSv2ReadError`, which names the remedies: ``skip_columns=["<column>"]`` gives the converter's processing set
+opened and does the same. Where only a read can tell (cells of several shapes in a ``StandardStMan`` column, files of a
+storage manager that cannot be read, reference and concatenated MSs), the variable is opened and a read of cells that
+cannot be read raises :py:class:`MSv2ReadError`, which names the remedies: ``skip_columns=["<column>"]`` gives the converter's processing set
 (the column treated as unreadable in every partition), ``drop_variables=["<variable>"]`` leaves out only that variable.
 Until then the opened processing set differs from the converted one where the converter dropped the column: it has the
 variable (for a data column also its data group and ``field_and_source_xds``), and a selection that reads none of the

@@ -286,6 +286,11 @@ def open_partition(
         if spec.col is None:
             array = OnesArray(var.shape, var.dtype, index)
         else:
+            # A decreasing frequency axis is read in reverse (the arrays hand
+            # out C-contiguous blocks of increasing frequency). Variables
+            # constant along frequency (WEIGHT repeated from the WEIGHT
+            # column, the WEIGHT=1 fallback) are not reversed, as in the
+            # converter (stream_write); either way gives the same values.
             array = MSv2MainColumnArray.from_spec(
                 index,
                 spec,
@@ -293,23 +298,15 @@ def open_partition(
                 var.dtype,
                 node=node_name,
                 storage=storages.get(name),
+                reverse_channels=reverse_frequency
+                and "frequency" in var.dims
+                and not spec.frequency_constant,
             )
         lazy = xr.Variable(
             var.dims,
             xr.core.indexing.LazilyIndexedArray(array),
             attrs=copy.deepcopy(var.attrs),
         )
-        # The arrays are in the channel order of the MSv2: a decreasing
-        # frequency axis is reversed lazily (the arrays then see positive-step
-        # slices). Variables constant along frequency (WEIGHT repeated from the
-        # WEIGHT column, the WEIGHT=1 fallback) are not reversed, as in the
-        # converter (stream_write); either way gives the same values.
-        if (
-            reverse_frequency
-            and "frequency" in var.dims
-            and not spec.frequency_constant
-        ):
-            lazy = lazy.isel(frequency=slice(None, None, -1))
         lazy.encoding = dict(var.encoding)
         lazy_variables[name] = lazy
     # (variables replaced in place: the order of the data variables is kept)

@@ -95,6 +95,7 @@ from xradio.measurement_set._utils._msv2._tables.read_rows import (
     ColumnStorage,
     MainTableRows,
     _scan_cell_shapes,
+    assign_cells,
     column_dtype,
     has_in_place_reads,
     has_sliced_reads,
@@ -2312,8 +2313,12 @@ def one_cell_shape(storage: ColumnStorage | None, cell_shape: tuple[int, ...]) -
 class MSv2MainColumnArray(MSv2BackendArray):
     """
     One data variable of the main xds of an MSv4, read from a MAIN column of
-    its partition, in the channel order of the MSv2 (a decreasing frequency
-    axis is reversed by the caller, lazily).
+    its partition, in the channel order of the MSv2 or, with
+    ``reverse_channels`` (a decreasing frequency axis, which the MSv4 has
+    increasing), in reverse: the channels are read in the order of the MSv2
+    and go into the result from its last channel, so that the result is a
+    C-contiguous array in the order of the MSv4 (not a reversed view, on
+    which numpy reductions are several times slower).
 
     Sliced reads: the cells of a column of CHANNEL_SLICED_COLUMNS (values as
     read: VISIBILITY*, SPECTRUM*, FLAG, WEIGHT from WEIGHT_SPECTRUM; the real
@@ -2389,6 +2394,9 @@ class MSv2MainColumnArray(MSv2BackendArray):
         Whether the values are those of the cells (1-D, of polarizations)
         converted for one channel and repeated along frequency (shape (time,
         baseline, frequency, pol)), by default False.
+    reverse_channels : bool, optional
+        Whether axis 2 (the channels of the cells) is in reverse order of the
+        MSv2's, by default False.
     """
 
     def __init__(
@@ -2409,6 +2417,7 @@ class MSv2MainColumnArray(MSv2BackendArray):
         tile_dm: str = "",
         tile_all_pols: bool = False,
         repeated: bool = False,
+        reverse_channels: bool = False,
     ):
         super().__init__(shape, dtype)
         if self.shape[:2] != index.shape:
@@ -2421,6 +2430,8 @@ class MSv2MainColumnArray(MSv2BackendArray):
                 f"{name}: shape {self.shape} is not that of cells of shape "
                 f"{tuple(cell_shape)} repeated along frequency"
             )
+        if reverse_channels and len(self.shape) < 3:
+            raise ValueError(f"{name}: shape {self.shape} has no channel axis")
         self.index = index
         self.col = str(col)
         self.name = str(name)
@@ -2441,6 +2452,7 @@ class MSv2MainColumnArray(MSv2BackendArray):
         self.tile_dm = str(tile_dm) if sliced else ""
         self.tile_all_pols = bool(tile_all_pols) and sliced
         self.repeated = bool(repeated)
+        self.reverse_channels = bool(reverse_channels)
 
     @classmethod
     def from_spec(
@@ -2451,14 +2463,16 @@ class MSv2MainColumnArray(MSv2BackendArray):
         dtype: DTypeLike,
         node: str = "",
         storage: ColumnStorage | None = None,
+        reverse_channels: bool = False,
     ) -> "MSv2MainColumnArray":
         """The array of a ``stream_write.DeferredVariable`` read from a column,
         whose channel tiling (``channel_tiling``) and data manager are found
         from ``storage`` (``column_storage`` of the column when the MS is
-        opened; None: whole cells are read). A variable constant along
-        frequency (``frequency_constant``: WEIGHT and SIGMA, which the
-        converter's postprocess_main_column repeats along frequency) is
-        ``repeated``: converted by postprocess_main_column for one channel."""
+        opened; None: whole cells are read), with its channels in reverse
+        order if ``reverse_channels``. A variable constant along frequency
+        (``frequency_constant``: WEIGHT and SIGMA, which the converter's
+        postprocess_main_column repeats along frequency) is ``repeated``:
+        converted by postprocess_main_column for one channel."""
         tile_channels, tile_band_bytes, tile_bridge = 0, 0, False
         tile_all_pols = False
         if spec.col in CHANNEL_SLICED_COLUMNS:
@@ -2489,6 +2503,7 @@ class MSv2MainColumnArray(MSv2BackendArray):
             "" if storage is None else storage.dm_name,
             tile_all_pols,
             spec.frequency_constant,
+            reverse_channels,
         )
 
     def _cell_bytes(self, ranges: tuple[tuple[int, int], ...] | None = None) -> int:
@@ -2567,14 +2582,17 @@ class MSv2MainColumnArray(MSv2BackendArray):
         last row wins) but for those ranges only (the column is in
         CHANNEL_SLICED_COLUMNS: the transform converts value by value, as for
         whole cells). Gaps of rows of other partitions are bridged only in a
-        column of one cell shape (``tile_bridge``). Read into ``out`` (of
-        the grid's shape and dtype, and the transform's) if given. With
+        column of one cell shape (``tile_bridge``). Read into ``out`` (a
+        block of the result: of the grid's shape and dtype, and the
+        transform's, its channels in reverse order with
+        ``reverse_channels``) if given, else in the order of the MSv2. With
         ``share_key`` (the read's MS, state of MAIN and column), the bands of
         tiles that the ranges hold part of are shared with the reads of
         their other values (``_read_shared``)."""
         (c0, c1), (p0, p1) = ranges
         shape = tuple(grid_shape) + (c1 - c0, p1 - p0)
         grid = np.empty(shape, dtype=self.grid_dtype) if out is None else out
+        reverse = out is not None and self.reverse_channels
         if plan.cells_without_rows is not None:
             grid[plan.cells_without_rows] = get_pad_value(self.grid_dtype)
         rows = plan.grid.rows
@@ -2587,7 +2605,7 @@ class MSv2MainColumnArray(MSv2BackendArray):
             and has_sliced_reads(table)
             and table.nrows() > 1
         ):
-            self._read_shared(table, plan, grid, ranges, share_key)
+            self._read_shared(table, plan, grid, ranges, share_key, reverse)
         elif rows.size:
             read_rows_to_grid(
                 table,
@@ -2598,6 +2616,7 @@ class MSv2MainColumnArray(MSv2BackendArray):
                 pol=slice(p0, p1),
                 bridge=self.tile_bridge,
                 cell_pols=self.cell_shape[1] if self.tile_all_pols else 0,
+                reverse_channels=reverse,
             )
         if self.transform is not None:
             converted = self.transform(grid)
@@ -2628,6 +2647,7 @@ class MSv2MainColumnArray(MSv2BackendArray):
         grid: np.ndarray,
         ranges: tuple[tuple[int, int], tuple[int, int]],
         share_key: tuple,
+        reverse: bool = False,
     ) -> None:
         """
         The read of ``_read_cells`` of one run of rows by a table with sliced
@@ -2642,6 +2662,7 @@ class MSv2MainColumnArray(MSv2BackendArray):
         channels (the cost of a call grows with its rows more than with its
         channels). A read waits for a band that another reads only once it
         read the rest, at most SHARED_BAND_WAIT_S (then it reads its part).
+        With ``reverse``, the grid holds the channels in reverse order.
         """
         (c0, c1), (p0, p1) = ranges
         T, (n_chan, n_pol) = self.tile_channels, self.cell_shape
@@ -2661,8 +2682,13 @@ class MSv2MainColumnArray(MSv2BackendArray):
             return read_run_cells(table, self.col, row0, nrow, slice(lo, hi), pols_all)
 
         def scatter(values: np.ndarray, lo: int, a: int, b: int) -> None:
-            # (this read's channels [a, b) of values of the channels from lo)
-            flat[gidx, a - c0 : b - c0] = values[:, a - lo : b - lo, pols]
+            # (this read's channels [a, b) of values of the channels from lo;
+            # reversed: they go to [c1 - b, c1 - a) of the grid)
+            src = values[:, a - lo : b - lo, pols]
+            if reverse:
+                assign_cells(flat, (gidx, slice(c1 - b, c1 - a)), src[:, ::-1])
+            else:
+                assign_cells(flat, (gidx, slice(a - c0, b - c0)), src)
 
         # (channels to read: a claimed band's, else this read's [a, b) of the
         # band; the bands to take this read's [a, b) of)
@@ -2906,8 +2932,13 @@ class MSv2MainColumnArray(MSv2BackendArray):
         (``_read_shared``). Of a ``repeated`` array, the cells converted for
         one channel (``_read_repeated``; with arcae, shared likewise) are
         taken for one channel, repeated for the selected channels when all
-        are read."""
+        are read. With ``reverse_channels``, the channels are read in the
+        order of the MSv2 and go into the result from its last channel (by
+        the reads themselves, or by the copy of what they read)."""
         times, baselines, cell_selections = selections[0], selections[1], selections[2:]
+        if self.reverse_channels:
+            channels = self.shape[2] - 1 - cell_selections[0][::-1]
+            cell_selections = (channels,) + cell_selections[1:]
         n_baselines = baselines.size
         shape = [sel.size for sel in selections]
         if self.repeated:
@@ -3012,7 +3043,7 @@ class MSv2MainColumnArray(MSv2BackendArray):
                             )
                         del plan
                         if not direct:
-                            out[p0 : p0 + sub_times.size] = take_from_block(
+                            block = take_from_block(
                                 grid,
                                 (
                                     np.arange(sub_times.size),
@@ -3020,6 +3051,11 @@ class MSv2MainColumnArray(MSv2BackendArray):
                                 )
                                 + taken,
                                 offsets,
+                            )
+                            assign_cells(
+                                out,
+                                slice(p0, p0 + sub_times.size),
+                                block[:, :, ::-1] if self.reverse_channels else block,
                             )
                         del grid
             except MSv2ChangedError:

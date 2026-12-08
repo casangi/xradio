@@ -481,9 +481,10 @@ def built_partition(msname, idx=0, scheme=(), **kw):
 def lazy_and_reference(msname, idx=0, scheme=(), **kw):
     """
     The lazy data variables of a partition (MSv2MainColumnArray / OnesArray,
-    reversed along frequency as the converter does) and the values the
-    converter reads for them (read_deferred_variables), by name. The arrays
-    know the channel tiling of their columns, as when the MS is opened.
+    with the channels of a decreasing SPW in reverse order, as the converter
+    writes them) and the values the converter reads for them
+    (read_deferred_variables), by name. The arrays know the channel tiling of
+    their columns, as when the MS is opened.
     """
     keys = backend_arrays.keys_token(os.path.abspath(msname))
     partitions, _ = create_partitions_with_main_rows(msname, list(scheme))
@@ -508,15 +509,11 @@ def lazy_and_reference(msname, idx=0, scheme=(), **kw):
                     var.dtype,
                     node="node",
                     storage=built.main_rows.column_storage(spec.col),
+                    reverse_channels=built.reverse_frequency
+                    and "frequency" in var.dims
+                    and not spec.frequency_constant,
                 )
-            variable = lazy_variable(array, var.dims)
-            if (
-                built.reverse_frequency
-                and "frequency" in var.dims
-                and not spec.frequency_constant
-            ):
-                variable = variable.isel(frequency=slice(None, None, -1))
-            lazy[name] = variable
+            lazy[name] = lazy_variable(array, var.dims)
         reference = xds.copy()
         stream_write.read_deferred_variables(
             reference,
@@ -758,13 +755,19 @@ def test_reads_hold_bounded_time_sub_blocks(backend_ms, monkeypatch):
     assert [s[0] for s in shapes] == [1]
 
 
-@pytest.mark.parametrize("variant", ["sparse_dup", "narrow_tiles"])
-def test_sliced_reads_of_ranges_go_into_the_result(backend_ms, monkeypatch, variant):
+# (partition 3 of "narrow_tiles": SPW 1, 24 decreasing channels)
+@pytest.mark.parametrize(
+    "variant, idx", [("sparse_dup", 0), ("narrow_tiles", 0), ("narrow_tiles", 3)]
+)
+def test_sliced_reads_of_ranges_go_into_the_result(
+    backend_ms, monkeypatch, variant, idx
+):
     """Sliced reads (of tiled columns) of a range of channels and a range of
     polarizations read their time sub-blocks straight into the result (no
-    take_from_block), cells without a row padded as by the converter; other
-    selections, and reads of whole cells, take theirs from what was read."""
-    lazy, reference, _ = lazy_and_reference(backend_ms(variant), 0)
+    take_from_block; the channels of a decreasing SPW in reverse order),
+    cells without a row padded as by the converter; other selections, and
+    reads of whole cells, take theirs from what was read."""
+    lazy, reference, _ = lazy_and_reference(backend_ms(variant), idx)
     taken = []
     take_from_block = backend_arrays.take_from_block
 
@@ -787,6 +790,66 @@ def test_sliced_reads_of_ranges_go_into_the_result(backend_ms, monkeypatch, vari
             )
             sliced = lazy[name]._data.array.tile_channels and BACKEND != "casatools"
             assert (taken == []) == bool(direct and sliced), (name, sel)
+
+
+def _c_contiguous(values: np.ndarray) -> bool:
+    """C-contiguous, no axis (of more than one element) reversed."""
+    return values.flags.c_contiguous and all(
+        stride >= 0
+        for stride, n in zip(values.strides, values.shape, strict=True)
+        if n > 1
+    )
+
+
+# (partitions with the decreasing channels of SPW 1; variables constant along
+# frequency: WEIGHT, WEIGHT_CORRECTED repeated from the WEIGHT column)
+@pytest.mark.parametrize(
+    "variant, idx, constant",
+    [
+        ("sparse_dup", 3, {"WEIGHT", "WEIGHT_CORRECTED"}),
+        ("rich", 5, {"WEIGHT"}),
+        ("narrow_tiles", 3, {"WEIGHT"}),
+    ],
+)
+def test_decreasing_spws_are_read_in_increasing_frequency(
+    backend_ms, variant, idx, constant
+):
+    """
+    The channels of a decreasing SPW go into the result in increasing
+    frequency as they are read (``reverse_channels``, not for variables
+    constant along frequency): the values of whole cells (StandardStMan and
+    tiled columns, padded and duplicated cells), of ranges of channels and
+    polarizations (sliced reads), of steps, a list and one channel, and the
+    blocks of dask chunks of channels and polarizations (shared bands), are
+    C-contiguous arrays, not reversed views, with the converter's values.
+    (xarray takes unsorted or repeated indices from what is read with
+    numpy, whose result need not be C-contiguous.)
+    """
+    lazy, reference, _ = lazy_and_reference(backend_ms(variant), idx)
+    for name, variable in lazy.items():
+        along = "frequency" in variable.dims
+        reverse = getattr(variable._data.array, "reverse_channels", False)
+        assert reverse == (along and name not in constant), name
+        sels = [{}, {"time": slice(2, 9)}]
+        if along:
+            sels += [
+                {"frequency": slice(2, 9)},
+                {"frequency": slice(2, 9), "polarization": slice(1, 2)},
+                {"frequency": slice(3, 13, 4)},
+                {"frequency": [1, 5, 9]},
+                {"frequency": slice(4, 5)},
+            ]
+        for sel in sels:
+            got = variable.isel(sel).values
+            assert_same_values(got, reference[name].isel(sel).values, f"{name} {sel}")
+            assert _c_contiguous(got), (name, sel)
+        chunked = variable.chunk(
+            {"frequency": 5, "polarization": 1} if along else {"time": 7}
+        )
+        with dask.config.set(scheduler="threads", num_workers=4):
+            blocks = dask.compute(*chunked.data.to_delayed().ravel())
+            assert_same_values(chunked.values, reference[name].values, name)
+        assert all(map(_c_contiguous, blocks)), name
 
 
 @pytest.mark.parametrize("variant", ["dense", "sparse_dup"])
@@ -1256,6 +1319,34 @@ def test_channel_sliced_arrays(col, cell_shape, shape, tile_channels, expected):
         array.tile_band_bytes,
         array.tile_dm,
     )
+
+
+def test_reversed_channels_need_a_channel_axis():
+    """``reverse_channels`` is kept in the pickled state, and needs a
+    channel axis (axis 2)."""
+    index = PartitionIndex("/x.ms", [0], [6], 6, (2, 3), "t" * 32)
+    array = MSv2MainColumnArray(
+        index,
+        "DATA",
+        "VISIBILITY",
+        (2, 3, 4, 2),
+        np.complex64,
+        np.complex64,
+        (4, 2),
+        reverse_channels=True,
+    )
+    assert pickle.loads(pickle.dumps(array)).reverse_channels
+    with pytest.raises(ValueError, match="no channel axis"):
+        MSv2MainColumnArray(
+            index,
+            "TIME_CENTROID",
+            "TIME_CENTROID",
+            (2, 3),
+            np.float64,
+            np.float64,
+            (),
+            reverse_channels=True,
+        )
 
 
 def _channel_selections(n_chan):
@@ -2032,9 +2123,7 @@ def test_channel_sliced_reads_read_fewer_bytes(backend_ms):
     array = variable._data.array
     whole = copy.copy(array)
     whole.tile_channels = 0
-    whole_variable = lazy_variable(whole, variable.dims).isel(
-        frequency=slice(None, None, -1)
-    )
+    whole_variable = lazy_variable(whole, variable.dims)
 
     def rchar():
         with open("/proc/self/io") as io:

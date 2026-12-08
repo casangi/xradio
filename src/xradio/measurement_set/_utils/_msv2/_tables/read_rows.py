@@ -433,6 +433,33 @@ def _copy_cells(col: str, values: Any, dst: np.ndarray) -> None:
     dst[...] = values
 
 
+def assign_cells(dst: np.ndarray, index: Any, src: np.ndarray) -> None:
+    """
+    ``dst[index] = src``, ``index`` along the axes before the last. Where the
+    last axis of both holds the same number (more than one) of contiguous
+    elements of one dtype (no cast), these are copied as one (an unsigned
+    integer of their bytes, else ``np.void``): numpy copies an array whose
+    next-to-last axis is reversed in one of them (the channels of a
+    decreasing spectral window, ``read_rows_to_grid(reverse_channels=)``)
+    element by element, about 10 times slower than as one. As one, such a
+    copy of cells of 16 bytes is as fast as in order, of fewer or more bytes
+    2-6 times slower.
+    """
+    n = dst.shape[-1] if dst.ndim > 1 else 0
+    if (
+        n > 1
+        and src.ndim > 1
+        and src.shape[-1] == n
+        and src.dtype == dst.dtype
+        and dst.strides[-1] == dst.itemsize
+        and src.strides[-1] == src.itemsize
+    ):
+        nbytes = n * dst.itemsize
+        cell = np.dtype(f"u{nbytes}" if nbytes in (2, 4, 8) else (np.void, nbytes))
+        dst, src = dst.view(cell)[..., 0], src.view(cell)[..., 0]
+    dst[index] = src
+
+
 def _read_cells_getcol(
     table: tables.table,
     col: str,
@@ -443,6 +470,7 @@ def _read_cells_getcol(
     rows: np.ndarray | None = None,
     dst_cells: np.ndarray | None = None,
     keep: slice | None = None,
+    reverse: bool = False,
 ) -> int:
     """
     The getcol version of a getcolnp / getcolslicenp call, for tables without
@@ -455,13 +483,17 @@ def _read_cells_getcol(
     another shape). With ``rows`` (ascending, ``nrow`` of them from ``row0``),
     the cells (or the range) of these rows are read instead, with
     ``ROW_READ_METHOD`` calls. With ``keep`` (sliced reads), the
-    polarizations ``keep`` of the slicer's go into dst.
+    polarizations ``keep`` of the slicer's go into dst. With ``reverse``
+    (and ``dst_cells``), the channels of every cell go into dst in reverse
+    order.
 
     Returns
     -------
     int
         Number of getcol calls.
     """
+    if reverse and dst_cells is None:
+        raise ValueError(f"Column {col}: reversed channels need dst_cells")
     sliced = slicer is not None and has_sliced_reads(table)
     try:
         if slicer is None or sliced:
@@ -501,7 +533,10 @@ def _read_cells_getcol(
                     f"Column {col}: read {values.shape[0]} rows, not {n}"
                 )
             else:
-                dst[dst_cells[r0 : r0 + n]] = values[cells]
+                src = values[cells]
+                assign_cells(
+                    dst, dst_cells[r0 : r0 + n], src[:, ::-1] if reverse else src
+                )
         return n_calls
     except (MemoryError, RuntimeError):
         raise
@@ -1236,6 +1271,7 @@ def read_rows_to_grid(
     min_read_bytes: int = DEFAULT_MIN_READ_BYTES,
     bridge: bool = True,
     cell_pols: int = 0,
+    reverse_channels: bool = False,
 ) -> dict[str, int]:
     """
     Read one column of the rows of ``plan`` into a dense grid, with few large
@@ -1326,6 +1362,14 @@ def read_rows_to_grid(
         range of fewer polarizations than its tiles hold one by one, several
         times slower. Then no row is read straight into the grid. 0
         (default): the range alone is read.
+    reverse_channels : bool, optional
+        Whether the grid holds the channels of the (2-D) cells in reverse
+        order: the last channel read goes to the first channel of its cell
+        (a spectral window of decreasing frequency, in increasing frequency).
+        Then no row is read straight into the grid: the direct segments of a
+        plan are read into a temporary (of at most ``max_tmp_bytes``) like
+        its other rows, and copied once more. False (default): in the order
+        of the column.
 
     Returns
     -------
@@ -1343,12 +1387,17 @@ def read_rows_to_grid(
         raise ValueError(
             f"The grid for column {col} must be C-contiguous and writeable"
         )
+    cell_shape = read_shape = grid.shape[2:]
+    if reverse_channels and len(cell_shape) != 2:
+        raise ValueError(
+            f"Reversed channels need 2-D (chan, pol) cells, the grid for "
+            f"column {col} has cells of shape {cell_shape}"
+        )
     nrows = plan.rows.size
     if nrows == 0:
         return stats
 
     col_dt = column_dtype(table, col)
-    cell_shape = read_shape = grid.shape[2:]
     slicer = _cell_slicer(len(cell_shape), chan, pol)
     keep = None  # (the polarizations kept of those read)
     if (
@@ -1377,21 +1426,40 @@ def read_rows_to_grid(
         # (no temporary); never the whole column (see _read_run)
         whole = row0 == 0 and nrows == table_nrows
         n_calls = _read_cells_getcol(
-            table, col, flat, slicer, row0, nrows - whole, None, plan.gidx, keep
+            table,
+            col,
+            flat,
+            slicer,
+            row0,
+            nrows - whole,
+            None,
+            plan.gidx,
+            keep,
+            reverse_channels,
         )
         if whole:
             n_calls += _read_cells_getcol(
-                table, col, flat, slicer, nrows - 1, 1, None, plan.gidx[-1:], keep
+                table,
+                col,
+                flat,
+                slicer,
+                nrows - 1,
+                1,
+                None,
+                plan.gidx[-1:],
+                keep,
+                reverse_channels,
             )
         stats["calls"] = stats.get("calls", 0) + n_calls
         stats["scatter_rows"] = stats.get("scatter_rows", 0) + nrows
         return stats
 
     # Direct segments read straight into the grid (large ones, if the grid has
-    # the column dtype); the plan's other direct segments are copied from the
-    # temporary as slices if they are long enough.
+    # the column dtype and its channels are in order); the plan's other direct
+    # segments are copied from the temporary as slices if they are long enough.
     direct_ok = (
         keep is None
+        and not reverse_channels
         and grid.dtype == col_dt
         and grid.dtype.isnative
         and grid.flags.aligned
@@ -1430,6 +1498,8 @@ def read_rows_to_grid(
         batches, tmp_n = _tmp_batches(pieces, tmp_rows)
         tmp_full = np.empty((tmp_n,) + read_shape, dtype=col_dt)
         src = tmp_full if keep is None else tmp_full[..., keep]
+        if reverse_channels:  # (the copies into the grid stay in order)
+            src = src[:, ::-1]
         stats["max_tmp_bytes"] = max(stats.get("max_tmp_bytes", 0), tmp_full.nbytes)
 
     bridging = True  # off after a failed read of a piece with bridged rows
@@ -1545,12 +1615,12 @@ def read_rows_to_grid(
         ):
             start, end = max(start, pos0) - pos0, min(end, pos0 + n) - pos0
             if start > done:  # numpy assigns in index order: the last row wins
-                flat[cells[done:start]] = src[done:start]
+                assign_cells(flat, cells[done:start], src[done:start])
             g0 = int(cells[start])
-            flat[g0 : g0 + end - start] = src[start:end]
+            assign_cells(flat, slice(g0, g0 + end - start), src[start:end])
             done = end
         if done < n:
-            flat[cells[done:]] = src[done:n]
+            assign_cells(flat, cells[done:], src[done:n])
         stats["scatter_rows"] = stats.get("scatter_rows", 0) + n
 
     def read_direct(k: int) -> None:

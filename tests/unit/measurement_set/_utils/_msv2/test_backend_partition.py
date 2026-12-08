@@ -5,6 +5,7 @@ import json
 import os
 import shutil
 
+import dask
 import numpy as np
 import pytest
 import xarray as xr
@@ -365,6 +366,40 @@ def test_weight_fallback_is_lazy(backend_ms):
     assert isinstance(data.array, OnesArray)
     assert xds.WEIGHT.dtype == np.float64 and xds.WEIGHT.shape == xds.VISIBILITY.shape
     assert np.all(xds.WEIGHT.isel(time=slice(0, 2)).values == 1)
+
+
+# (partitions with the decreasing channels of SPW 1; variables constant along
+# frequency: repeated from the WEIGHT column, or WEIGHT=1)
+@pytest.mark.parametrize(
+    "variant, idx, constant",
+    [
+        ("rich", 5, {"WEIGHT"}),
+        ("single_dish_corrected", 2, {"WEIGHT", "WEIGHT_CORRECTED"}),
+        ("narrow_tiles", 3, {"WEIGHT"}),
+        ("no_weight", 2, {"WEIGHT"}),
+    ],
+)
+def test_decreasing_frequencies_are_read_increasing(backend_ms, variant, idx, constant):
+    """
+    The data variables of a partition of a decreasing SPW read its channels
+    into increasing frequency (``reverse_channels``, no lazy reversal on
+    top), those constant along frequency as they are: their values, whole
+    and in dask chunks of channels, are C-contiguous, not reversed views.
+    """
+    xds = _open(backend_ms(variant), idx=idx).to_dataset(inherit=False)
+    assert (np.diff(xds.frequency.values) > 0).all()
+    for name in xds.data_vars:
+        data = xds.variables[name]._data
+        assert data.key.tuple == (slice(None),) * data.ndim, name
+        along = "frequency" in xds[name].dims
+        reverse = getattr(data.array, "reverse_channels", False)
+        assert reverse == (along and name not in constant), name
+        chunked = xds[name].variable.chunk({"frequency": 5} if along else {})
+        with dask.config.set(scheduler="threads"):
+            blocks = dask.compute(*chunked.data.to_delayed().ravel())
+        for values in (xds[name].values, *blocks):
+            assert values.flags.c_contiguous, name
+            assert min(values.strides, default=0) >= 0, name
 
 
 def test_partition_without_rows(backend_ms):

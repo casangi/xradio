@@ -1302,6 +1302,132 @@ def test_read_rows_to_grid_one_run_without_in_place_reads(rows_tb):
         assert stats["calls"] == len(calls)
 
 
+@pytest.mark.parametrize("col", ["TSM_DATA", "TSM_FLAG"])
+@pytest.mark.parametrize(
+    "case", ["one_run", "whole_table", "fragmented", "runs_and_direct_segments"]
+)
+@pytest.mark.parametrize(
+    "chan, pol, cell_pols",
+    [
+        (None, None, 0),
+        (slice(1, 5), slice(0, NPOL), 0),
+        (slice(0, 3), slice(1, 2), 0),
+        (slice(2, 6), slice(0, 1), NPOL),
+    ],
+)
+def test_read_rows_to_grid_reverse_channels(
+    rows_tb, monkeypatch, col, case, chan, pol, cell_pols
+):
+    """With ``reverse_channels`` the channels of every cell go into the grid
+    in reverse order, in every way of reading a grid (one run of shuffled
+    cells, a whole table, scattered rows, runs with direct segments, copied
+    as slices, and duplicated cells, the last row winning; whole cells,
+    ranges of channels and polarizations, a range of polarizations taken
+    from all of them; temporaries of a few rows; a grid of another dtype):
+    the values read in order, reversed. No row is read straight into the
+    grid."""
+    tb, ref = rows_tb
+    monkeypatch.setattr(rr, "MIN_SLICE_COPY_BYTES", 1)  # (every direct segment)
+    if case == "runs_and_direct_segments":
+        rows, gidx, nt, nb = make_plan_case(2, nt=15, nb=9, keep=0.95, n_dup=5)
+    else:
+        rows = {
+            "one_run": np.arange(10, 60),
+            "whole_table": np.arange(NROWS),
+            "fragmented": np.arange(0, NROWS, 3),
+        }[case]
+        nt, nb = rows.size + 5, 1
+        gidx = np.random.default_rng(3).permutation(nt)[: rows.size]
+    plan = rr.make_row_grid_plan(rows, gidx, nt * nb, min_direct_rows=2)
+    values = ref[col][rows][:, chan or slice(None), pol or slice(None)]
+    expected = sentinel_buffer((nt, nb) + values.shape[1:], values.dtype)
+    expected[gidx // nb, gidx % nb] = values[:, ::-1]
+    dtypes = [values.dtype] + ([np.dtype(np.complex128)] if col == "TSM_DATA" else [])
+    for dtype in dtypes:
+        for max_elems, max_tmp_bytes in (
+            (rr.DEFAULT_MAX_ELEMS, rr.DEFAULT_MAX_TMP_BYTES),
+            (40, 200),
+        ):
+            grid = expected.astype(dtype)
+            grid[gidx // nb, gidx % nb] = SENTINEL[values.dtype]
+            stats = rr.read_rows_to_grid(
+                tb,
+                col,
+                plan,
+                grid,
+                chan=chan,
+                pol=pol,
+                max_elems=max_elems,
+                max_tmp_bytes=max_tmp_bytes,
+                min_read_bytes=0,
+                cell_pols=cell_pols,
+                reverse_channels=True,
+            )
+            np.testing.assert_array_equal(grid, expected.astype(dtype))
+            assert "direct_rows" not in stats
+
+
+def test_read_rows_to_grid_reverse_channels_needs_2d_cells(rows_tb):
+    tb, _ = rows_tb
+    grid = np.empty((4, 1, NPOL), np.float32)
+    for nrows in [4, 0]:
+        plan = rr.make_row_grid_plan(np.arange(nrows), np.arange(nrows), 4)
+        with pytest.raises(ValueError, match="2-D"):
+            rr.read_rows_to_grid(tb, "SSM_WEIGHT", plan, grid, reverse_channels=True)
+    with pytest.raises(ValueError, match="dst_cells"):
+        rr._read_cells_getcol(tb, "SSM_WEIGHT", grid, None, 0, 4, reverse=True)
+
+
+def _assign_cells_cases(dtype, rng):
+    """(name, dst, the key of its view, index, src) of assign_cells."""
+
+    def make(*shape, dt=dtype):
+        dt = np.dtype(dt)
+        if dt == np.bool_:
+            return rng.random(shape) < 0.5
+        size = int(np.prod(shape)) * dt.itemsize  # any bits (NaNs, -0.0)
+        return rng.integers(0, 256, size, dtype=np.uint8).view(dt).reshape(shape)
+
+    cells = np.array([7, 2, 2, 9, 0, 5, 7])  # repeated cells: the last wins
+    k = cells.size
+    rev, whole = (slice(None), slice(None, None, -1)), ()
+    cases = [
+        ("dst reversed", (10, 6, 2), rev, cells, make(k, 6, 2)),
+        ("src reversed", (10, 6, 2), whole, cells, make(k, 6, 2)[:, ::-1]),
+        ("both reversed", (10, 6, 2), rev, cells, make(k, 6, 2)[:, ::-1]),
+        ("slice", (10, 6, 2), rev, slice(2, 9), make(7, 6, 2)),
+        ("cells and channels", (10, 6, 2), rev, (cells, slice(1, 4)), make(k, 3, 2)),
+        ("polarization range", (10, 6, 2), rev, cells, make(k, 6, 4)[..., 1:3]),
+        ("polarization step", (10, 6, 2), rev, cells, make(k, 6, 4)[..., ::2]),
+        ("one polarization", (10, 6, 1), rev, cells, make(k, 6, 1)),
+        ("broadcast", (10, 6, 2), rev, cells, make(6, 2)),
+        ("no cells", (10, 6, 2), rev, cells[:0], make(0, 6, 2)),
+        ("1-D cells", (10, 2), whole, cells, make(k, 2)),
+        ("scalars", (10,), whole, cells, make(k)),
+    ]
+    for name, shape, view, index, src in cases:
+        yield name, make(*shape), view, index, src
+    if np.dtype(dtype).kind == "c":
+        src = (rng.normal(size=(k, 6, 2)) + 1j).astype(dtype)  # (finite values)
+        yield "cast", make(10, 6, 2, dt=np.complex128), rev, cells, src
+
+
+@pytest.mark.parametrize(
+    "dtype", [np.complex64, np.float64, np.int32, np.int16, np.bool_]
+)
+def test_assign_cells_is_assignment(dtype):
+    """assign_cells(dst, index, src) is ``dst[index] = src``, bit for bit:
+    with the channels of either reversed, int arrays (repeated cells, none),
+    slices and tuples of them as index, a range, one or a step of
+    polarizations, broadcasting, 1-D and scalar cells, a cast."""
+    rng = np.random.default_rng(11)
+    for name, base, view, index, src in _assign_cells_cases(dtype, rng):
+        got, expected = base.copy(), base.copy()
+        rr.assign_cells(got[view], index, src)
+        expected[view][index] = src
+        assert got.tobytes() == expected.tobytes(), name
+
+
 def test_read_rows_to_grid_rejects_wrong_grid(rows_tb):
     tb, _ = rows_tb
     plan = rr.make_row_grid_plan(np.arange(4), np.arange(4), 4)

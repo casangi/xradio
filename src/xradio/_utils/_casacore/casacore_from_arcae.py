@@ -159,6 +159,12 @@ _TABLEDESC_ENTRIES = frozenset(
     {"_define_hypercolumn_", "_keywords_", "_private_keywords_"}
 )
 
+# The bytes that the first value of every cell of a read into an array
+# (_getcol_into) is set to: arcae leaves them in the cells it skips (the
+# undefined ones). casacore writes 0 or 1 for a boolean; the cells of other
+# types that hold them are read again.
+_UNREAD = 0xA5
+
 # Locking options of a read-only table that never synchronizes with the
 # table's writers: user locking without read locks (the shim never locks) and
 # no locking. Its number of rows stays that of its open.
@@ -626,10 +632,58 @@ class table:
                 return np.concatenate(
                     [self._t.getcol(columnname, index=([r],) + cells) for r in rows]
                 )
-            return self._t.getcol(columnname, index=index)
+            data = self._getcol_into(columnname, index)
+            if data is None:
+                data = self._t.getcol(columnname, index=index)
+            return data
         except pa.ArrowInvalid as exc:
             # python-casacore raises RuntimeError, e.g. for an undefined cell
             raise RuntimeError(str(exc)) from exc
+
+    def _getcol_into(self, columnname, index):
+        """
+        The cells ``index`` (rows, then a slice of every axis of the cells,
+        with its start and stop) read into a new array of the column's dtype,
+        as ``_getcol`` reads them: arcae does not convert them from arrow
+        then (for which it reads the column description again, waiting for a
+        free instance). arcae skips undefined cells there: None if a cell
+        still starts with _UNREAD, or arcae raises an ArrowException
+        (``_getcol`` then reads the cells again, and raises as it would
+        have). None if the cells cannot be read so.
+        """
+        dtype = self._col_dtype(columnname)
+        rows, cells = (index[0], index[1:]) if index else (None, ())
+        if (
+            dtype is None
+            or not cells
+            or len(cells) != self._coldesc(columnname).get("ndim")
+            or not all(
+                isinstance(c, slice)
+                and None not in (c.start, c.stop)
+                and c.step in (None, 1)
+                for c in cells
+            )
+        ):
+            return None
+        if isinstance(rows, slice):
+            if None in (rows.start, rows.stop) or rows.step not in (None, 1):
+                return None
+            nrows = rows.stop - rows.start
+        elif np.ndim(rows) == 1:
+            nrows = len(rows)
+        else:
+            return None
+        shape = [nrows] + [c.stop - c.start for c in cells]
+        if min(shape) <= 0:
+            return None
+        data = np.empty(shape, dtype=dtype)
+        first = data.reshape(nrows, -1).view(np.uint8)[:, : dtype.itemsize]
+        first[...] = _UNREAD
+        try:
+            self._t.getcol(columnname, index=index, result=data)
+        except pa.ArrowException:
+            return None
+        return None if (first == _UNREAD).all(axis=1).any() else data
 
     def _empty_cells(self, columnname, startrow, nrow):
         """The ``nrow`` cells from ``startrow`` if all are defined with one

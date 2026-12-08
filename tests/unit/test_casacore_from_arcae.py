@@ -595,6 +595,61 @@ def test_failed_reads_of_undefined_cells_do_not_read_cell_shapes(
             tb.getcol(col)
 
 
+@pytest.mark.parametrize(
+    "valuetype",
+    ["boolean", "uchar", "short", "ushort", "int", "uint", "int64"]
+    + ["float", "double", "complex", "dcomplex"],
+)
+def test_cell_slices_read_into_an_array(tmp_path, valuetype):
+    """Slices of cells are read into an array of the column's dtype, with
+    the values and dtype that arcae's conversion gives; reads of undefined
+    cells raise as before, and a cell whose first value has the bytes of
+    _UNREAD is read again."""
+    desc = tables.maketabdesc(
+        [tables.makearrcoldesc("V", 0, ndim=2, valuetype=valuetype)]
+    )
+    dtype = tables._VALUETYPE_TO_DTYPE[valuetype]
+    boolean = dtype.kind == "b"
+    values = np.arange(4 * 6 * 2) % 2 if boolean else np.arange(4 * 6 * 2)
+    values = values.astype(dtype).reshape(4, 6, 2)
+    unread = np.frombuffer(bytes([tables._UNREAD]) * dtype.itemsize, dtype)[0]
+    if not boolean:
+        values[3, 1, 0] = unread
+    with tables.table(str(tmp_path / "v.tbl"), desc, nrow=5, readonly=False) as tb:
+        for row in range(4):
+            tb.putcell("V", row, values[row])
+    with tables.table(str(tmp_path / "v.tbl")) as tb:
+        read_into = []
+        getcol_into = tb._getcol_into
+
+        def spy(*args):
+            data = getcol_into(*args)
+            read_into.append(data is not None)
+            return data
+
+        tb._getcol_into = spy
+        index = (slice(0, 4), slice(1, 5), slice(0, 2))
+        read = tb.getcolslice("V", [1, 0], [4, 1], [], 0, 4)
+        np.testing.assert_array_equal(read, values[index], strict=True)
+        index = (np.array([1, 2]), slice(1, 5), slice(0, 2))
+        converted = tb._convert_read(tb._t.getcol("V", index=index), "V")
+        read = tb.getcolrows("V", [1, 2], [1, 0], [4, 1])
+        np.testing.assert_array_equal(read, converted, strict=True)
+        np.testing.assert_array_equal(read, values[[1, 2], 1:5], strict=True)
+        np.testing.assert_array_equal(
+            tb.getcellslice("V", 3, [0, 1], [5, 1]), values[3, :, 1:], strict=True
+        )
+        # (row 3 starts with _UNREAD's bytes, but booleans)
+        assert read_into == [boolean, True, True]
+        for read in (
+            lambda: tb.getcolslice("V", [1, 0], [4, 1], [], 2, 3),
+            lambda: tb.getcolrows("V", [0, 4], [1, 0], [4, 1]),
+            lambda: tb.getcellslice("V", 4, [0, 1], [5, 1]),
+        ):
+            with pytest.raises(RuntimeError, match="not defined"):
+                read()
+
+
 def test_writes_of_another_shape_reshape_variable_shaped_cells(tmp_path):
     """Like python-casacore, putcell and putcol reshape the defined cells of
     a variable-shaped column (arcae writes into the cell's shape)."""

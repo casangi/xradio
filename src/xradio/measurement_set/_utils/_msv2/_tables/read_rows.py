@@ -328,7 +328,8 @@ def column_dtype(table: tables.table, col: str) -> np.dtype:
     TypeError
         If the column's value type cannot be read into a numpy buffer.
     """
-    value_type = table.getcoldesc(col)["valueType"]
+    # (the valueType of getcoldesc, without a copy of the description)
+    value_type = table.coldatatype(col)
     try:
         return CASACORE_TO_NUMPY_DTYPE[value_type]
     except KeyError:

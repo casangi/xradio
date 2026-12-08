@@ -152,12 +152,13 @@ partition because their ``DATA_DESC_ID``, ``OBSERVATION_ID``, observing mode, ep
 ``partition_scheme`` changed, in MAIN or in the ``FIELD``, ``STATE`` or ``SOURCE`` rows they refer to), or if the (time,
 baseline) grid of the partition, or the times, antennas and rows of its ``pointing_xds``, changed. To tell, a read first
 looks at casacore's lock files: while the key columns of MAIN (and their data managers) and the FIELD, STATE and SOURCE
-tables have not been written since the open, nothing more is read. Otherwise the whole partition is checked against the
-MS as it is now (the key columns of every MAIN row are read), once per state of the MS in a process, and the rows a read
-reads are checked against the times and antennas of their cells (MAIN ``TIME``, ``ANTENNA1``, ``ANTENNA2``; POINTING
-``TIME``, ``ANTENNA_ID``), so the outcome does not depend on what the process kept in memory: values rewritten in place
-are read as they are now, as are rows moved within an unchanged grid. For reference and concatenated MSs (their lock
-files do not show the writes of the MSs they read), every read checks its partition so.
+tables have not been written since the open, nothing more is read (reads under way at once may share a look, one that
+began after each of them started: the check of every read sees the writes flushed before it started). Otherwise the
+whole partition is checked against the MS as it is now (the key columns of every MAIN row are read), once per state of
+the MS in a process, and the rows a read reads are checked against the times and antennas of their cells (MAIN ``TIME``,
+``ANTENNA1``, ``ANTENNA2``; POINTING ``TIME``, ``ANTENNA_ID``), so the outcome does not depend on what the process kept
+in memory: values rewritten in place are read as they are now, as are rows moved within an unchanged grid. For reference
+and concatenated MSs (their lock files do not show the writes of the MSs they read), every read checks its partition so.
 
 Writing MAIN from another process while the MS is being opened is not supported. As the converter, the engine reads
 the MS without casacore's read locks (``lockoptions="usernoread"``: it never waits for a writer, nor makes one wait), so

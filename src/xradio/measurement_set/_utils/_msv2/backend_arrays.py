@@ -72,6 +72,7 @@ import contextlib
 import functools
 import hashlib
 import json
+import math
 import os
 import threading
 import time
@@ -107,8 +108,10 @@ from xradio.measurement_set._utils._msv2._tables.read_rows import (
 )
 from xradio.measurement_set._utils._msv2._tables.table_lock_file import (
     LOCK_FILE,
+    TableLockInfo,
     followed_ms_fingerprint,
     read_table_lock,
+    table_file,
     tables_state,
     tables_state_within,
 )
@@ -575,7 +578,25 @@ def partition_grouping(
     return tuple(grouping)
 
 
-def keys_token(ms_path: str, main_table: Any = None) -> str | None:
+# MSs of which _keys_tables keeps the paths
+KEYS_TABLES_MAX_ENTRIES = 1024
+
+
+@functools.lru_cache(maxsize=KEYS_TABLES_MAX_ENTRIES)
+def _keys_tables(ms_path: str) -> tuple[str, ...]:
+    """The paths of the tables that keys_token describes (joined once)."""
+    return (ms_path, *(os.path.join(ms_path, name) for name in FINGERPRINT_SUBTABLES))
+
+
+def keys_state(ms_path: str) -> tuple | None:
+    """The state on disk of the tables that keys_token describes
+    (``tables_state``, of MAIN's ROW_KEY_COLUMNS), by which it is memoised."""
+    return tables_state(_keys_tables(ms_path), {ms_path: ROW_KEY_COLUMNS})
+
+
+def keys_token(
+    ms_path: str, main_table: Any = None, state: tuple | None = None
+) -> str | None:
     """
     A token of what the partitions of an MS and their (time, baseline) grids
     are made from (``followed_ms_fingerprint``): the storage of MAIN's
@@ -589,12 +610,13 @@ def keys_token(ms_path: str, main_table: Any = None) -> str | None:
     own, e.g. forwarded to another MS). ``main_table``: MAIN, already opened
     (its data managers are taken from it, see followed_table_fingerprint).
     Memoised by the state on disk of the tables it describes
-    (``tables_state``, of tables with readable lock files; of MAIN, that of
-    the data managers of its ROW_KEY_COLUMNS once they are memoised).
+    (``keys_state``: ``tables_state``, of tables with readable lock files; of
+    MAIN, that of the data managers of its ROW_KEY_COLUMNS once they are
+    memoised), taken here unless the caller took it (``state``; also if that
+    is None, not known).
     """
-    paths = (ms_path, *(os.path.join(ms_path, name) for name in FINGERPRINT_SUBTABLES))
-    key_columns = {ms_path: ROW_KEY_COLUMNS}
-    state = tables_state(paths, key_columns)
+    if state is None:
+        state = keys_state(ms_path)
     key = None if state is None else (ms_path, state)
     memoised = KEYS_TOKEN_MEMO.get(key, False)
     if memoised is not False:
@@ -618,7 +640,7 @@ def keys_token(ms_path: str, main_table: Any = None) -> str | None:
         # (a state taken before the fingerprint memoised MAIN's data managers
         # has all MAIN's files: the token is also that of the state of its key
         # data managers' files that the next calls take, while they are as in it)
-        after = tables_state(paths, key_columns)
+        after = keys_state(ms_path)
         if after is not None and after != state and tables_state_within(after, state):
             keys.append((ms_path, after))
         if len(KEYS_TOKEN_MEMO) + len(keys) > KEYS_TOKEN_MEMO_MAX_ENTRIES:
@@ -628,19 +650,22 @@ def keys_token(ms_path: str, main_table: Any = None) -> str | None:
     return token
 
 
-def current_keys_token(table: Any, ms_path: str) -> str | None:
+def current_keys_token(
+    table: Any, ms_path: str, state: tuple | None = None
+) -> str | None:
     """
-    ``keys_token`` of an MS whose MAIN table is opened as ``table``; None
-    (unknown) while a handle of this process has MAIN open for writing: its
-    writes are seen by this process before they are flushed (``iswritable``
-    of a read-only handle tells).
+    ``keys_token`` of an MS whose MAIN table is opened as ``table`` (of the
+    ``keys_state`` ``state``, if the caller took it); None (unknown) while a
+    handle of this process has MAIN open for writing: its writes are seen by
+    this process before they are flushed (``iswritable`` of a read-only
+    handle tells).
     """
     try:
         if table.iswritable():
             return None
     except Exception:
         return None
-    return keys_token(ms_path, table)
+    return keys_token(ms_path, table, state)
 
 
 class _CheckMemo:
@@ -798,19 +823,21 @@ def _env_int(name: str, default: int | None, minimum: int) -> int | None:
         return default
 
 
-def _main_state(ms_path: str) -> tuple | None:
+def _main_state(ms_path: str, lock: TableLockInfo | None = None) -> tuple | None:
     """
     The state on disk of the MAIN table of an MS that a kept handle is used
     for (KEPT_MAIN): the device and inode of its lock file (an MS written
     again at the path has another one) and its synchronization data
     (``read_table_lock``: rows, columns and change counters, which every
-    writer updates when it flushes). None if the lock file cannot be read.
+    writer updates when it flushes; ``lock``, if the caller read it). None
+    if the lock file cannot be read.
     """
     try:
-        stat = os.stat(os.path.join(ms_path, LOCK_FILE))
+        stat = os.stat(table_file(ms_path, LOCK_FILE))
     except OSError:
         return None
-    lock = read_table_lock(ms_path)
+    if lock is None:
+        lock = read_table_lock(ms_path)
     if lock is None or not lock.lock_ok:
         return None
     return stat.st_dev, stat.st_ino, lock
@@ -893,16 +920,16 @@ class _KeptMainTables:
         return len(self._entries)
 
     @contextlib.contextmanager
-    def table(self, ms_path: str):
-        """MAIN of ``ms_path`` for a read, and the state of MAIN on disk it
-        reads (``_main_state``): the kept handle, or one that the read opens
-        and closes (another backend than arcae, no readable lock file,
+    def table(self, ms_path: str, state: tuple | None):
+        """MAIN of ``ms_path`` for a read of MAIN in the state ``state`` on
+        disk (``_main_state``, taken by the read or by a look it shares,
+        DISK_STATES), and that state: the kept handle, or one that the read
+        opens and closes (another backend than arcae, no readable lock file,
         ``max_tables`` 0, or the kept handle cannot be opened, say for too
         many open files: then the kept handles that no read uses are closed
         first; state None)."""
-        state = (
-            _main_state(ms_path) if BACKEND == "arcae" and self.max_tables > 0 else None
-        )
+        if BACKEND != "arcae" or self.max_tables <= 0:
+            state = None
         key, entry = ms_path, None
         if state is not None:
             with self._lock:
@@ -1029,6 +1056,78 @@ class _KeptMainTables:
 
 KEPT_MAIN = _KeptMainTables(KEPT_MAIN_MAX_TABLES)
 atexit.register(KEPT_MAIN.close_all)
+
+# Bound of the MSs of which DISK_STATES keeps the latest look
+DISK_STATES_MAX_ENTRIES = 1024
+
+
+class _DiskStates:
+    """
+    The latest look at the state on disk of every MS that the reads of this
+    process check, shared by the reads: the ``keys_state`` of the MS (about
+    30 system calls) and the state of MAIN for KEPT_MAIN (``_main_state``,
+    with arcae; else None). A read that started at ``started``
+    (``time.monotonic_ns``, taken when it starts) takes the latest look if
+    that began later, else a new look: it sees every write flushed before it
+    started, as with a look of its own. The looks at an MS are taken holding
+    a lock of the MS (never while holding KEPT_MAIN's or an index memo's),
+    so the reads that started before a look began and wait for it take that
+    one: reads under way at once share few looks, and do not wait for looks
+    at other MSs. A look that raises is not kept: its error reaches the read
+    that took it, and the next read takes a new look, which the reads
+    waiting behind it may share. At most DISK_STATES_MAX_ENTRIES MSs.
+    Renewed (empty, with new locks) in a fork child.
+    """
+
+    def __init__(self):
+        self.reset_after_fork()
+
+    def reset_after_fork(self) -> None:
+        self._lock = threading.Lock()
+        # (by MS path: when the latest look began and the states it found;
+        # the lock held while a look is taken)
+        self._latest: dict[str, tuple[int, tuple | None, tuple | None]] = {}
+        self._look_locks: dict[str, threading.Lock] = {}
+
+    def __len__(self) -> int:
+        return len(self._latest)
+
+    def get(self, ms_path: str, started: int) -> tuple[tuple | None, tuple | None]:
+        """The state of MAIN for KEPT_MAIN and the ``keys_state`` of
+        ``ms_path`` from a look that began after ``started``."""
+        look = self._latest.get(ms_path)
+        if look is None or look[0] <= started:
+            with self._lock:
+                look_lock = self._look_locks.get(ms_path)
+                if look_lock is None:
+                    if len(self._look_locks) >= DISK_STATES_MAX_ENTRIES:
+                        self._look_locks.clear()
+                        self._latest.clear()
+                    look_lock = self._look_locks[ms_path] = threading.Lock()
+            with look_lock:
+                look = self._latest.get(ms_path)
+                if look is None or look[0] <= started:
+                    # (before the lock files are read: the reads that take
+                    # this look started before it began, and it sees every
+                    # write flushed before they started)
+                    began = time.monotonic_ns()
+                    keys = keys_state(ms_path)
+                    main = None
+                    if BACKEND == "arcae":
+                        # (with MAIN's lock file as keys_state read it, if it did)
+                        lock = keys[0][0] if keys and keys[0] else None
+                        main = _main_state(ms_path, lock)
+                    look = (began, main, keys)
+                    # (kept if no later look was: with the locks cleared
+                    # meanwhile, looks at the MS may overlap)
+                    with self._lock:
+                        latest = self._latest.get(ms_path)
+                        if latest is None or latest[0] < began:
+                            self._latest[ms_path] = look
+        return look[1], look[2]
+
+
+DISK_STATES = _DiskStates()
 
 # The bound (MiB) of the bands that reads keep for the reads of their other
 # values (SHARED_BANDS: bands of tiles, cells of repeated weights), when
@@ -1536,6 +1635,7 @@ if hasattr(os, "register_at_fork"):
     os.register_at_fork(after_in_child=CHECK_MEMO.reset_after_fork)
     os.register_at_fork(after_in_child=TILE_CACHE_BOUNDS.reset_after_fork)
     os.register_at_fork(after_in_child=KEPT_MAIN.reset_after_fork)
+    os.register_at_fork(after_in_child=DISK_STATES.reset_after_fork)
     os.register_at_fork(after_in_child=SHARED_BANDS.reset_after_fork)
     os.register_at_fork(after_in_child=KEYS_TOKEN_MEMO.clear)
 
@@ -1726,6 +1826,7 @@ class PartitionIndex:
         rows (OnesArray) or other tables (the pointing_xds, whose rows are
         selected by the time range and antennas of the partition's rows).
         """
+        started = time.monotonic_ns()
         with casatools_serialized():
             table = None
             try:
@@ -1736,7 +1837,7 @@ class PartitionIndex:
                             f"the MAIN table has {main_nrows} rows, "
                             f"{self.main_nrows} when it was opened"
                         )
-                    self.check(table)
+                    self.check(table, DISK_STATES.get(self.ms_path, started)[1])
             finally:
                 table = None  # (casatools: released holding the lock)
 
@@ -1809,7 +1910,7 @@ class PartitionIndex:
                 return f"the {col} of MAIN row {changed} changed"
         return ""
 
-    def check(self, table: Any) -> bool:
+    def check(self, table: Any, state: tuple | None = None) -> bool:
         """
         Whether the partition is known to be as when the MS was opened, so
         that a read need not check the keys of its rows one by one: no write
@@ -1831,6 +1932,9 @@ class PartitionIndex:
         table : Any
             The MAIN table, opened by the read (with the number of rows of
             the open).
+        state : tuple | None, optional
+            The ``keys_state`` of the MS that the read took (DISK_STATES),
+            by default taken here.
 
         Returns
         -------
@@ -1842,7 +1946,7 @@ class PartitionIndex:
         MSv2ChangedError
             If the rows or the grid of the partition changed.
         """
-        current = current_keys_token(table, self.ms_path)
+        current = current_keys_token(table, self.ms_path, state)
         if current is not None and current == self.keys_token:
             return True
         key = None
@@ -2392,11 +2496,11 @@ class MSv2MainColumnArray(MSv2BackendArray):
         the converted one (of the channel and polarization ``ranges`` of a
         sliced read, None: whole cells; of a ``repeated`` array, one
         channel)."""
-        read = int(np.prod(self.cell_shape, dtype=np.int64)) * self.grid_dtype.itemsize
+        read = math.prod(self.cell_shape) * self.grid_dtype.itemsize
         converted_shape = self.cell_shape if self.repeated else self.shape[2:]
-        converted = int(np.prod(converted_shape, dtype=np.int64)) * self.dtype.itemsize
+        converted = math.prod(converted_shape) * self.dtype.itemsize
         if ranges is not None:
-            elements = int(np.prod([b - a for a, b in ranges], dtype=np.int64))
+            elements = math.prod(b - a for a, b in ranges)
             read = elements * self.grid_dtype.itemsize
             converted = elements * self.dtype.itemsize
         return max(1, read + converted)
@@ -2764,6 +2868,7 @@ class MSv2MainColumnArray(MSv2BackendArray):
         open), and the selection read again with it: the outcome does not
         depend on whether the index was in the memo.
         """
+        started = time.monotonic_ns()
         key = bounding_slices(selections)
         for _attempt in (1, 2):
             try:
@@ -2772,7 +2877,7 @@ class MSv2MainColumnArray(MSv2BackendArray):
                 raise
             except Exception as exc:
                 raise MSv2ReadError(self._message(key, exc)) from exc
-            values, moved = self._read_with(selections, entry, key)
+            values, moved = self._read_with(selections, entry, key, started)
             if not moved:
                 return values
             del values
@@ -2788,17 +2893,20 @@ class MSv2MainColumnArray(MSv2BackendArray):
         selections: tuple[np.ndarray, ...],
         entry: _IndexEntry,
         key: tuple[slice, ...],
+        started: int,
     ) -> tuple[np.ndarray | None, str]:
         """The values of a selection read with the index ``entry``, or
-        (None, why) if rows of the selection no longer have its keys. Of a
-        column whose channels are tiled (``tile_channels``), with
-        python-casacore or arcae, only the selection's ranges of channels and
-        polarizations are read (``_cell_ranges``); with arcae, the bands of
-        tiles they hold part of are shared with the reads of their other
-        values (``_read_shared``). Of a ``repeated`` array, the cells
-        converted for one channel (``_read_repeated``; with arcae, shared
-        likewise) are taken for one channel, repeated for the selected
-        channels when all are read."""
+        (None, why) if rows of the selection no longer have its keys, by a
+        read that started at ``started`` (``time.monotonic_ns``: it checks
+        the MS on disk as it was then, or later, DISK_STATES). Of a column
+        whose channels are tiled (``tile_channels``), with python-casacore or
+        arcae, only the selection's ranges of channels and polarizations are
+        read (``_cell_ranges``); with arcae, the bands of tiles they hold part
+        of are shared with the reads of their other values
+        (``_read_shared``). Of a ``repeated`` array, the cells converted for
+        one channel (``_read_repeated``; with arcae, shared likewise) are
+        taken for one channel, repeated for the selected channels when all
+        are read."""
         times, baselines, cell_selections = selections[0], selections[1], selections[2:]
         n_baselines = baselines.size
         shape = [sel.size for sel in selections]
@@ -2812,9 +2920,10 @@ class MSv2MainColumnArray(MSv2BackendArray):
             try:
                 with contextlib.ExitStack() as stack:
                     if out.size:
+                        main_state, keys = DISK_STATES.get(self.index.ms_path, started)
                         # (opened in the thread / process that reads)
                         table, state = stack.enter_context(
-                            KEPT_MAIN.table(self.index.ms_path)
+                            KEPT_MAIN.table(self.index.ms_path, main_state)
                         )
                         if state is not None:
                             share_key = (self.index.memo_key(), state, self.col)
@@ -2826,7 +2935,7 @@ class MSv2MainColumnArray(MSv2BackendArray):
                             )
                         # (the partition as when the MS was opened: rows not
                         # checked one by one)
-                        check_keys = not self.index.check(table)
+                        check_keys = not self.index.check(table, keys)
                         if self.col in spectrum_fallback_columns and not self.verified:
                             self._check_weight_spectrum_cells(table)
                         if cell_ranges is not None:

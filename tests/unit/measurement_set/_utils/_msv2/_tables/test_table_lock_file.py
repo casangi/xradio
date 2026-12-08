@@ -544,6 +544,31 @@ def test_tables_state_of_key_columns(ms_copy):
     assert tables_state((msname,), key_columns) not in (state, changed)
 
 
+def test_tables_state_names_the_files_of_key_columns_once(ms_copy, monkeypatch):
+    """The files of the data managers of a table's key columns, which
+    tables_state stats, are named once per data managers memoised for the
+    table (DATA_MANAGERS_MEMO)."""
+    msname = ms_copy("dense")
+    key_columns = {msname: KEY_COLUMNS}
+    table_fingerprint(msname, KEY_COLUMNS)  # (memoises the data managers)
+    named = []
+    file_names = table_lock_file._data_manager_file_names
+
+    def spy(*args):
+        named.append(args)
+        return file_names(*args)
+
+    monkeypatch.setattr(table_lock_file, "_data_manager_file_names", spy)
+    state = tables_state((msname,), key_columns)
+    assert named
+    named.clear()
+    assert tables_state((msname,), key_columns) == state and named == []
+    table_lock_file.DATA_MANAGERS_MEMO.clear()
+    table_fingerprint(msname, KEY_COLUMNS)
+    named.clear()
+    assert tables_state((msname,), key_columns) == state and named
+
+
 def test_tables_state_lists_the_files_of_a_table_once_per_state(ms_copy, monkeypatch):
     """tables_state lists the files of a table again only when its table.dat
     or the counters of its lock file changed (TABLE_FILES_MEMO, bounded): a

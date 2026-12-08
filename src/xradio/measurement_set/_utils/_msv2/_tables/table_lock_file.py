@@ -23,6 +23,7 @@ first bytes.
 
 import collections
 import dataclasses
+import functools
 import os
 import struct
 import threading
@@ -51,6 +52,8 @@ DATA_MANAGERS_MEMO_MAX_ENTRIES = 256
 # Entries of TABLE_FILES_MEMO and of _SYNC_DATA_MEMO
 TABLE_FILES_MEMO_MAX_ENTRIES = 256
 SYNC_DATA_MEMO_MAX_ENTRIES = 256
+# Paths of table files that table_file keeps
+TABLE_FILE_PATHS_MAX_ENTRIES = 4096
 
 
 @dataclasses.dataclass(frozen=True)
@@ -188,6 +191,12 @@ def parse_sync_data(content: bytes) -> TableLockInfo:
     )
 
 
+@functools.lru_cache(maxsize=TABLE_FILE_PATHS_MAX_ENTRIES)
+def table_file(table_path: str, name: str) -> str:
+    """The path of the file ``name`` of a table (joined once)."""
+    return os.path.join(table_path, name)
+
+
 def read_table_lock(table_path: str) -> TableLockInfo | None:
     """
     The synchronization data of a table from its ``table.lock`` file.
@@ -213,7 +222,7 @@ def _read_table_lock(table_path: str) -> TableLockInfo:
     """``read_table_lock``, OSError if the lock file cannot be read. With one
     open, read and close (``open`` also makes fstat, ioctl and lseek calls):
     under threads, every system call of a read waits for the GIL again."""
-    fd = os.open(os.path.join(table_path, LOCK_FILE), os.O_RDONLY)
+    fd = os.open(table_file(table_path, LOCK_FILE), os.O_RDONLY)
     try:
         content = os.read(fd, _MAX_LOCK_FILE_BYTES)
     finally:
@@ -284,23 +293,15 @@ def tables_state(
                 TABLE_FILES_MEMO[key] = names
         files = [lock]
         columns = (key_columns or {}).get(path)
-        dms = None
         if columns is not None:
-            dms = DATA_MANAGERS_MEMO.get(key)
-        if dms is not None:
-            names = ["table.dat"] + [
-                name
-                for _, _, seqnr, dm_columns in dms
-                if set(dm_columns) & set(columns)
-                for name in _data_manager_file_names(names, seqnr)
-            ]
+            names = DATA_MANAGERS_MEMO.column_files(key, tuple(columns), names) or names
         for name in names:
             if name == "table.dat" and key is not None:
                 # (stat'ed by _data_managers_key)
                 files.append((name, *key[2:5]))
                 continue
             try:
-                stat = os.stat(os.path.join(path, name))
+                stat = os.stat(table_file(path, name))
             except OSError:
                 return None
             files.append((name, stat.st_ino, stat.st_size, stat.st_mtime_ns))
@@ -445,6 +446,8 @@ class _DataManagersMemo:
         self._entries: collections.OrderedDict[tuple, list[list]] = (
             collections.OrderedDict()
         )
+        # (column_files, by key and columns)
+        self._column_files: dict[tuple, dict[tuple, tuple[str, ...]]] = {}
 
     def get(self, key: tuple | None) -> list[list] | None:
         """A copy of the data managers of ``key``, None if not memoised."""
@@ -455,18 +458,42 @@ class _DataManagersMemo:
             self._entries.move_to_end(key)
         return [[*dm[:3], list(dm[3])] for dm in found]
 
+    def column_files(
+        self, key: tuple | None, columns: tuple, file_names: Iterable[str]
+    ) -> tuple[str, ...] | None:
+        """``table.dat`` and the files among ``file_names`` (the table's) of
+        the data managers that hold ``columns`` in the table of ``key``,
+        None if its data managers are not memoised; kept with them."""
+        with self._lock:
+            dms = None if key is None else self._entries.get(key)
+            if dms is None:
+                return None
+            self._entries.move_to_end(key)
+            by_columns = self._column_files.setdefault(key, {})
+            files = by_columns.get(columns)
+            if files is None:
+                files = by_columns[columns] = ("table.dat",) + tuple(
+                    name
+                    for _, _, seqnr, dm_columns in dms
+                    if set(dm_columns) & set(columns)
+                    for name in _data_manager_file_names(file_names, seqnr)
+                )
+        return files
+
     def put(self, key: tuple | None, dms: list[list]) -> None:
         if key is None:
             return
         with self._lock:
             self._entries[key] = [[*dm[:3], list(dm[3])] for dm in dms]
             self._entries.move_to_end(key)
+            self._column_files.pop(key, None)
             while len(self._entries) > self.max_entries:
-                self._entries.popitem(last=False)
+                self._column_files.pop(self._entries.popitem(last=False)[0], None)
 
     def clear(self) -> None:
         with self._lock:
             self._entries.clear()
+            self._column_files.clear()
 
     def __len__(self) -> int:
         return len(self._entries)
@@ -491,7 +518,7 @@ def _data_managers_key(table_path: str, lock: TableLockInfo) -> tuple | None:
     ``table.dat`` cannot be stat'ed.
     """
     try:
-        stat = os.stat(os.path.join(table_path, "table.dat"))
+        stat = os.stat(table_file(table_path, "table.dat"))
     except OSError:
         return None
     return (

@@ -19,6 +19,7 @@ import xarray as xr
 from xradio._utils._casacore.backend import BACKEND, tables
 from xradio.measurement_set._utils._msv2 import backend_arrays, conversion, stream_write
 from xradio.measurement_set._utils._msv2._tables.read_rows import ColumnStorage
+from xradio.measurement_set._utils._msv2._tables.table_lock_file import read_table_lock
 from xradio.measurement_set._utils._msv2.backend_arrays import (
     INDEX_MEMO,
     MSv2BackendArray,
@@ -429,6 +430,18 @@ def test_index_memo_lru_by_bytes():
     assert len(memo) == 0 and memo.nbytes == 0
 
 
+def _exit_code(pid):
+    """The exit code of a fork child (killed if it runs for 60 s: deadlocked)."""
+    deadline = time.monotonic() + 60
+    while not (done := os.waitpid(pid, os.WNOHANG))[0]:
+        if time.monotonic() > deadline:
+            os.kill(pid, 9)
+            done = os.waitpid(pid, 0)
+            break
+        time.sleep(0.05)
+    return os.waitstatus_to_exitcode(done[1])
+
+
 @pytest.mark.skipif(not hasattr(os, "fork"), reason="needs os.fork")
 @pytest.mark.filterwarnings("ignore:This process .* is multi-threaded")
 def test_index_memo_is_reset_in_a_fork_child():
@@ -442,14 +455,7 @@ def test_index_memo_is_reset_in_a_fork_child():
             if pid == 0:  # child
                 ok = len(INDEX_MEMO) == 0 and INDEX_MEMO._lock.acquire(timeout=5)
                 os._exit(0 if ok else 1)
-        deadline = time.monotonic() + 60
-        while not (done := os.waitpid(pid, os.WNOHANG))[0]:
-            if time.monotonic() > deadline:  # (deadlocked: killed)
-                os.kill(pid, 9)
-                done = os.waitpid(pid, 0)
-                break
-            time.sleep(0.05)
-        assert os.waitstatus_to_exitcode(done[1]) == 0
+        assert _exit_code(pid) == 0
         assert index.memo_key() in INDEX_MEMO  # the parent keeps its memo
     finally:
         backend_arrays.clear_index_memo()
@@ -2267,6 +2273,230 @@ def test_keys_token_is_memoised_by_the_state_of_the_tables(ms_copy, monkeypatch)
         t.putcol("DATA", t.getcol("DATA") * 2)
     assert backend_arrays.keys_token(msname) == touched and len(computed) == 5
     assert backend_arrays.keys_token(msname) == touched and len(computed) == 5
+
+
+def test_reads_share_looks_at_the_ms_that_began_after_they_started(
+    ms_copy, monkeypatch
+):
+    """A read takes the latest look at the MS on disk (DISK_STATES) if it
+    began after the read started, else a new one, which the reads that
+    started before it began and wait for it take too. The state of MAIN for
+    KEPT_MAIN (arcae) has the lock data that keys_state read. A look that
+    raises is not kept: its error reaches the read that took it, and the
+    next read takes a look of its own. At most DISK_STATES_MAX_ENTRIES MSs."""
+    msname = os.path.abspath(ms_copy("dense"))
+    disk_states = backend_arrays._DiskStates()
+    looks = []
+    keys_state = backend_arrays.keys_state
+    looking, release = threading.Event(), threading.Event()
+
+    def spy(path):
+        looks.append(path)
+        if len(looks) == 2:  # (lasts until released)
+            looking.set()
+            assert release.wait(10)
+        return keys_state(path)
+
+    monkeypatch.setattr(backend_arrays, "keys_state", spy)
+    lock_reads = []
+    read_lock = backend_arrays.read_table_lock
+    monkeypatch.setattr(
+        backend_arrays,
+        "read_table_lock",
+        lambda *args: lock_reads.append(args) or read_lock(*args),
+    )
+    started = time.monotonic_ns()
+    main, keys = disk_states.get(msname, started)
+    assert lock_reads == []  # (MAIN's lock file is read by keys_state alone)
+    assert keys == keys_state(msname)
+    assert main is None if BACKEND != "arcae" else main[2] is keys[0][0]
+    assert disk_states.get(msname, started) == (main, keys) and len(looks) == 1
+    before = time.monotonic_ns()
+    got = []
+    taker = threading.Thread(
+        target=lambda: got.append(disk_states.get(msname, time.monotonic_ns()))
+    )
+    taker.start()
+    assert looking.wait(10)
+    waiter = threading.Thread(
+        target=lambda: got.append(disk_states.get(msname, before))
+    )
+    waiter.start()
+    release.set()
+    taker.join()
+    waiter.join()
+    assert got == [(main, keys)] * 2 and len(looks) == 2
+    assert disk_states.get(msname, time.monotonic_ns()) == (main, keys)
+    assert len(looks) == 3
+
+    def failing(path):
+        looks.append(path)
+        raise OSError("simulated")
+
+    monkeypatch.setattr(backend_arrays, "keys_state", failing)
+    started = time.monotonic_ns()
+    for _ in range(2):
+        with pytest.raises(OSError, match="simulated"):
+            disk_states.get(msname, started)
+    assert len(looks) == 5
+    monkeypatch.setattr(backend_arrays, "keys_state", keys_state)
+    monkeypatch.setattr(backend_arrays, "DISK_STATES_MAX_ENTRIES", 1)
+    disk_states.get(os.path.abspath(ms_copy("dense", name="other.ms")), started)
+    assert len(disk_states) == 1
+
+
+def test_a_read_that_starts_during_a_look_takes_a_new_one(ms_copy, monkeypatch):
+    """A look is stamped when it begins, before it reads the lock files: a
+    read that starts while a look is under way (after it read MAIN's lock
+    file, and a write was flushed) does not take that look but a new one,
+    which sees the write."""
+    msname = os.path.abspath(ms_copy("dense"))
+    disk_states = backend_arrays._DiskStates()
+    keys_state = backend_arrays.keys_state
+    looked, release = threading.Event(), threading.Event()
+    looks = []
+
+    def spy(path):
+        state = keys_state(path)  # (the lock files are read)
+        looks.append(state)
+        if len(looks) == 1:  # (the look lasts until released)
+            looked.set()
+            assert release.wait(10)
+        return state
+
+    monkeypatch.setattr(backend_arrays, "keys_state", spy)
+    taker = threading.Thread(
+        target=lambda: disk_states.get(msname, time.monotonic_ns())
+    )
+    taker.start()
+    assert looked.wait(10)
+    _update_main(msname, "FLAG_ROW", lambda v: v)
+    counter = read_table_lock(msname).modify_counter
+    started = time.monotonic_ns()  # (after the write was flushed)
+    got = []
+    reader = threading.Thread(
+        target=lambda: got.append(disk_states.get(msname, started))
+    )
+    reader.start()
+    release.set()
+    taker.join()
+    reader.join()
+    assert looks[0][0][0].modify_counter < counter  # (read before the write)
+    assert len(looks) == 2 and got[0][1][0][0].modify_counter >= counter
+
+
+def test_a_look_at_one_ms_does_not_hold_up_the_reads_of_another(ms_copy, monkeypatch):
+    """While a look at one MS lasts (on a slow or hung file system, say), a
+    read of another MS takes a look of its own and goes on."""
+    a = os.path.abspath(ms_copy("dense", name="a.ms"))
+    b = os.path.abspath(ms_copy("dense", name="b.ms"))
+    disk_states = backend_arrays._DiskStates()
+    keys_state = backend_arrays.keys_state
+    looking, release = threading.Event(), threading.Event()
+
+    def spy(path):
+        if path == a:  # (the look at A lasts until released)
+            looking.set()
+            assert release.wait(10)
+        return keys_state(path)
+
+    monkeypatch.setattr(backend_arrays, "keys_state", spy)
+    taker = threading.Thread(target=disk_states.get, args=(a, time.monotonic_ns()))
+    taker.start()
+    got = []
+    reader = threading.Thread(
+        target=lambda: got.append(disk_states.get(b, time.monotonic_ns()))
+    )
+    try:
+        assert looking.wait(10)
+        reader.start()
+        reader.join(5)
+        assert got and got[0][1] == keys_state(b)
+    finally:
+        release.set()
+        taker.join()
+    reader.join()
+
+
+def test_looks_see_every_write_flushed_before_their_reads_started(ms_copy):
+    """Reads in several threads, which share their looks at the MS on disk
+    (DISK_STATES), each see every write of MAIN flushed before they
+    started: the modify counter of MAIN's lock file in the state a read
+    takes is at least that of the last write flushed before it started."""
+    msname = os.path.abspath(ms_copy("dense"))
+    flushed, seen, errors = [], [], []
+    stop = threading.Event()
+
+    def read():
+        try:
+            while not stop.is_set():
+                started = time.monotonic_ns()
+                _, keys = backend_arrays.DISK_STATES.get(msname, started)
+                seen.append((started, keys[0][0].modify_counter))
+        except Exception as exc:  # (reported below)
+            errors.append(exc)
+
+    readers = [threading.Thread(target=read) for _ in range(4)]
+    for reader in readers:
+        reader.start()
+    try:
+        for _ in range(10):
+            _update_main(msname, "FLAG_ROW", lambda v: v)
+            flushed.append(
+                (time.monotonic_ns(), read_table_lock(msname).modify_counter)
+            )
+            # (at least 4 reads started after it: one per reader may have
+            # started before)
+            done, deadline = len(seen) + 8, time.monotonic() + 30
+            while len(seen) < done and time.monotonic() < deadline:
+                if not any(reader.is_alive() for reader in readers):
+                    break
+                time.sleep(0.001)
+    finally:
+        stop.set()
+        for reader in readers:
+            reader.join()
+    assert errors == []
+    counters = [counter for _, counter in flushed]
+    assert counters == sorted(set(counters))  # (every write changes it)
+    after = 0
+    for started, counter in seen:
+        before = [counter for flush, counter in flushed if flush < started]
+        if before:
+            assert counter >= before[-1]
+            after += 1
+    assert after >= 40
+
+
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="needs os.fork")
+@pytest.mark.filterwarnings("ignore:This process .* is multi-threaded")
+def test_disk_states_are_reset_in_a_fork_child(ms_copy):
+    """A fork child starts with no look at an MS and locks it can take, also
+    when a thread of the parent held them at the fork."""
+    disk_states = backend_arrays.DISK_STATES
+    msname = os.path.abspath(ms_copy("dense"))
+    disk_states.get(msname, time.monotonic_ns())
+    with disk_states._lock, disk_states._look_locks[msname]:
+        pid = os.fork()
+        if pid == 0:  # child
+            ok = len(disk_states) == 0 and disk_states._lock.acquire(timeout=5)
+            os._exit(0 if ok and not disk_states._look_locks else 1)
+    assert _exit_code(pid) == 0
+    assert len(disk_states) >= 1  # the parent keeps its looks
+
+
+def test_a_read_of_a_removed_ms_raises_the_error_of_opening_it(ms_copy):
+    """A read of an MS removed since a read took a look at it (DISK_STATES:
+    no table found) raises the error of opening its MAIN table."""
+    msname = ms_copy("dense")
+    lazy, _, _ = lazy_and_reference(msname, 0)
+    lazy["VISIBILITY"].isel(time=slice(0, 2)).values  # noqa: B018
+    shutil.rmtree(msname)
+    with pytest.raises(MSv2ReadError) as raised:
+        lazy["VISIBILITY"].isel(time=slice(0, 2)).values  # noqa: B018
+    with pytest.raises(Exception) as opening:
+        tables.table(msname, readonly=True, ack=False)
+    assert type(raised.value.__cause__) is type(opening.value)
 
 
 def _partition_of(msname, scheme, **keys):

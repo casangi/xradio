@@ -52,11 +52,18 @@ def find_spw_in_basebands_list(
         bb_index_cnt += 1
 
     if not found:
-        # TODO: This is a highly dubious fallback for now...
-        # raise RuntimeError(err_msg)
-        err_msg = f"SPW {spw_id} not found in this BDF: {bdf_path}, defaulting to BB 0, SPW 0."
-        xradio_logger().warning(err_msg)
-        spw_index = 1 - 1
+        num_spws = sum(len(bband["spectralWindows"]) for bband in basebands)
+        if num_spws != 1:
+            raise RuntimeError(
+                f"SPW {spw_id} not found in this BDF: {bdf_path}. "
+                f"The BDF has {num_spws} spectral windows."
+            )
+        # With a single SPW there is only one possible mapping.
+        xradio_logger().warning(
+            f"SPW {spw_id} not found in this BDF: {bdf_path}, defaulting to the "
+            "only SPW (BB 0, SPW 0)."
+        )
+        spw_index = 0
         baseband_index = 0
 
     return (baseband_index, spw_index)

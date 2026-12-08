@@ -320,30 +320,36 @@ basebands_example_X2197 = [
 
 
 @pytest.mark.parametrize(
-    "input_spw_idx, input_basebands, expected_baseband_idx, expected_spw_idx",
+    "input_spw_idx, input_basebands, expected_baseband_idx, expected_spw_idx, expected_error",
     [
-        (0, [], 0, 0),
-        (1, [], 0, 0),
-        (0, basebands_example_X2197, 0, 0),
-        (1, basebands_example_X2197, 1, 0),
-        (2, basebands_example_X2197, 2, 0),
-        (3, basebands_example_X2197, 2, 1),
-        (4, basebands_example_X2197, 3, 0),
-        (5, basebands_example_X2197, 0, 0),
+        (0, [], None, None, pytest.raises(RuntimeError, match="0 spectral windows")),
+        (1, [], None, None, pytest.raises(RuntimeError, match="0 spectral windows")),
+        (0, basebands_example_X2197, 0, 0, no_raises()),
+        (1, basebands_example_X2197, 1, 0, no_raises()),
+        (2, basebands_example_X2197, 2, 0, no_raises()),
+        (3, basebands_example_X2197, 2, 1, no_raises()),
+        (4, basebands_example_X2197, 3, 0, no_raises()),
+        (5, basebands_example_X2197, None, None, pytest.raises(RuntimeError)),
+        (5, basebands_example[0:1], 0, 0, no_raises()),
     ],
 )
 def test_find_spw_in_basebands_list_empty(
-    input_spw_idx, input_basebands, expected_baseband_idx, expected_spw_idx
+    input_spw_idx,
+    input_basebands,
+    expected_baseband_idx,
+    expected_spw_idx,
+    expected_error,
 ):
     from xradio.measurement_set._utils._asdm._utils._bdf.basebands_spws import (
         find_spw_in_basebands_list,
     )
 
-    baseband_idx, spw_idx = find_spw_in_basebands_list(
-        input_spw_idx, input_basebands, "bogus_path_non_existant.nope"
-    )
-    assert baseband_idx == expected_baseband_idx
-    assert spw_idx == expected_spw_idx
+    with expected_error:
+        baseband_idx, spw_idx = find_spw_in_basebands_list(
+            input_spw_idx, input_basebands, "bogus_path_non_existant.nope"
+        )
+        assert baseband_idx == expected_baseband_idx
+        assert spw_idx == expected_spw_idx
 
 
 # Will likely also need a ProcessorType.RADIOMETER/SPECTROMETER

@@ -12,12 +12,12 @@ def min_max_from_dimension_slice(
         dimension_idx_min = dimension_slice
         dimension_idx_max = dimension_slice + 1
     elif isinstance(dimension_slice, slice):
-        if dimension_slice.start:
+        if dimension_slice.start is not None:
             dimension_idx_min = max(dimension_slice.start, default_min)
         else:
             dimension_idx_min = default_min
 
-        if dimension_slice.stop:
+        if dimension_slice.stop is not None:
             dimension_idx_max = min(dimension_slice.stop, default_max)
         else:
             dimension_idx_max = default_max

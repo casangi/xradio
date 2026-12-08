@@ -56,15 +56,16 @@ from typing import Any
 import xarray as xr
 
 # Sub-tables whose load_generic_table results are memoized: partitions typically
-# load them with identical arguments (same antennas, spectral window, ...).
-# POINTING (own cache), FIELD, PHASE_CAL and EPHEM* (selections that depend on
-# each partition's fields or time range) are not memoized.
+# load them with identical arguments (same antennas, fields, spectral window,
+# ...). POINTING (own cache), PHASE_CAL and EPHEM* (selections that depend on
+# each partition's time range) are not memoized.
 MEMOIZED_TABLES = frozenset(
     {
         "ANTENNA",
         "DATA_DESCRIPTION",
         "DOPPLER",
         "FEED",
+        "FIELD",
         "GAIN_CURVE",
         "OBSERVATION",
         "PHASED_ARRAY",

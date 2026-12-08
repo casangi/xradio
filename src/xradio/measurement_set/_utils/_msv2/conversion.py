@@ -1892,10 +1892,12 @@ def build_partition(
         )
 
         def get_observation_info(in_file, observation_id, scan_intents):
+            # (the load of create_observation_info: memoized, read once)
             generic_observation_xds = load_generic_table(
                 in_file,
                 "OBSERVATION",
-                taql_where=f" where (ROWID() IN [{str(observation_id)}])",
+                rename_ids=subt_rename_ids["OBSERVATION"],
+                taql_where=f" where ROWID() = {observation_id}",
             )
 
             if scan_intents == "None":

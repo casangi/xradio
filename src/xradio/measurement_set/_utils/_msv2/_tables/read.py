@@ -1,3 +1,4 @@
+import copy
 import os
 import re
 from collections.abc import Callable
@@ -395,6 +396,21 @@ def extract_table_attributes(infile: str) -> dict[str, dict]:
     Dict[str, Dict]
         table attributes as a dictionary
     """
+    subtable_cache = active_subtable_cache()
+    if subtable_cache is not None:
+        # Partitions ask for the same tables (MAIN, POINTING): read once per
+        # conversion (the MS does not change meanwhile), a copy for every caller
+        attrs = subtable_cache.get_or_build(
+            ("extract_table_attributes", str(Path(infile).expanduser())),
+            lambda: _extract_table_attributes(infile),
+        )
+        if attrs is not None:  # (None: not kept)
+            return copy.deepcopy(attrs)
+    return _extract_table_attributes(infile)
+
+
+def _extract_table_attributes(infile: str) -> dict[str, dict]:
+    """extract_table_attributes() without the sub-table cache."""
     with open_table_ro(infile) as tb_tool:
         return _table_attributes(tb_tool, infile)
 

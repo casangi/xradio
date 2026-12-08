@@ -1297,7 +1297,7 @@ def test_load_generic_table_memoized(ms_minimal_required):
     actual[0]["POSITION"].values[:] = 0  # callers own their copies
     _assert_xds_bit_identical(expected, actual[1])
 
-    _, _, cache = _load_both_ways(ms_minimal_required.fname, "FIELD")
+    _, _, cache = _load_both_ways(ms_minimal_required.fname, "POINTING")
     assert cache.stats["memo_misses"] == 0 and cache.stats["memo_hits"] == 0
 
 

@@ -291,15 +291,28 @@ def describe_partition_rows(
     dict[str, list]
         The description (keys and values as create_partitions).
     """
-    frame = pd.DataFrame(
-        {
-            name: np.asarray(key_columns[name])
-            for name in PARTITION_MAIN_KEY_COLUMNS
-            if name in key_columns
-        }
-    )
-    _add_derived_columns(frame, maps)
-    return _describe(frame, partition_axis_names(partition_scheme))
+    # The unique values of the MAIN keys, and of the keys derived from them
+    # (_add_derived_columns): the values that the unique MAIN keys map to
+    # (no frame of every row)
+    uniques = {
+        name: np.unique(np.asarray(key_columns[name]))
+        for name in PARTITION_MAIN_KEY_COLUMNS
+        if name in key_columns
+    }
+    if maps.field_source is not None:
+        uniques["SOURCE_ID"] = maps.field_source[uniques["FIELD_ID"]]
+    if maps.field_ephemeris is not None:
+        uniques["EPHEMERIS_ID"] = maps.field_ephemeris[uniques["FIELD_ID"]]
+    if maps.state_obs_mode is not None:
+        uniques["OBS_MODE"] = maps.state_obs_mode[uniques["STATE_ID"]]
+        uniques["SUB_SCAN_NUMBER"] = maps.state_sub_scan[uniques["STATE_ID"]]
+    elif maps.drop_state_id:
+        uniques.pop("STATE_ID", None)
+        uniques.pop("SUB_SCAN_NUMBER", None)
+    return {
+        name: np.unique(uniques[name]).tolist() if name in uniques else [None]
+        for name in partition_axis_names(partition_scheme)
+    }
 
 
 def enumerated_product(*args):

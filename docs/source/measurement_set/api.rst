@@ -50,13 +50,14 @@ of channels and range of polarizations). With arcae, the reads of an MS share a 
 (of the 8 MSs used last, until its lock file shows that it changed, and at exit), so that the tiles a read loads serve
 the next reads: ``XRADIO_ARCAE_NINSTANCES`` instances (default 4) read in parallel, each with a tile cache of
 ``XRADIO_ARCAE_CACHE_MIB`` MiB per storage manager (default 256, ``0`` for no bound) and a file descriptor per storage
-manager file. The open of the MS opens it while it builds the tree, so that the first read finds it open (unless that
-would close the MAIN of another MS, or leave the process fewer file descriptors than it takes). Where the tiles hold
-fewer channels than a cell and every polarization, a read of part of a band of tiles (chunks of channels across tiles,
-or of fewer polarizations) reads the band whole and keeps it until the reads of its other values took them (casacore
-keeps one tile for such reads, so each would read the band's tiles again); likewise, a read of some channels or
-polarizations of a weight that the converter repeats along frequency (from the ``WEIGHT`` or ``SIGMA`` column) reads the
-cells of its times and baselines (at least as many rows as channels) for the reads of the other channels and
+manager file (a read that cannot open it, for too many open files say, closes those that no read uses and reads with a
+table of its own). The open of the MS opens it while it builds the tree, so that the first read finds it open (unless
+that would close the MAIN of another MS, or leave the process fewer file descriptors than it takes). Where the tiles
+hold fewer channels than a cell and every polarization, a read of part of a band of tiles (chunks of channels across
+tiles, or of fewer polarizations) reads the band whole and keeps it until the reads of its other values took them
+(casacore keeps one tile for such reads, so each would read the band's tiles again); likewise, a read of some channels
+or polarizations of a weight that the converter repeats along frequency (from the ``WEIGHT`` or ``SIGMA`` column) reads
+the cells of its times and baselines (at least as many rows as channels) for the reads of the other channels and
 polarizations. The bands kept hold at most ``XRADIO_MSV2_SHARED_BANDS_MIB`` MiB (default 256, ``0`` keeps none), and the
 reads of a band that does not fit read their own values.
 Opening reads no value of their MAIN columns: a variable's dtype is that of its column's description, the type of the

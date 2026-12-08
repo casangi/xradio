@@ -986,6 +986,31 @@ def test_main_opened_ahead_only_with_room(ms_copy, monkeypatch):
         kept.close_all()
 
 
+def test_reads_without_a_kept_main_read_with_their_own(ms_copy, monkeypatch):
+    """With arcae, a read whose kept MAIN cannot be opened (too many open
+    files, say) closes the kept MAIN tables that no read uses, and reads
+    with a table of its own."""
+    if BACKEND != "arcae":
+        pytest.skip("MAIN is kept with arcae")
+    kept = backend_arrays.KEPT_MAIN
+    other, msname = ms_copy("dense"), ms_copy("dense", name="second.ms")
+    vis = xr.open_datatree(other, engine="xradio_msv2")["dense_shared_0"].VISIBILITY
+    vis = vis.values
+    assert len(kept) == 1
+
+    def too_many(path):
+        raise OSError(24, "Too many open files")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(backend_arrays, "_open_kept_main", too_many)
+        tree = xr.open_datatree(msname, engine="xradio_msv2", cache=False)
+        assert len(kept) == 1
+        assert_same_values(tree["second_0"].VISIBILITY.values, vis)
+        assert len(kept) == 0
+    assert_same_values(tree["second_0"].VISIBILITY.values, vis)
+    assert len(kept) == 1
+
+
 def test_spare_fds(backend_ms, monkeypatch):
     """_spare_fds: whether as many file descriptors as MAIN takes for
     KEPT_MAIN (its storage manager files and lock file per instance) would

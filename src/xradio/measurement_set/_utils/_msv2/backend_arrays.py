@@ -897,18 +897,27 @@ class _KeptMainTables:
         """MAIN of ``ms_path`` for a read, and the state of MAIN on disk it
         reads (``_main_state``): the kept handle, or one that the read opens
         and closes (another backend than arcae, no readable lock file,
-        ``max_tables`` 0; state None)."""
+        ``max_tables`` 0, or the kept handle cannot be opened, say for too
+        many open files: then the kept handles that no read uses are closed
+        first; state None)."""
         state = (
             _main_state(ms_path) if BACKEND == "arcae" and self.max_tables > 0 else None
         )
-        if state is None:
+        key, entry = ms_path, None
+        if state is not None:
+            with self._lock:
+                try:
+                    entry = self._entry(key, state)
+                except Exception as exc:
+                    xradio_logger().debug(f"MAIN of {ms_path} was not kept: {exc}")
+                    for unused in [k for k, e in self._entries.items() if not e.users]:
+                        self._retire(unused)
+                else:
+                    entry.users += 1
+        if entry is None:
             with open_table_ro(ms_path) as table:
                 yield table, None
             return
-        key = ms_path
-        with self._lock:
-            entry = self._entry(key, state)
-            entry.users += 1
         read = False
         try:
             yield entry.table, state

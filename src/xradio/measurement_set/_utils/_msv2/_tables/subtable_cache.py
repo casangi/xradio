@@ -15,6 +15,9 @@ selection. With a cache active (see ``activate_subtable_cache``):
   same arguments are memoized (bounded LRU; every caller gets its own deep copy).
 - ``load_generic_table`` reads the columns of the other sub-tables with
   vectorized, bounded reads instead of one ``row()`` dict per table row.
+- ``load_generic_table`` reads a small sub-table (``SUBTABLE_SELECT_MAX_*``)
+  whole once and selects the rows of every partition (TaQL wheres of integer
+  comparisons) in memory (``read_subtable_rows``).
 
 The output is identical to the uncached reads. The MS must not change during a
 conversion.
@@ -30,7 +33,7 @@ to use (``SubtableCache(n_partitions=1)``, the cache of a direct
 ``convert_and_write_partition`` call, a copy unpickled in a worker process)
 builds them at the second request of the same value only; the first request
 reads per partition, as without cache. Their total size is bounded
-(``VALUES_MAX_TOTAL_BYTES``).
+(``VALUES_MAX_TOTAL_BYTES``). The sub-tables read whole are such values too.
 
 Sharing: the cache never holds an open casacore table (tables are opened, read
 and closed inside the builders), so it is safe to share between the threads of
@@ -84,8 +87,9 @@ MEMO_MAX_ENTRIES = 64
 MEMO_MAX_TOTAL_BYTES = 128 * 1024 * 1024
 MEMO_MAX_DATASET_BYTES = 16 * 1024 * 1024
 # Total size of the values built with get_or_build (POINTING columns, sorted
-# columns). A value that does not fit is used by the caller that built it and
-# then marked as not cached (the next callers read per partition).
+# columns, sub-tables read whole). A value that does not fit is used by the
+# caller that built it and then marked as not cached (the next callers read per
+# partition).
 VALUES_MAX_TOTAL_BYTES = 768 * 1024 * 1024
 # Unpickled caches (worker processes): idle states (no copy alive) are kept this
 # long, at most this many of them.

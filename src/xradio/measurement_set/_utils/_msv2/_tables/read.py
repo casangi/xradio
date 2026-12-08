@@ -1,4 +1,6 @@
+import collections
 import copy
+import math
 import os
 import re
 from collections.abc import Callable
@@ -38,6 +40,13 @@ from xradio.measurement_set._utils._msv2._tables.table_query import (
 CASACORE_TO_PD_TIME_CORRECTION = 3_506_716_800.0
 # Elements per read call of the vectorized sub-table loads (python-casacore #130)
 SUBTABLE_READ_MAX_ELEMS = DEFAULT_MAX_ELEMS
+# With a sub-table cache, a sub-table of at most this many rows, cells in the
+# columns read row by row and bytes of values is read whole once and the rows
+# of load_generic_table() selections are taken from it (see
+# _load_selected_rows).
+SUBTABLE_SELECT_MAX_ROWS = 4096
+SUBTABLE_SELECT_MAX_ROW_CELLS = 512
+SUBTABLE_SELECT_MAX_BYTES = 16 * 2**20
 SECS_IN_DAY = 86400
 MJD_DIF_UNIX = 40587
 
@@ -693,6 +702,12 @@ def _load_generic_table(
             f"invalid input filename to load_generic_table: {infile} table {tname}"
         )
 
+    xds = _load_selected_rows(
+        inpath, tname, infile, timecols, ignore, rename_ids, taql_where
+    )
+    if xds is not None:
+        return xds
+
     with open_table_ro(infile) as gtable:
         cc_attrs = _table_attributes(gtable, infile)
         attrs: dict[str, Any] = {"other": {"msv2": {"ctds_attrs": cc_attrs}}}
@@ -729,6 +744,20 @@ def _load_generic_table(
                 infile, tb_tool, timecols, ignore
             )
 
+    return _generic_table_xds(tname, mcoords, mvars, colnames, attrs, rename_ids)
+
+
+def _generic_table_xds(
+    tname: str,
+    mcoords: dict[str, xr.DataArray],
+    mvars: dict[str, xr.DataArray],
+    colnames: list[str],
+    attrs: dict[str, Any],
+    rename_ids: dict[str, str] | None,
+) -> xr.Dataset:
+    """The dataset of _load_generic_table() from the coordinates and variables
+    loaded from the columns ``colnames`` of table ``tname``."""
+    cc_attrs = attrs["other"]["msv2"]["ctds_attrs"]
     mvars = add_units_measures(mvars, cc_attrs)
     mcoords = add_units_measures(mcoords, cc_attrs)
 
@@ -768,6 +797,336 @@ def _load_generic_table(
     xds = xds.assign_attrs(attrs)
 
     return xds
+
+
+# A term of the TaQL where of a selection made in memory: an integer comparison
+# (decimal int64 values) of ROWID() or of a column named *_ID (as no TaQL
+# keyword is), as in " where (ROWID() IN [0,2])" or " where (ANTENNA_ID IN
+# [0,2]) AND (SPECTRAL_WINDOW_ID = 1)".
+_TAQL_INT = r"-?(?:0|[1-9]\d{0,17})"
+_TAQL_WHERE_TERM = re.compile(
+    rf"(ROWID\(\)|[A-Za-z_]\w*_ID)\s*"
+    rf"(?:=\s*({_TAQL_INT})|\bIN\s*\[\s*({_TAQL_INT}(?:\s*,\s*{_TAQL_INT})*)\s*\])",
+    flags=re.ASCII,
+)
+
+
+def parse_taql_where(taql_where: str | None) -> list[tuple[str, np.ndarray]] | None:
+    """
+    The terms of a TaQL where made of integer comparisons joined with AND.
+
+    Parameters
+    ----------
+    taql_where : str | None
+        TaQL where of load_generic_table()
+
+    Returns
+    -------
+    list[tuple[str, np.ndarray]] | None
+        (``"ROWID()"`` or a column named ``*_ID``, values), for every term: a
+        row is selected if the value of every column is in its values. []
+        without where, None if ``taql_where`` is not of this form (in
+        printable ASCII).
+    """
+    if taql_where is None:
+        return []
+    match = re.fullmatch(r" *(?:where +([ -~]*?) *)?", taql_where, re.IGNORECASE)
+    if match is None:
+        return None
+    if match.group(1) is None:
+        return []
+    terms = []
+    for term in re.split(r" +AND +", match.group(1)):
+        if term.startswith("(") and term.endswith(")"):
+            term = term[1:-1].strip()
+        term_match = _TAQL_WHERE_TERM.fullmatch(term)
+        if term_match is None:
+            return None
+        col, value, values = term_match.groups()
+        terms.append((col, np.array([int(v) for v in (values or value).split(",")])))
+    return terms
+
+
+class SubtableRows:
+    """
+    A sub-table read whole, as load_generic_cols_vectorized() reads a selection,
+    to select rows from it (see _load_selected_rows).
+
+    ``columns`` has, by loadable column: its values stacked, the values of a
+    scalar string column (a list: their stack has the itemsize of the longest
+    selected value), or None for a column read with tables.row() (its cells in
+    ``trows``). An empty table has only ``cc_attrs`` (and ``nrows``).
+    """
+
+    def __init__(
+        self,
+        cc_attrs: dict[str, Any],
+        nrows: int,
+        colnames: list[str] | None = None,
+        col_types: dict[str, str] | None = None,
+        columns: dict[str, np.ndarray | list | None] | None = None,
+        trows: list[dict] | None = None,
+    ) -> None:
+        self.cc_attrs = cc_attrs
+        self.nrows = nrows
+        self.colnames = colnames
+        self.col_types = col_types
+        self.columns = columns
+        self.trows = trows
+        # memory held (approximately: strings, cells of trows)
+        self.nbytes = sum(map(_column_nbytes, (columns or {}).values())) + sum(
+            getattr(cell, "nbytes", 8) for row in trows or [] for cell in row.values()
+        )
+
+
+def _column_nbytes(data: np.ndarray | list | None) -> int:
+    """Memory held by a column of SubtableRows (4 bytes per string character)."""
+    if data is None:
+        return 0
+    if isinstance(data, np.ndarray):
+        return data.nbytes
+    return 4 * sum(map(len, data))
+
+
+def read_subtable_rows(infile: str, ignore: list[str]) -> SubtableRows | None:
+    """
+    A sub-table read whole for the row selections of load_generic_table().
+
+    Parameters
+    ----------
+    infile : str
+        path of the table
+    ignore : list[str]
+        columns not loaded
+
+    Returns
+    -------
+    SubtableRows | None
+        None (the selections are read with TaQL) for a table of more rows,
+        cells read row by row or bytes than SUBTABLE_SELECT_MAX_ROWS /
+        _MAX_ROW_CELLS / _MAX_BYTES (known before any value is read, see
+        _subtable_row_cols, but for some bytes), a table that looks like a
+        MeasurementSet, a POINTING table with rows (load_generic_table() may
+        read it by column), and a table that cannot be read whole.
+    """
+    try:
+        with open_table_ro(infile) as gtable:
+            cc_attrs = _table_attributes(gtable, infile)
+            if is_nested_ms({"other": {"msv2": {"ctds_attrs": cc_attrs}}}):
+                return None
+            nrows = gtable.nrows()
+            if nrows == 0:
+                return SubtableRows(cc_attrs, nrows)
+            if nrows > SUBTABLE_SELECT_MAX_ROWS or infile.endswith("POINTING"):
+                return None
+            with open_query(
+                gtable, "select *, !~p/SOURCE_MODEL/ from $gtable"
+            ) as tb_tool:
+                colnames = tb_tool.colnames()
+                col_types = find_loadable_cols(tb_tool, ignore)
+                storage_managers = {
+                    col: dm_info["TYPE"]
+                    for dm_info in tb_tool.getdminfo().values()
+                    for col in dm_info["COLUMNS"]
+                }
+                row_cols = _subtable_row_cols(
+                    tb_tool, col_types, storage_managers, nrows
+                )
+                if row_cols is None:
+                    return None
+                columns = {}
+                for col, col_type in col_types.items():
+                    if col in row_cols:
+                        columns[col] = None
+                    elif col_type == "string" and tb_tool.isscalarcol(col):
+                        columns[col] = getcol_string_values(
+                            tb_tool, col, np.arange(nrows)
+                        )
+                    else:
+                        columns[col] = getcol_as_tablerow_stack(
+                            tb_tool, col, col_type, storage_managers.get(col)
+                        )
+                        if columns[col] is None:
+                            row_cols.append(col)
+                            if nrows * len(row_cols) > SUBTABLE_SELECT_MAX_ROW_CELLS:
+                                return None
+                trows = tb_tool.row(row_cols)[:] if row_cols else None
+    except Exception:
+        # read with TaQL (which meets the errors of the rows it selects)
+        return None
+    table_rows = SubtableRows(cc_attrs, nrows, colnames, col_types, columns, trows)
+    return table_rows if table_rows.nbytes <= SUBTABLE_SELECT_MAX_BYTES else None
+
+
+def _subtable_row_cols(
+    tb_tool: tables.table,
+    col_types: dict[str, str],
+    storage_managers: dict[str, str],
+    nrows: int,
+) -> list[str] | None:
+    """
+    The loadable columns of a table that read_subtable_rows() reads row by row
+    (tables.row()), or None for a table of more cells read so or bytes than
+    SUBTABLE_SELECT_MAX_ROW_CELLS / _MAX_BYTES, known without reading values:
+    from the column descriptions, then (if the table is within the limits)
+    from the shapes of the cells of the arrays of variable shape.
+
+    Cells are read row by row where getcol_as_tablerow_stack() does not stack
+    them: arrays of strings, of other storage managers than StandardStMan
+    and IncrementalStMan, of cells of different shapes or undefined cells,
+    and scalars of other value types. The bytes counted here leave out those
+    of strings, of undefined cells and of other storage managers: those are
+    counted once read.
+    """
+    table_desc = tb_tool.getdesc()
+    row_cols, var_shape_cols, nbytes = [], [], 0
+
+    def over_limits() -> bool:
+        return (
+            nrows * len(row_cols) > SUBTABLE_SELECT_MAX_ROW_CELLS
+            or nbytes > SUBTABLE_SELECT_MAX_BYTES
+        )
+
+    for col, col_type in col_types.items():
+        dtype = _TABLEROW_SCALAR_STACK_DTYPES.get(col_type)
+        desc = table_desc[col]
+        if tb_tool.isscalarcol(col):
+            if dtype is not None:
+                nbytes += nrows * dtype.itemsize
+            elif col_type != "string":
+                row_cols.append(col)
+        elif (
+            dtype is None
+            or storage_managers.get(col) not in _GETCOL_ARRAY_STORAGE_MANAGERS
+        ):
+            row_cols.append(col)
+        elif desc.get("option", 0) & 4 and len(desc.get("shape", [])):  # FixedShape
+            itemsize = CASACORE_TO_NUMPY_DTYPE.get(col_type, dtype).itemsize
+            nbytes += nrows * math.prod(desc["shape"]) * itemsize
+        else:
+            var_shape_cols.append(col)
+    if over_limits():
+        return None
+    for col in var_shape_cols:
+        try:
+            shapes = collections.Counter(tb_tool.getcolshapestring(col))
+        except Exception:
+            # an undefined cell
+            row_cols.append(col)
+        else:
+            col_type = col_types[col]
+            itemsize = CASACORE_TO_NUMPY_DTYPE.get(
+                col_type, _TABLEROW_SCALAR_STACK_DTYPES[col_type]
+            ).itemsize
+            nbytes += itemsize * sum(
+                n * math.prod(parse_shape_string(shape)) for shape, n in shapes.items()
+            )
+            if len(shapes) > 1:
+                row_cols.append(col)
+        if over_limits():
+            return None
+    return row_cols
+
+
+def _load_selected_rows(
+    inpath: str,
+    tname: str,
+    infile: str,
+    timecols: list[str],
+    ignore: list[str],
+    rename_ids: dict[str, str] | None,
+    taql_where: str | None,
+) -> xr.Dataset | None:
+    """
+    _load_generic_table() with an active sub-table cache: the rows of
+    ``taql_where`` selected from the table read whole once per cache (see
+    read_subtable_rows). The dataset is the one the TaQL selection gives: the
+    columns read row by row are stacked and padded from the selected cells,
+    the string columns stacked from the selected values.
+
+    Returns
+    -------
+    xr.Dataset | None
+        None if the rows are to be read with TaQL (no cache, a where that
+        parse_taql_where() does not parse, WEATHER (whose ANTENNA_ID can come
+        from the selection's NS_WX_STATION_ID), a table that is not read whole).
+    """
+    subtable_cache = active_subtable_cache()
+    if subtable_cache is None or infile.endswith("WEATHER"):
+        return None
+    terms = parse_taql_where(taql_where)
+    if terms is None:
+        return None
+    table_rows = subtable_cache.get_or_build(
+        ("subtable_rows", infile, tuple(ignore)),
+        lambda: read_subtable_rows(infile, ignore),
+        amortized=True,
+    )
+    if table_rows is None:
+        return None
+
+    if table_rows.nrows == 0:
+        rows = None
+    else:
+        rows = _where_rows(table_rows, terms)
+        if rows is None:
+            return None
+    subtable_cache.count("rows_selected")
+    attrs = {"other": {"msv2": {"ctds_attrs": copy.deepcopy(table_rows.cc_attrs)}}}
+    if rows is None:
+        xradio_logger().debug(f"table is empty: {inpath} {tname}")
+        return xr.Dataset(attrs=attrs)
+    if len(rows) == 0:
+        xradio_logger().debug(
+            f"table query is empty: {inpath} {tname}, with where {taql_where}"
+        )
+        return xr.Dataset(attrs=attrs)
+
+    trows = table_rows.trows and [table_rows.trows[row] for row in rows]
+    mcoords, mvars = {}, {}
+    for col, data in table_rows.columns.items():
+        if data is None:
+            data = stack_tablerow_column(infile, col, table_rows.col_types[col], trows)
+        elif isinstance(data, list):
+            data = np.stack([data[row] for row in rows])
+        else:
+            data = data[rows]
+        if data is None or len(data) == 0:
+            continue
+
+        # (the table is only used for WEATHER, never read whole)
+        array_type, array_data = raw_col_data_to_coords_vars(
+            infile, None, col, data, timecols
+        )
+        if array_type == "coord":
+            mcoords[col] = array_data
+        elif array_type == "data_var":
+            mvars[col] = array_data
+
+    return _generic_table_xds(
+        tname, mcoords, mvars, table_rows.colnames, attrs, rename_ids
+    )
+
+
+def _where_rows(
+    table_rows: SubtableRows, terms: list[tuple[str, np.ndarray]]
+) -> np.ndarray | None:
+    """The rows (ascending) of ``table_rows`` that match every term of a
+    parse_taql_where() result, or None if a column is not one of integers."""
+    mask = np.ones(table_rows.nrows, dtype=bool)
+    for col, values in terms:
+        if col == "ROWID()":
+            col_values = np.arange(table_rows.nrows)
+        else:
+            col_values = table_rows.columns.get(col)
+            if not (
+                isinstance(col_values, np.ndarray)
+                and col_values.ndim == 1
+                and col_values.dtype.kind in "iu"
+            ):
+                return None
+        mask &= np.isin(col_values, values)
+    return np.flatnonzero(mask)
 
 
 def load_cols_into_coords_data_vars(
@@ -972,6 +1331,17 @@ _TABLEROW_SCALAR_STACK_DTYPES = {
 _GETCOL_ARRAY_STORAGE_MANAGERS = ("StandardStMan", "IncrementalStMan")
 
 
+def getcol_string_values(
+    tb_tool: tables.table, col: str, rows: np.ndarray
+) -> list[str]:
+    """The values of ``rows`` (sorted) of a scalar string column, as getcol()
+    returns them, read with calls of at most SUBTABLE_READ_MAX_ELEMS values."""
+    values = []
+    for part in getcol_chunks(tb_tool, col, rows, (), SUBTABLE_READ_MAX_ELEMS):
+        values.extend(part)
+    return values
+
+
 def getcol_as_tablerow_stack(
     tb_tool: tables.table, col: str, col_type: str, storage_manager: str | None
 ) -> np.ndarray | None:
@@ -1016,10 +1386,7 @@ def getcol_as_tablerow_stack(
         rows = np.arange(tb_tool.nrows())
         if tb_tool.isscalarcol(col):
             if col_type == "string":
-                values = []
-                for part in getcol_chunks(tb_tool, col, rows, (), max_elems):
-                    values.extend(part)
-                return np.stack(values)
+                return np.stack(getcol_string_values(tb_tool, col, rows))
             dtype = _TABLEROW_SCALAR_STACK_DTYPES.get(col_type)
             if dtype is None:
                 return None

@@ -66,6 +66,8 @@ Opening reads no value of their MAIN columns: a variable's dtype is that of its 
 cell of the partition's first row that the converter reads (only a column of another value type than boolean, integer,
 float or complex has that cell read; the ``CORRECTED_DATA`` and ``MODEL_DATA`` of single-dish data give the type of
 their real part, which is what they hold).
+When two or more partitions are opened, small sub-tables (such as ANTENNA, FIELD and SOURCE; not WEATHER or POINTING)
+are read once per open, as by the converter, and every partition selects its rows from them in memory.
 Cells without a MAIN row are NaN, and their ``FLAG`` is False, as in the converted processing set. The
 ``pointing_xds`` is lazy too, whatever the size of the POINTING table: opening reads its ``TIME`` and ``ANTENNA_ID``
 columns, the shapes (not the values) of the cells of its array columns (scanned by the first open in a process, see

@@ -1302,6 +1302,321 @@ def test_load_generic_table_memoized(ms_minimal_required):
 
 
 @pytest.mark.parametrize(
+    "taql_where, expected",
+    [
+        (None, []),
+        ("  ", []),
+        (" where ROWID() = 2", [("ROWID()", [2])]),
+        ("where (ROWID() IN [0,2,3])", [("ROWID()", [0, 2, 3])]),
+        (
+            " WHERE (ANTENNA_ID IN [1, -1]) AND (SPECTRAL_WINDOW_ID = 0)",
+            [("ANTENNA_ID", [1, -1]), ("SPECTRAL_WINDOW_ID", [0])],
+        ),
+        (" where TIME > 3", None),
+        (" where (TIME BETWEEN 1 AND 2)", None),
+        (" where (ROWID() IN [1]", None),
+        (" where (ANTENNA_ID IN [1]) OR (FEED_ID = 0)", None),
+        (" where ANTENNA_ID IN []", None),
+        ("orderby TIME", None),
+        (" where ROWID() = 010", None),  # only decimal literals
+        (" where ROWID() = 1234567890123456789", None),  # not always an int64
+        (" where ROWID() = ٣", None),  # only ASCII digits
+        (" where\tROWID() = 1", None),  # only spaces
+        (" where ANTENNA_ID=-1", [("ANTENNA_ID", [-1])]),
+        (" where ROWID()IN [1]", [("ROWID()", [1])]),
+        (" where (S_SHORT IN [1])", None),  # only ROWID() and *_ID columns
+        (" where ASC = 1", None),  # (a TaQL keyword)
+        (" where XIN[1]", None),  # (TaQL: the cell element of XIN)
+        (" where ANTENNA_IDIN [1]", None),
+    ],
+)
+def test_parse_taql_where(taql_where, expected):
+    from xradio.measurement_set._utils._msv2._tables.read import parse_taql_where
+
+    terms = parse_taql_where(taql_where)
+    if expected is None:
+        assert terms is None
+    else:
+        assert [(col, values.tolist()) for col, values in terms] == expected
+
+
+def _load_selected_and_with_taql(monkeypatch, path, tname, **kwargs):
+    """load_generic_table with a cache of two partitions: rows selected in
+    memory (and how many selections were), and read with TaQL."""
+    from xradio.measurement_set._utils._msv2._tables import read as read_module
+    from xradio.measurement_set._utils._msv2._tables.subtable_cache import (
+        SubtableCache,
+        activate_subtable_cache,
+    )
+
+    def load():
+        cache = SubtableCache(n_partitions=2)
+        with activate_subtable_cache(cache):
+            try:
+                xds = read_module.load_generic_table(path, tname, **kwargs)
+            except Exception as exc:
+                xds = f"{type(exc).__name__}: {exc}"
+        return xds, cache.stats["rows_selected"]
+
+    selected = load()
+    with monkeypatch.context() as patch:
+        patch.setattr(read_module, "parse_taql_where", lambda taql_where: None)
+        with_taql = load()
+    assert with_taql[1] == 0
+    return selected, with_taql[0]
+
+
+@pytest.mark.parametrize("ignore", [[], ["S_UCHAR", "A_STRING"]])
+@pytest.mark.parametrize(
+    "taql_where",
+    [
+        None,
+        " where ROWID() = 5",
+        " where ROWID() = 40",  # no row
+        " where (ROWID() IN [0,4,8])",  # S_STRING values of one length
+        " where (ROWID() IN [7,1,3,3])",
+        " where (ROWID() IN [0,3])",  # A_VAR cells of one shape
+        " where (ROWID() IN [1,2,3])",  # A_UNDEF cells all defined
+        "WHERE (ANTENNA_ID IN [1,2]) AND (ROWID() IN [1,2,4,5,7])",
+        " where (ANTENNA_ID = 7)",  # no row
+    ],
+)
+def test_load_generic_table_selects_rows_in_memory(
+    generic_cols_table, taql_where, ignore, monkeypatch
+):
+    """
+    With a sub-table cache, the rows of a selection are taken from the table
+    read whole: the dataset of the TaQL selection (string itemsizes, padding
+    and undefined cells of the selected rows, dtypes, attrs).
+    """
+    import os
+
+    path, name = os.path.split(generic_cols_table)
+    (actual, n_selected), expected = _load_selected_and_with_taql(
+        monkeypatch, path, name, timecols=["TIME"], ignore=ignore, taql_where=taql_where
+    )
+    assert n_selected == 1
+    _assert_xds_bit_identical(expected, actual)
+
+
+@pytest.mark.parametrize(
+    "taql_where, ignore",
+    [
+        (" where (ANTENNA_ID IN [1])", ["ANTENNA_ID"]),  # column not loaded
+        (" where (S_FLOAT = 1)", []),  # not a column named *_ID
+        (" where (S_BOOL = 1)", []),  # (a TaQL error)
+        (" where (TIME > 5e9)", []),  # not parsed
+    ],
+)
+def test_load_generic_table_selection_with_taql(
+    generic_cols_table, taql_where, ignore, monkeypatch
+):
+    """Selections that cannot be made in memory are read with TaQL."""
+    import os
+
+    path, name = os.path.split(generic_cols_table)
+    (actual, n_selected), expected = _load_selected_and_with_taql(
+        monkeypatch, path, name, ignore=ignore, taql_where=taql_where
+    )
+    assert n_selected == 0
+    if isinstance(expected, str):
+        assert actual == expected
+    else:
+        _assert_xds_bit_identical(expected, actual)
+
+
+@pytest.mark.parametrize("ms_fixture", ["ms_minimal_required", "ms_minimal_misbehaved"])
+def test_load_generic_table_selected_rows_identical(ms_fixture, request, monkeypatch):
+    """The selections of every sub-table of the generated MSs are the same in
+    memory as with TaQL."""
+    import os
+
+    from xradio.measurement_set._utils._msv2._tables.table_query import open_table_ro
+    from xradio.measurement_set._utils._msv2.subtables import subt_rename_ids
+
+    fname = request.getfixturevalue(ms_fixture).fname
+    tnames = sorted(
+        str(p.parent.relative_to(fname)) for p in Path(fname).glob("*/table.dat")
+    )
+    n_selected = 0
+    for tname in tnames:
+        with open_table_ro(os.path.join(fname, tname)) as tb_tool:
+            nrows = tb_tool.nrows()
+            has_antenna_id = "ANTENNA_ID" in tb_tool.colnames()
+        wheres = [
+            None,
+            " where ROWID() = 0",
+            f" where (ROWID() IN [{','.join(map(str, range(0, nrows, 2)))}])",
+        ]
+        if has_antenna_id:
+            wheres.append(" where (ANTENNA_ID IN [0,2])")
+        for taql_where in wheres:
+            (actual, selected), expected = _load_selected_and_with_taql(
+                monkeypatch,
+                fname,
+                tname,
+                timecols=["TIME"],
+                rename_ids=subt_rename_ids.get(tname),
+                taql_where=taql_where,
+            )
+            n_selected += selected
+            if isinstance(expected, str):
+                assert actual == expected, (tname, taql_where)
+            else:
+                _assert_xds_bit_identical(expected, actual)
+    assert n_selected > len(tnames)
+
+
+def test_read_subtable_rows_bounds(
+    generic_cols_table, ms_minimal_required, monkeypatch
+):
+    """Tables read whole for selections: not too many rows, bytes or cells read
+    row by row (known before any value is read, but for strings), neither
+    MS-like nor POINTING tables with rows; an empty table."""
+    import os
+
+    from xradio.measurement_set._utils._msv2._tables import read as read_module
+    from xradio.measurement_set._utils._msv2._tables.table_query import open_table_ro
+
+    stack, stacked = read_module.getcol_as_tablerow_stack, []
+    monkeypatch.setattr(
+        read_module,
+        "getcol_as_tablerow_stack",
+        lambda tb_tool, col, *args: stacked.append(col) or stack(tb_tool, col, *args),
+    )
+    table_rows = read_module.read_subtable_rows(generic_cols_table, [])
+    assert table_rows.nrows == 12 and table_rows.nbytes > 0
+    assert isinstance(table_rows.columns["S_STRING"], list)
+    row_cols = {"A_VAR", "A_UNDEF", "A_STRING", "A_TSM"}
+    assert {col for col, data in table_rows.columns.items() if data is None} == row_cols
+    assert [set(row) for row in table_rows.trows] == [row_cols] * 12
+    assert stacked and not row_cols & set(stacked)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(read_module, "SUBTABLE_SELECT_MAX_BYTES", table_rows.nbytes)
+        assert read_module.read_subtable_rows(generic_cols_table, []) is not None
+        patch.setattr(read_module, "SUBTABLE_SELECT_MAX_BYTES", table_rows.nbytes - 1)
+        assert read_module.read_subtable_rows(generic_cols_table, []) is None
+        stacked.clear()
+        patch.setattr(read_module, "SUBTABLE_SELECT_MAX_BYTES", 1)
+        assert read_module.read_subtable_rows(generic_cols_table, []) is None
+        assert stacked == []
+
+    monkeypatch.setattr(read_module, "SUBTABLE_SELECT_MAX_ROW_CELLS", 4 * 12)
+    assert read_module.read_subtable_rows(generic_cols_table, []) is not None
+    stacked.clear()
+    monkeypatch.setattr(read_module, "SUBTABLE_SELECT_MAX_ROW_CELLS", 4 * 12 - 1)
+    assert read_module.read_subtable_rows(generic_cols_table, []) is None
+    assert stacked == []
+    assert read_module.read_subtable_rows(generic_cols_table, ["A_VAR"]) is not None
+    with monkeypatch.context() as patch:
+        # a column read row by row although its cells are of one shape
+        patch.setattr(
+            read_module,
+            "getcol_as_tablerow_stack",
+            lambda tb_tool, col, *args: (
+                None if col == "A_FIXED" else stack(tb_tool, col, *args)
+            ),
+        )
+        assert read_module.read_subtable_rows(generic_cols_table, ["A_VAR"]) is None
+        table_rows = read_module.read_subtable_rows(
+            generic_cols_table, ["A_VAR", "A_UNDEF"]
+        )
+        assert table_rows.columns["A_FIXED"] is None
+        assert [set(row) for row in table_rows.trows] == [
+            {"A_STRING", "A_TSM", "A_FIXED"}
+        ] * 12
+    monkeypatch.setattr(read_module, "SUBTABLE_SELECT_MAX_ROWS", 11)
+    assert read_module.read_subtable_rows(generic_cols_table, ["A_VAR"]) is None
+
+    fname = ms_minimal_required.fname
+    with monkeypatch.context() as patch:
+        for limit in ["ROWS", "ROW_CELLS", "BYTES"]:
+            patch.setattr(read_module, f"SUBTABLE_SELECT_MAX_{limit}", 2**40)
+        stacked.clear()
+        assert read_module.read_subtable_rows(fname, []) is None  # looks like an MS
+        assert stacked == []
+    with open_table_ro(os.path.join(fname, "POINTING")) as tb_tool:
+        assert tb_tool.nrows() > 0
+    assert read_module.read_subtable_rows(os.path.join(fname, "POINTING"), []) is None
+    empty = read_module.read_subtable_rows(os.path.join(fname, "FLAG_CMD"), [])
+    assert empty.nrows == 0 and empty.columns is None
+    assert empty.cc_attrs == read_module.extract_table_attributes(
+        os.path.join(fname, "FLAG_CMD")
+    )
+
+
+def test_selected_rows_of_a_cache(generic_cols_table, monkeypatch):
+    """
+    A table is read whole once per cache and ignored columns (with one
+    partition, at its second load), and every selection gets values and
+    attrs of its own; a table that cannot be read whole is read with TaQL.
+    """
+    import os
+
+    from xradio.measurement_set._utils._msv2._tables import read as read_module
+    from xradio.measurement_set._utils._msv2._tables.subtable_cache import (
+        SubtableCache,
+        activate_subtable_cache,
+    )
+
+    path, name = os.path.split(generic_cols_table)
+
+    def load(cache, ignore=()):
+        with activate_subtable_cache(cache):
+            return read_module.load_generic_table(
+                path, name, timecols=["TIME"], ignore=list(ignore)
+            )
+
+    with monkeypatch.context() as patch:
+        patch.setattr(read_module, "parse_taql_where", lambda taql_where: None)
+        expected = {
+            ignore: load(SubtableCache(n_partitions=2), ignore)
+            for ignore in [(), ("S_STRING",)]
+        }
+
+    cache = SubtableCache(n_partitions=2)
+    first = load(cache)
+    first["S_FLOAT"].values[:] = 0
+    first.attrs["other"]["msv2"]["ctds_attrs"].clear()
+    _assert_xds_bit_identical(expected[()], load(cache))
+    _assert_xds_bit_identical(expected[("S_STRING",)], load(cache, ("S_STRING",)))
+    assert cache.stats["rows_selected"] == 3 and cache.stats["value_builds"] == 2
+
+    cache = SubtableCache(n_partitions=1)
+    for n_selected in [0, 1]:
+        _assert_xds_bit_identical(expected[()], load(cache))
+        assert cache.stats["rows_selected"] == n_selected
+    assert cache.stats["value_deferred"] == 1
+
+    def cannot_read(*args):
+        raise RuntimeError("cannot read")
+
+    monkeypatch.setattr(read_module, "_subtable_row_cols", cannot_read)
+    cache = SubtableCache(n_partitions=2)
+    _assert_xds_bit_identical(expected[()], load(cache))
+    assert cache.stats["rows_selected"] == 0
+
+
+def test_where_rows():
+    """The rows that match every term, None for a column not of integers."""
+    from xradio.measurement_set._utils._msv2._tables.read import (
+        SubtableRows,
+        _where_rows,
+    )
+
+    table_rows = SubtableRows(
+        {},
+        4,
+        columns={"A_ID": np.array([0, 1, 1, 2]), "F_ID": np.zeros(4), "R_ID": None},
+    )
+    terms = [("A_ID", np.array([1, 2])), ("ROWID()", np.array([0, 2, 3]))]
+    assert _where_rows(table_rows, terms).tolist() == [2, 3]
+    for col in ["F_ID", "R_ID", "X_ID"]:
+        assert _where_rows(table_rows, [(col, np.array([0]))]) is None
+
+
+@pytest.mark.parametrize(
     "min_max",
     [(0, 1e10), (4.8e9, 4.8e9), (1e9, 2e9), (6e9, 7e9), (5e9 + 2, 5e9 + 6.1)],
 )

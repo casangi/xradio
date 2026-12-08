@@ -30,6 +30,7 @@ from xradio.measurement_set._utils._msv2.backend_arrays import (
     apply_outer_post,
     index_token,
     normalize_outer_key,
+    repeat_channels,
 )
 from xradio.measurement_set._utils._msv2.backend_errors import (
     MSv2ChangedError,
@@ -593,6 +594,140 @@ def test_values_equal_the_converter_reads(backend_ms, variant, idx):
         assert lazy["WEIGHT_CORRECTED"]._data.array.col == "WEIGHT"
 
 
+@pytest.mark.parametrize("scheduler", ["threads", "synchronous"])
+@pytest.mark.parametrize(
+    "chunks",
+    [{"frequency": 3, "polarization": 1}, {"frequency": 5, "time": 7}],
+)
+def test_repeated_weights_read_once_per_block(ms_copy, monkeypatch, chunks, scheduler):
+    """
+    A weight repeated along frequency (WEIGHT from SIGMA, WEIGHT_CORRECTED
+    from WEIGHT) gives the values the converter reads, bit for bit, in dask
+    chunks of channels and polarizations: its cells are read and converted
+    for one channel, with arcae once per block of times for all its chunks
+    (SHARED_BANDS, none left once all are taken), else once per chunk. A
+    read returns a writable array of the selected channels.
+    """
+    msname = ms_copy("dense")
+    rng = np.random.default_rng(0)
+    _update_main(
+        msname, "SIGMA", lambda v: (rng.random(v.shape) + 0.05).astype(v.dtype)
+    )
+    lazy, reference, _ = lazy_and_reference(msname, 2)
+    assert (reference["WEIGHT"].values != 1).any()  # (1 / SIGMA**2)
+    reads = []
+    read_grid = backend_arrays.read_grid
+
+    def spy(table, col, plan, shape, *args, transform, **kwargs):
+        def converted(grid):
+            values = transform(grid)
+            reads.append((col, shape[2:], values.shape[2:]))
+            return values
+
+        return read_grid(table, col, plan, shape, *args, transform=converted, **kwargs)
+
+    monkeypatch.setattr(backend_arrays, "read_grid", spy)
+    for name, col in (("WEIGHT", "SIGMA"), ("WEIGHT_CORRECTED", "WEIGHT")):
+        reads.clear()
+        array = lazy[name]._data.array
+        assert array.repeated and array.col == col
+        chunked = lazy[name].chunk(chunks)
+        with dask.config.set(scheduler=scheduler, num_workers=4):
+            got = chunked.values
+        assert_same_values(got, reference[name].values, f"{name} {chunks}")
+        assert set(reads) == {(col, array.cell_shape, (1,) + array.cell_shape)}, name
+        n_chunks = [len(c) for c in chunked.chunks]
+        expected = n_chunks[0] if BACKEND == "arcae" else np.prod(n_chunks)
+        assert len(reads) == expected, name
+        assert len(backend_arrays.SHARED_BANDS) == 0, name
+        assert not backend_arrays.SHARED_BANDS._left, name
+    key = xr.core.indexing.BasicIndexer(
+        (slice(2, 5), slice(None), slice(3, 12), slice(1, 2))
+    )
+    for name in ("WEIGHT", "WEIGHT_CORRECTED"):
+        values = lazy[name]._data.array[key]
+        assert values.shape == (3, 10, 9, 1) and values.flags.writeable
+        assert_same_values(values, reference[name].values[2:5, :, 3:12, 1:2], name)
+
+
+def test_repeated_arrays_have_the_shape_of_their_cells(backend_ms):
+    """A repeated array has the shape (time, baseline, frequency, pol) of
+    its cells (pol) repeated along frequency."""
+    lazy, _, _ = lazy_and_reference(backend_ms("dense"), 0)
+    array = lazy["WEIGHT"]._data.array
+    args = (array.index, array.col, array.name)
+    for shape in (array.shape[:3] + (3,), array.shape[:3]):
+        with pytest.raises(ValueError, match="repeated along frequency"):
+            MSv2MainColumnArray(
+                *args, shape, array.dtype, array.grid_dtype, (2,), repeated=True
+            )
+
+
+def test_repeated_weights_shared_only_with_a_bound_and_few_channels(
+    backend_ms, monkeypatch
+):
+    """The cells of a repeated weight are not shared (SHARED_BANDS) by the
+    reads of some of its channels or polarizations with the bound 0, nor in
+    blocks of fewer rows than the array has channels (a band's flags of the
+    values no read needed yet, one per channel and polarization, would
+    outweigh its values): every read converts its own."""
+    lazy, reference, _ = lazy_and_reference(backend_ms("dense"), 2)
+    claims = []
+    claim = backend_arrays._SharedBands.claim
+
+    def spy(self, key, *args):
+        claims.append(key)
+        return claim(self, key, *args)
+
+    monkeypatch.setattr(backend_arrays._SharedBands, "claim", spy)
+    array = lazy["WEIGHT"]._data.array
+    key = xr.core.indexing.BasicIndexer(
+        (slice(2, 5), slice(None), slice(3, 12), slice(1, 2))
+    )
+    with monkeypatch.context() as patch:
+        patch.setattr(backend_arrays.SHARED_BANDS, "max_bytes", 0)
+        values = array[key]
+    assert_same_values(values, reference["WEIGHT"].values[2:5, :, 3:12, 1:2], "WEIGHT")
+    assert claims == []
+    one = reference["WEIGHT"].values[:, :, :1]
+    # (as many channels as rows in a block of one time and 10 baselines: shared)
+    for n_chan, shared in ((10, BACKEND == "arcae"), (11, False)):
+        claims.clear()
+        wide = MSv2MainColumnArray(
+            array.index,
+            array.col,
+            array.name,
+            array.shape[:2] + (n_chan,) + array.shape[3:],
+            array.dtype,
+            array.grid_dtype,
+            array.cell_shape,
+            array.transform,
+            repeated=True,
+        )
+        for t in range(3):
+            key = xr.core.indexing.BasicIndexer(
+                (slice(t, t + 1), slice(None), slice(0, 3), slice(None))
+            )
+            expected = np.repeat(one[t : t + 1], 3, axis=2)
+            assert_same_values(wide[key], expected, f"WEIGHT {n_chan}")
+        assert len(claims) == (3 if shared else 0), n_chan
+
+
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+@pytest.mark.parametrize("n_pol", [1, 2, 3, 4])
+def test_repeat_channels(dtype, n_pol):
+    """repeat_channels gives the values of np.repeat along the channels, bit
+    for bit (NaN included), in a new writable C-contiguous array, for cells
+    of any size (items of 4 to 32 bytes) and non-contiguous input."""
+    one = reference_values((4, 3, 1, 2 * n_pol), dtype)[..., ::2]
+    one[0, 1, 0, 0] = np.nan
+    got = repeat_channels(one, 5)
+    expected = np.repeat(one, 5, axis=2)
+    assert got.dtype == dtype and got.shape == expected.shape
+    assert got.flags.c_contiguous and got.flags.writeable
+    assert got.tobytes() == expected.tobytes()
+
+
 def test_reads_hold_bounded_time_sub_blocks(backend_ms, monkeypatch):
     """A block is read in time sub-blocks of whole cells of at most
     SUB_BLOCK_BYTES (at least one time), with the same values."""
@@ -1076,11 +1211,11 @@ def test_shared_bands_are_taken_dropped_and_bounded(monkeypatch):
     """SHARED_BANDS: the first read that claims a band reads it, the others
     take their values once it is ready; a band is dropped once every value
     was claimed, and if its read failed. The bands kept and read hold at most
-    the bound (an array that kept bands are views of counted once): a band
-    that does not fit is not kept, unless dropping bands that no read used
-    for SHARED_BAND_IDLE_S makes room for it. Of a band not kept, the values
-    that no read claimed are recorded: kept later, it is dropped once they
-    are claimed."""
+    the bound with their flags of the values left (an array that kept bands
+    are views of counted once): a band that does not fit is not kept, unless
+    dropping bands that no read used for SHARED_BAND_IDLE_S makes room for
+    it. Of a band not kept, the values that no read claimed are recorded:
+    kept later, it is dropped once they are claimed."""
     store = backend_arrays._SharedBands(2000)
     shape, half, rest0, rest1 = (
         (4, 2),
@@ -1088,12 +1223,12 @@ def test_shared_bands_are_taken_dropped_and_bounded(monkeypatch):
         (slice(2, 4), slice(0, 1)),
         (slice(2, 4), slice(1, 2)),
     )
-    band, mine = store.claim(("a",), shape, 320, half)
-    assert mine and not band.ready.is_set() and store.nbytes == 320
+    band, mine = store.claim(("a",), shape, 320, half)  # (and 8 flags)
+    assert mine and not band.ready.is_set() and store.nbytes == 328
     assert store.claim(("a",), shape, 320, rest0) == (band, False)
     values = np.zeros((10, 4, 2), dtype=np.float32)
     store.publish(("a",), band, values)
-    assert band.ready.is_set() and band.values is values and store.nbytes == 320
+    assert band.ready.is_set() and band.values is values and store.nbytes == 328
     assert len(store) == 1
     assert store.claim(("a",), shape, 320, rest1) == (band, False)
     assert len(store) == 0 and store.nbytes == 0
@@ -1115,14 +1250,14 @@ def test_shared_bands_are_taken_dropped_and_bounded(monkeypatch):
     second, _ = store.claim(("e",), shape, 640, half)
     store.publish(("d",), first, run[:, :4])
     store.publish(("e",), second, run[:, 4:])
-    assert store.nbytes == 1280 and len(store) == 2
+    assert store.nbytes == 1296 and len(store) == 2
     # no room: not kept (its values left recorded), but for bands that no
     # read used for a while (theirs recorded)
     assert store.claim(("f",), shape, 800, half) == (None, False)
-    assert len(store) == 2 and store.nbytes == 1280 and list(store._left) == [("f",)]
+    assert len(store) == 2 and store.nbytes == 1296 and list(store._left) == [("f",)]
     monkeypatch.setattr(backend_arrays, "SHARED_BAND_IDLE_S", 0.0)
     third, mine = store.claim(("f",), shape, 800, rest0)
-    assert mine and len(store) == 1 and store.nbytes == 800
+    assert mine and len(store) == 1 and store.nbytes == 808
     assert list(store._left) == [("d",), ("e",)]
     store.publish(("f",), third, np.zeros((10, 4, 2)))
     assert store.claim(("f",), shape, 800, rest1) == (third, False)
@@ -1139,6 +1274,19 @@ def test_shared_bands_are_taken_dropped_and_bounded(monkeypatch):
     assert len(store) == 0 and store.nbytes == 0 and not store._left
     store.publish(("g",), in_flight, run[:, :4])
     assert in_flight.ready.is_set() and len(store) == 0 and store.nbytes == 0
+
+
+def test_shared_bands_record_at_most_an_eighth_of_their_bound():
+    """The values left that SHARED_BANDS records of bands not kept hold at
+    most an eighth of its bound (the oldest dropped first)."""
+    store = backend_arrays._SharedBands(800)
+    some = (slice(0, 1), slice(0, 1))
+    for key in "abcdef":  # (no room: 20 bytes of flags recorded each)
+        assert store.claim((key,), (10, 2), 900, some) == (None, False)
+    assert list(store._left) == [("b",), ("c",), ("d",), ("e",), ("f",)]
+    assert store._left_nbytes == 100
+    band, mine = store.claim(("b",), (10, 2), 100, (slice(1, 2), slice(0, 1)))
+    assert mine and band.left.sum() == 18 and store._left_nbytes == 80
 
 
 def test_shared_bands_make_room_of_bands_with_every_channel_needed():

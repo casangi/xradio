@@ -21,9 +21,11 @@ the converter's transform (TIME_CENTROID epoch, WEIGHT repeated along
 frequency, the real part of the CORRECTED_DATA and MODEL_DATA of single-dish
 data); the selected cell elements are taken afterwards in numpy. So the
 values are those the converter writes, for any key, and a read holds at most
-its result plus one sub-block. Sliced reads: of a column whose values the
-converter writes as read, or converts value by value (the real part;
-CHANNEL_SLICED_COLUMNS), and whose 2-D (chan, pol) cells are stored in
+its result plus one sub-block. A weight that the converter repeats along
+frequency (from the WEIGHT or SIGMA column) is converted for one channel and
+repeated for the selected channels only. Sliced reads: of a column whose
+values the converter writes as read, or converts value by value (the real
+part; CHANNEL_SLICED_COLUMNS), and whose 2-D (chan, pol) cells are stored in
 (pol, chan, row) tiles (``channel_tiling``, found when the MS is opened),
 python-casacore and arcae read only the selection's range of channels and
 its range of polarizations, with a bounded tile cache; the values are the
@@ -67,6 +69,7 @@ The arrays pickle to their path, runs, grouping keys and column description
 import atexit
 import collections
 import contextlib
+import functools
 import hashlib
 import json
 import os
@@ -114,7 +117,10 @@ from xradio.measurement_set._utils._msv2.backend_errors import (
     MSv2ChangedError,
     MSv2ReadError,
 )
-from xradio.measurement_set._utils._msv2.conversion import calc_indx_for_row_split
+from xradio.measurement_set._utils._msv2.conversion import (
+    calc_indx_for_row_split,
+    postprocess_main_column,
+)
 from xradio.measurement_set._utils._msv2.msv2_to_msv4_meta import (
     spectrum_fallback_columns,
 )
@@ -353,6 +359,19 @@ def take_from_block(
             block = np.take(block, selected - offset, axis=axis)
             basic.append(slice(None))
     return block[tuple(basic)]
+
+
+def repeat_channels(one: np.ndarray, n_channels: int) -> np.ndarray:
+    """The values of ``one`` (time, baseline, 1, pol) repeated along its
+    channel axis to ``n_channels`` channels, as by np.repeat: the
+    polarizations of a cell copied as one item to every channel, a copy
+    without the GIL (unlike np.repeat)."""
+    one = np.ascontiguousarray(one)
+    out = np.empty(one.shape[:2] + (n_channels,) + one.shape[3:], dtype=one.dtype)
+    nbytes = one.shape[3] * one.itemsize
+    item = np.dtype(f"u{nbytes}" if nbytes in (1, 2, 4, 8) else f"V{nbytes}")
+    out.view(item)[...] = one.view(item)
+    return out
 
 
 class MSv2BackendArray(xr.backends.BackendArray):
@@ -915,32 +934,35 @@ class _KeptMainTables:
 KEPT_MAIN = _KeptMainTables(KEPT_MAIN_MAX_TABLES)
 atexit.register(KEPT_MAIN.close_all)
 
-# The bound (MiB) of the bands of tiles that channel-sliced reads keep for
-# the reads of their other values (SHARED_BANDS), when
+# The bound (MiB) of the bands that reads keep for the reads of their other
+# values (SHARED_BANDS: bands of tiles, cells of repeated weights), when
 # XRADIO_MSV2_SHARED_BANDS_MIB is not set (0: none is kept)
 SHARED_BANDS_MIB = 256
-# Longest wait (s) of a read for a band of tiles that another read reads;
-# then it reads its own values
+# Longest wait (s) of a read for a band that another read reads; then it
+# reads its own values
 SHARED_BAND_WAIT_S = 60.0
 # A band that no read used for this long (s) is dropped (by the next read
 # that needs room, else at most as long again later)
 SHARED_BAND_IDLE_S = 10.0
 # The most bands not kept of which SHARED_BANDS records the values that no
-# read needed yet (the oldest dropped first)
+# read needed yet (the oldest dropped first; also to hold at most an eighth
+# of its bound)
 SHARED_BAND_RECORDS = 4096
 
 
 class _SharedBand:
-    """A band of tiles of SHARED_BANDS: the values of the rows of a read, its
-    channels and every polarization (None until ``ready`` is set, and if its
-    read failed); which (channel, polarization) values no read needed yet;
-    the bytes claimed for it while it is read; when a read last used it."""
+    """A band of SHARED_BANDS: the values of the rows of a read, its channels
+    (of a repeated array, one) and every polarization (None until ``ready``
+    is set, and if its read failed); which (channel, polarization) values no
+    read needed yet, and whether every channel was needed by a read; the
+    bytes claimed for it while it is read; when a read last used it."""
 
-    __slots__ = ("values", "left", "ready", "claimed", "used")
+    __slots__ = ("values", "left", "channels_needed", "ready", "claimed", "used")
 
     def __init__(self, left: np.ndarray, nbytes: int):
         self.values: np.ndarray | None = None
         self.left = left
+        self.channels_needed = not left.all(axis=1).any()
         self.ready = threading.Event()
         self.claimed = nbytes
         self.used = time.monotonic()
@@ -957,7 +979,9 @@ class _SharedBands:
     """
     Bands of tiles read whole by the channel-sliced reads of a process (with
     the arcae shim: ``MSv2MainColumnArray._read_shared``) for the reads of
-    their other values.
+    their other values; likewise the cells of arrays repeated along frequency
+    (``MSv2MainColumnArray._read_repeated``: a band of every channel and
+    polarization of ranges of times and baselines).
 
     casacore reads whole tiles, and keeps few of them for the next read of
     another range of their channels or polarizations: a cache of one tile for
@@ -967,20 +991,22 @@ class _SharedBands:
     the first read that needs part of a band reads it whole (``claim``,
     ``publish``); the others take their part, or wait while it is read. A
     band is dropped once every value was needed by a read (``claim``), and if
-    its read failed. The bands kept and read hold at most ``max_bytes`` (each
-    array that kept bands are views of counted once; 0 keeps none): a band
-    that does not fit is not kept, and the reads that need it read their own
-    values, as without the store. A band is dropped before all its values
+    its read failed. The bands kept and read, with their flags of the values
+    no read needed yet, hold at most ``max_bytes`` (each array that kept
+    bands are views of counted once; 0 keeps none): a band that does not fit
+    is not kept, and the reads that need it read their own values, as
+    without the store. A band is dropped before all its values
     were needed only to make room (the least recently used first), if no
     read used it for SHARED_BAND_IDLE_S or every channel was needed by a read
     (it waits for reads of other polarizations, which a selection of one
     polarization never makes), and by a timer once no read used it for
     SHARED_BAND_IDLE_S. Of a band not kept (no room, dropped, its read
     failed) the values that no read needed yet are recorded (at most
-    SHARED_BAND_RECORDS bands): kept later, it is dropped once the reads of
-    those values took them. Keyed by the read (its MS, the state of
-    MAIN on disk, column, rows) and the band. In a fork child, the parent's
-    bands are not used.
+    SHARED_BAND_RECORDS bands, holding at most an eighth of ``max_bytes``):
+    kept later, it is dropped once the reads of those values took them.
+    Keyed by the read (its MS, the state of MAIN on disk, column, rows) and
+    the band (of the cells of a repeated array: ranges of times and
+    baselines). In a fork child, the parent's bands are not used.
     """
 
     def __init__(self, max_bytes: int):
@@ -997,10 +1023,11 @@ class _SharedBands:
         # are views of, by id)
         self._arrays: dict[int, list[int]] = {}
         self._nbytes = 0
-        # (the values that no read needed yet of bands not kept)
+        # (the values that no read needed yet of bands not kept, and their bytes)
         self._left: collections.OrderedDict[tuple, np.ndarray] = (
             collections.OrderedDict()
         )
+        self._left_nbytes = 0
         # (the timer of the next drop of idle bands, while bands are kept)
         self._timer: threading.Timer | None = None
 
@@ -1023,16 +1050,16 @@ class _SharedBands:
         key: tuple,
         shape: tuple[int, int],
         nbytes: int,
-        taken: tuple[slice, slice],
+        taken: tuple,
     ) -> tuple[_SharedBand | None, bool]:
         """
         The band of ``key`` (``shape``: its channels and polarizations) for a
         read that needs its values ``taken`` (channels, polarizations of the
-        band), and whether that read is the first to need it: then it reads
-        it (``nbytes``) and calls ``publish``, also if the read fails; else
-        it takes its values once ``ready``. (None, False) if the band is not
-        kept, and no other read needs it or there is no room for it: the read
-        reads its own values.
+        band: slices, or outer indices made by ``np.ix_``), and whether that
+        read is the first to need it: then it reads it (``nbytes``) and calls
+        ``publish``, also if the read fails; else it takes its values once
+        ``ready``. (None, False) if the band is not kept, and no other read
+        needs it or there is no room for it: the read reads its own values.
         """
         with self._lock:
             now = time.monotonic()
@@ -1040,6 +1067,7 @@ class _SharedBands:
             if band is not None:
                 band.used = now
                 band.left[taken] = False
+                band.channels_needed = not band.left.all(axis=1).any()
                 if band.ready.is_set() and not band.left.any():
                     self._drop(key, band)
                 else:
@@ -1048,25 +1076,27 @@ class _SharedBands:
             left = self._left.pop(key, None)
             if left is None:
                 left = np.ones(shape, dtype=bool)
+            else:
+                self._left_nbytes -= left.nbytes
             left[taken] = False
             if not left.any():
                 return None, False
+            need = nbytes + left.nbytes  # (with its flags)
             for old_key, old in list(self._bands.items()):
-                if self._nbytes + nbytes <= self.max_bytes:
+                if self._nbytes + need <= self.max_bytes:
                     break
                 # (idle, or every channel was needed by a read: the band waits
                 # for reads of other polarizations, if any)
                 if old.ready.is_set() and (
-                    now - old.used >= SHARED_BAND_IDLE_S
-                    or not old.left.all(axis=1).any()
+                    now - old.used >= SHARED_BAND_IDLE_S or old.channels_needed
                 ):
                     self._drop(old_key, old)
                     self._record(old_key, old.left)
-            if self._nbytes + nbytes > self.max_bytes:
+            if self._nbytes + need > self.max_bytes:
                 self._record(key, left)
                 return None, False
             band = self._bands[key] = _SharedBand(left, nbytes)
-            self._nbytes += nbytes
+            self._nbytes += need
             return band, True
 
     def publish(self, key: tuple, band: _SharedBand, values: np.ndarray | None) -> None:
@@ -1080,6 +1110,7 @@ class _SharedBands:
             band.values = values
             if kept and (values is None or not band.left.any()):
                 del self._bands[key]
+                self._nbytes -= band.left.nbytes
                 if values is None:
                     self._record(key, band.left)
             elif kept:
@@ -1119,15 +1150,22 @@ class _SharedBands:
         """Record the values ``left`` that no read needed yet of a band not
         kept."""
         if left.any():
+            old = self._left.pop(key, None)
+            if old is not None:
+                self._left_nbytes -= old.nbytes
             self._left[key] = left
-            while len(self._left) > SHARED_BAND_RECORDS:
-                self._left.popitem(last=False)
+            self._left_nbytes += left.nbytes
+            while len(self._left) > SHARED_BAND_RECORDS or (
+                self._left_nbytes > self.max_bytes // 8
+            ):
+                self._left_nbytes -= self._left.popitem(last=False)[1].nbytes
 
     def _drop(self, key: tuple, band: _SharedBand) -> None:
         """Drop a band (if kept)."""
         if self._bands.get(key) is not band:
             return
         del self._bands[key]
+        self._nbytes -= band.left.nbytes
         if band.claimed:
             self._nbytes -= band.claimed
             band.claimed = 0
@@ -2091,6 +2129,13 @@ class MSv2MainColumnArray(MSv2BackendArray):
     and polarizations are taken in numpy afterwards from what was read, so
     the values are the same.
 
+    Repeated arrays (``repeated``): a weight that the converter repeats along
+    frequency, from the WEIGHT or SIGMA column (1-D cells of polarizations),
+    is converted for one channel (``transform``), then repeated for the
+    selected channels. With arcae, the converted cells of a range of times
+    and baselines are shared (SHARED_BANDS) by the reads of their channels
+    and polarizations (``_read_repeated``).
+
     Parameters
     ----------
     index : PartitionIndex
@@ -2110,7 +2155,8 @@ class MSv2MainColumnArray(MSv2BackendArray):
         Cell shape of the column (numpy order).
     transform : Callable | None
         The converter's conversion of the read grid (``DeferredVariable``), a
-        picklable function.
+        picklable function; of a ``repeated`` array, the conversion of one
+        channel: (time, baseline, pol) to (time, baseline, 1, pol).
     verified : bool
         Whether the storage manager vouched for every cell of the partition
         when the MS was opened (False: only a read can tell; a read of
@@ -2139,6 +2185,10 @@ class MSv2MainColumnArray(MSv2BackendArray):
     tile_all_pols : bool, optional
         Whether the column's tiles hold all the polarizations of the cells
         (``tiles_hold_all_polarizations``), by default False.
+    repeated : bool, optional
+        Whether the values are those of the cells (1-D, of polarizations)
+        converted for one channel and repeated along frequency (shape (time,
+        baseline, frequency, pol)), by default False.
     """
 
     def __init__(
@@ -2158,12 +2208,18 @@ class MSv2MainColumnArray(MSv2BackendArray):
         tile_bridge: bool = False,
         tile_dm: str = "",
         tile_all_pols: bool = False,
+        repeated: bool = False,
     ):
         super().__init__(shape, dtype)
         if self.shape[:2] != index.shape:
             raise ValueError(
                 f"{name}: shape {self.shape} does not start with the partition's "
                 f"(time, baseline) grid {index.shape}"
+            )
+        if repeated and (len(self.shape) != 4 or self.shape[3:] != tuple(cell_shape)):
+            raise ValueError(
+                f"{name}: shape {self.shape} is not that of cells of shape "
+                f"{tuple(cell_shape)} repeated along frequency"
             )
         self.index = index
         self.col = str(col)
@@ -2184,6 +2240,7 @@ class MSv2MainColumnArray(MSv2BackendArray):
         self.tile_bridge = bool(tile_bridge) and sliced
         self.tile_dm = str(tile_dm) if sliced else ""
         self.tile_all_pols = bool(tile_all_pols) and sliced
+        self.repeated = bool(repeated)
 
     @classmethod
     def from_spec(
@@ -2198,7 +2255,10 @@ class MSv2MainColumnArray(MSv2BackendArray):
         """The array of a ``stream_write.DeferredVariable`` read from a column,
         whose channel tiling (``channel_tiling``) and data manager are found
         from ``storage`` (``column_storage`` of the column when the MS is
-        opened; None: whole cells are read)."""
+        opened; None: whole cells are read). A variable constant along
+        frequency (``frequency_constant``: WEIGHT and SIGMA, which the
+        converter's postprocess_main_column repeats along frequency) is
+        ``repeated``: converted by postprocess_main_column for one channel."""
         tile_channels, tile_band_bytes, tile_bridge = 0, 0, False
         tile_all_pols = False
         if spec.col in CHANNEL_SLICED_COLUMNS:
@@ -2207,6 +2267,11 @@ class MSv2MainColumnArray(MSv2BackendArray):
             )
             tile_bridge = one_cell_shape(storage, spec.cell_shape)
             tile_all_pols = tiles_hold_all_polarizations(storage, spec.cell_shape)
+        transform = spec.transform
+        if spec.frequency_constant:
+            transform = functools.partial(
+                postprocess_main_column, spec.col, main_sizes={"frequency": 1}
+            )
         return cls(
             index,
             spec.col,
@@ -2215,7 +2280,7 @@ class MSv2MainColumnArray(MSv2BackendArray):
             dtype,
             spec.grid_dtype,
             spec.cell_shape,
-            spec.transform,
+            transform,
             spec.verified,
             node,
             tile_channels,
@@ -2223,14 +2288,17 @@ class MSv2MainColumnArray(MSv2BackendArray):
             tile_bridge,
             "" if storage is None else storage.dm_name,
             tile_all_pols,
+            spec.frequency_constant,
         )
 
     def _cell_bytes(self, ranges: tuple[tuple[int, int], ...] | None = None) -> int:
         """Bytes of one (time, baseline) cell of a sub-block: the read cell and
         the converted one (of the channel and polarization ``ranges`` of a
-        sliced read, None: whole cells)."""
+        sliced read, None: whole cells; of a ``repeated`` array, one
+        channel)."""
         read = int(np.prod(self.cell_shape, dtype=np.int64)) * self.grid_dtype.itemsize
-        converted = int(np.prod(self.shape[2:], dtype=np.int64)) * self.dtype.itemsize
+        converted_shape = self.cell_shape if self.repeated else self.shape[2:]
+        converted = int(np.prod(converted_shape, dtype=np.int64)) * self.dtype.itemsize
         if ranges is not None:
             elements = int(np.prod([b - a for a, b in ranges], dtype=np.int64))
             read = elements * self.grid_dtype.itemsize
@@ -2447,6 +2515,69 @@ class MSv2MainColumnArray(MSv2BackendArray):
                 SHARED_BANDS.publish(key(lo), band, None)
             raise
 
+    def _read_repeated(
+        self,
+        table: Any,
+        plan: _ReadPlan,
+        times: np.ndarray,
+        baselines: np.ndarray,
+        cell_selections: tuple[np.ndarray, np.ndarray],
+        share_key: tuple | None = None,
+    ) -> np.ndarray:
+        """
+        The cells of the rows of ``plan`` on the grid of ``times`` and
+        ``baselines`` of a ``repeated`` array, converted for one channel
+        (``read_grid`` with the ``transform``: (time, baseline, 1, pol)).
+        With ``share_key`` (the read's MS, state of MAIN and column), the
+        cells of ranges of times and baselines of at least as many rows as
+        the array has channels (else a band's flags of the values no read
+        needed yet, one per channel and polarization, would outweigh its
+        values) are shared (SHARED_BANDS, not 0; a band of every channel and
+        polarization) with the reads of their other channels and
+        polarizations (``cell_selections``: those of this read): the first
+        read that needs part of them reads them, the others take them, or
+        wait while they are read (at most SHARED_BAND_WAIT_S; then they read
+        their own).
+        """
+        shape = (times.size, baselines.size) + self.cell_shape
+        # (some of the channels or polarizations: other reads may need the others)
+        partial = any(
+            sel.size < n for sel, n in zip(cell_selections, self.shape[2:], strict=True)
+        )
+        key, band, mine = None, None, False
+        if (
+            share_key is not None
+            and SHARED_BANDS.max_bytes > 0
+            and partial
+            and times.size * baselines.size >= self.shape[2]
+            and is_range(times)
+            and is_range(baselines)
+        ):
+            key = share_key + (int(times[0]), times.size, int(baselines[0]), shape[1])
+            band, mine = SHARED_BANDS.claim(
+                key,
+                self.shape[2:],
+                int(np.prod(shape, dtype=np.int64)) * self.dtype.itemsize,
+                np.ix_(*cell_selections),
+            )
+        if band is not None and not mine:
+            if band.ready.wait(SHARED_BAND_WAIT_S) and band.values is not None:
+                return band.values
+        values = None
+        try:
+            values = read_grid(
+                table,
+                self.col,
+                plan.grid,
+                shape,
+                self.grid_dtype,
+                transform=self.transform,
+            )
+        finally:
+            if mine:  # (None if the read failed)
+                SHARED_BANDS.publish(key, band, values)
+        return values
+
     def _message(self, key: tuple[slice, ...], exc: BaseException) -> str:
         block = ", ".join(f"{k.start}:{k.stop}" for k in key)
         message = (
@@ -2568,10 +2699,16 @@ class MSv2MainColumnArray(MSv2BackendArray):
         python-casacore or arcae, only the selection's ranges of channels and
         polarizations are read (``_cell_ranges``); with arcae, the bands of
         tiles they hold part of are shared with the reads of their other
-        values (``_read_shared``)."""
+        values (``_read_shared``). Of a ``repeated`` array, the cells
+        converted for one channel (``_read_repeated``; with arcae, shared
+        likewise) are taken for one channel, repeated for the selected
+        channels when all are read."""
         times, baselines, cell_selections = selections[0], selections[1], selections[2:]
         n_baselines = baselines.size
-        out = np.empty(tuple(s.size for s in selections), dtype=self.dtype)
+        shape = [sel.size for sel in selections]
+        if self.repeated:
+            shape[2] = min(shape[2], 1)
+        out = np.empty(shape, dtype=self.dtype)
         cell_ranges = self._cell_ranges(cell_selections)
         check_keys = True
         with casatools_serialized():
@@ -2626,6 +2763,11 @@ class MSv2MainColumnArray(MSv2BackendArray):
                         and self.grid_dtype == self.dtype
                         and all(is_range(sel) for sel in cell_selections)
                     )
+                    # (the elements of the cells to take; of a repeated array,
+                    # those of its one channel)
+                    taken = tuple(cell_selections)
+                    if self.repeated:
+                        taken = (np.zeros(1, dtype=np.int64), cell_selections[1])
                     step = max(1, SUB_BLOCK_BYTES // (n_baselines * cell_bytes))
                     for p0 in range(0, times.size, step):
                         sub_times = times[p0 : p0 + step]
@@ -2636,7 +2778,16 @@ class MSv2MainColumnArray(MSv2BackendArray):
                             )
                             if moved:
                                 return None, moved
-                        if cell_ranges is None:
+                        if self.repeated:
+                            grid = self._read_repeated(
+                                table,
+                                plan,
+                                sub_times,
+                                baselines,
+                                cell_selections,
+                                share_key,
+                            )
+                        elif cell_ranges is None:
                             grid = read_grid(
                                 table,
                                 self.col,
@@ -2662,7 +2813,7 @@ class MSv2MainColumnArray(MSv2BackendArray):
                                     np.arange(sub_times.size),
                                     np.arange(n_baselines),
                                 )
-                                + tuple(cell_selections),
+                                + taken,
                                 offsets,
                             )
                         del grid
@@ -2672,6 +2823,8 @@ class MSv2MainColumnArray(MSv2BackendArray):
                 raise MSv2ReadError(self._message(key, exc)) from exc
             finally:
                 table = None  # (casatools: released holding the lock)
+        if self.repeated:
+            out = repeat_channels(out, cell_selections[0].size)
         return out, ""
 
 

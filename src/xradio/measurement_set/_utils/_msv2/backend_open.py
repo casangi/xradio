@@ -21,6 +21,7 @@ import time
 import traceback
 import warnings
 from collections.abc import Callable, Iterable
+from contextlib import nullcontext
 from typing import Any
 
 import xarray as xr
@@ -38,7 +39,7 @@ from xradio.measurement_set._utils._msv2._tables.table_lock_file import (
     resync_unless_write_locked,
 )
 from xradio.measurement_set._utils._msv2._tables.table_query import open_table_ro
-from xradio.measurement_set._utils._msv2.backend_arrays import keys_token
+from xradio.measurement_set._utils._msv2.backend_arrays import KEPT_MAIN, keys_token
 from xradio.measurement_set._utils._msv2.backend_errors import (
     MainRowsChangedError,
     MSv2ChangedError,
@@ -278,15 +279,18 @@ def open_msv2_tree(
                 # one thread at a time, a no-op with python-casacore)
                 with casatools_serialized():
                     verify = RowCheck(partition_key_maps(path), scheme)
-            tree, complete = _build_tree(
-                path,
-                result,
-                selected,
-                build_options,
-                drop_variables,
-                on_partition_error,
-                verify,
-            )
+            # (MAIN opened for the reads while the tree is built)
+            ahead = KEPT_MAIN.opened_ahead(path) if selected else nullcontext()
+            with ahead:
+                tree, complete = _build_tree(
+                    path,
+                    result,
+                    selected,
+                    build_options,
+                    drop_variables,
+                    on_partition_error,
+                    verify,
+                )
             if memo_key is not None and complete and ms_tables_state(path) == state:
                 TREE_MEMO.put(memo_key, state, tree)
             break

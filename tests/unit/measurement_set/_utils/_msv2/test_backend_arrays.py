@@ -893,6 +893,117 @@ def test_main_kept_open_between_reads(ms_copy, monkeypatch):
     assert len(opened) == 4 and opened[2]._closed and len(kept) == 1
 
 
+def test_main_opened_ahead_by_the_open(ms_copy, monkeypatch):
+    """With arcae, the open of an MS opens its MAIN for the reads (KEPT_MAIN)
+    while it builds the tree, and waits for it; the reads use it while the
+    lock file of MAIN shows no change. An open that raises closes the MAIN
+    it opened, not one kept before; if MAIN cannot be opened then, the reads
+    open it. Other backends open nothing ahead."""
+    from xradio.measurement_set._utils._msv2 import backend_open
+
+    msname = ms_copy("dense")
+    kept = backend_arrays.KEPT_MAIN
+    opened = []
+    open_kept_main = backend_arrays._open_kept_main
+
+    def spy(path):
+        time.sleep(0.2)  # (slower than the build: the open waits for it)
+        opened.append(open_kept_main(path))
+        return opened[-1]
+
+    monkeypatch.setattr(backend_arrays, "_open_kept_main", spy)
+    tree = xr.open_datatree(msname, engine="xradio_msv2", cache=False)
+    if BACKEND != "arcae":
+        tree["dense_shared_0"].VISIBILITY.values  # noqa: B018
+        assert opened == [] and len(kept) == 0
+        return
+    assert len(opened) == 1 and len(kept) == 1 and not opened[0]._closed
+    vis = tree["dense_shared_0"].VISIBILITY.values
+    assert len(opened) == 1
+    with tables.table(msname, readonly=False, ack=False) as table:
+        table.putcol("DATA", table.getcol("DATA") * 2)
+    assert_same_values(tree["dense_shared_0"].VISIBILITY.values, vis * 2)
+    assert len(opened) == 2 and opened[0]._closed and not opened[1]._closed
+
+    def failing(*args, **kwargs):
+        raise ValueError("simulated open failure")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(backend_open, "open_partition", failing)
+        with pytest.raises(RuntimeError, match="simulated open failure"):
+            xr.open_datatree(msname, engine="xradio_msv2", on_partition_error="raise")
+        assert len(opened) == 2 and not opened[1]._closed
+        kept.close_all()
+        with pytest.raises(RuntimeError, match="simulated open failure"):
+            xr.open_datatree(msname, engine="xradio_msv2", on_partition_error="raise")
+    assert len(opened) == 3 and opened[2]._closed and len(kept) == 0
+
+    def failing_once(path):
+        monkeypatch.setattr(backend_arrays, "_open_kept_main", spy)
+        raise OSError("simulated table open failure")
+
+    monkeypatch.setattr(backend_arrays, "_open_kept_main", failing_once)
+    tree = xr.open_datatree(msname, engine="xradio_msv2", cache=False)
+    assert len(opened) == 3 and len(kept) == 0
+    assert_same_values(tree["dense_shared_0"].VISIBILITY.values, vis * 2)
+    assert len(opened) == 4 and len(kept) == 1
+
+
+def test_main_opened_ahead_only_with_room(ms_copy, monkeypatch):
+    """With arcae, the open of an MS does not open its MAIN ahead if that
+    would close the kept MAIN of another MS (KEPT_MAIN's bound), nor if the
+    process would have fewer file descriptors free than MAIN takes, nor
+    without a thread to open it in: the first read opens it."""
+    if BACKEND != "arcae":
+        pytest.skip("MAIN is kept with arcae")
+    kept = backend_arrays.KEPT_MAIN
+    monkeypatch.setattr(kept, "max_tables", 1)
+    first, second = ms_copy("dense"), ms_copy("dense", name="second.ms")
+    xr.open_datatree(first, engine="xradio_msv2", cache=False)
+    assert [os.path.basename(path) for path in kept._entries] == ["dense_shared.ms"]
+    tree = xr.open_datatree(second, engine="xradio_msv2", cache=False)
+    assert [os.path.basename(path) for path in kept._entries] == ["dense_shared.ms"]
+    vis = tree["second_0"].VISIBILITY.values
+    assert [os.path.basename(path) for path in kept._entries] == ["second.ms"]
+    kept.close_all()
+    start = threading.Thread.start
+
+    def no_thread(thread):
+        if thread.name == "xradio-kept-main":
+            raise RuntimeError("can't start new thread")
+        start(thread)
+
+    for target, name, value in (
+        (backend_arrays, "_spare_fds", lambda path: False),
+        (threading.Thread, "start", no_thread),
+    ):
+        with monkeypatch.context() as patch:
+            patch.setattr(target, name, value)
+            tree = xr.open_datatree(second, engine="xradio_msv2", cache=False)
+        assert len(kept) == 0, name
+        assert_same_values(tree["second_0"].VISIBILITY.values, vis)
+        assert len(kept) == 1
+        kept.close_all()
+
+
+def test_spare_fds(backend_ms, monkeypatch):
+    """_spare_fds: whether as many file descriptors as MAIN takes for
+    KEPT_MAIN (its storage manager files and lock file per instance) would
+    stay free once it is open."""
+    resource = pytest.importorskip("resource")
+    msname = backend_ms("dense")
+    monkeypatch.setenv("XRADIO_ARCAE_NINSTANCES", "2")
+    takes = 2 * (sum(name.startswith("table.f") for name in os.listdir(msname)) + 1)
+    used = len(os.listdir("/dev/fd"))
+    for bound, spare in (
+        (used + 2 * takes + 5, True),
+        (used + 2 * takes - 5, False),
+        (resource.RLIM_INFINITY, True),
+    ):
+        monkeypatch.setattr(resource, "getrlimit", lambda which, b=bound: (b, b))
+        assert backend_arrays._spare_fds(msname) is spare, bound
+
+
 def test_kept_main_options(monkeypatch):
     """A kept MAIN is opened read-only without locks, with
     XRADIO_ARCAE_NINSTANCES instances (default 4) and tile caches of

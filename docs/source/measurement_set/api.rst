@@ -47,16 +47,18 @@ builds them. The main data variables (``VISIBILITY`` or ``SPECTRUM`` and those o
 indexed or computed: only the rows of the selected times and baselines, at most 128 MiB at a time, in whole cells
 (visibilities, flags and spectral weights in tiled storage, read with python-casacore or arcae: only the selected range
 of channels and range of polarizations). With arcae, the reads of an MS share a MAIN table kept open in the process
-(until its lock file shows that it changed, and at exit), so that the tiles a read loads serve the next reads:
-``XRADIO_ARCAE_NINSTANCES`` instances (default 4) read in parallel, each with a tile cache of ``XRADIO_ARCAE_CACHE_MIB``
-MiB per storage manager (default 256, ``0`` for no bound). Where the tiles hold fewer channels than a cell and every
-polarization, a read of part of a band of tiles (chunks of channels across tiles, or of fewer polarizations) reads the
-band whole and keeps it until the reads of its other values took them (casacore keeps one tile for such reads, so each
-would read the band's tiles again); likewise, a read of some channels or polarizations of a weight that the converter
-repeats along frequency (from the ``WEIGHT`` or ``SIGMA`` column) reads the cells of its times and baselines (at least
-as many rows as channels) for the reads of the other channels and polarizations. The bands kept hold at most
-``XRADIO_MSV2_SHARED_BANDS_MIB`` MiB (default 256, ``0`` keeps none), and the reads of a band that does not fit read
-their own values.
+(of the 8 MSs used last, until its lock file shows that it changed, and at exit), so that the tiles a read loads serve
+the next reads: ``XRADIO_ARCAE_NINSTANCES`` instances (default 4) read in parallel, each with a tile cache of
+``XRADIO_ARCAE_CACHE_MIB`` MiB per storage manager (default 256, ``0`` for no bound) and a file descriptor per storage
+manager file. The open of the MS opens it while it builds the tree, so that the first read finds it open (unless that
+would close the MAIN of another MS, or leave the process fewer file descriptors than it takes). Where the tiles hold
+fewer channels than a cell and every polarization, a read of part of a band of tiles (chunks of channels across tiles,
+or of fewer polarizations) reads the band whole and keeps it until the reads of its other values took them (casacore
+keeps one tile for such reads, so each would read the band's tiles again); likewise, a read of some channels or
+polarizations of a weight that the converter repeats along frequency (from the ``WEIGHT`` or ``SIGMA`` column) reads the
+cells of its times and baselines (at least as many rows as channels) for the reads of the other channels and
+polarizations. The bands kept hold at most ``XRADIO_MSV2_SHARED_BANDS_MIB`` MiB (default 256, ``0`` keeps none), and the
+reads of a band that does not fit read their own values.
 Opening reads no value of their MAIN columns: a variable's dtype is that of its column's description, the type of the
 cell of the partition's first row that the converter reads (only a column of another value type than boolean, integer,
 float or complex has that cell read; the ``CORRECTED_DATA`` and ``MODEL_DATA`` of single-dish data give the type of
@@ -130,11 +132,12 @@ another process holds a lock on it).
 **A writable table handle in the same process.** Within one process, closing any handle of a table releases the locks
 that the process holds on it, also those of handles opened with another package (casacore's locks are POSIX record
 locks). Every open of an MS by xradio (the engine in every ``partition_cache`` mode, as the converter) and every read of
-its data opens and closes the tables of the MS (with arcae, reads keep MAIN open, and close it when it changed), so it
-releases the write lock of a writable MAIN handle that the process holds, also one opened with
-``lockoptions="permanent"``, without flushing the handle's changes: xradio does not see them, and the handle goes on
-writing as if it held the lock while another process can take it. So close writable handles of an MS before xradio opens
-or reads it.
+its data opens and closes the tables of the MS (with arcae, opens and reads keep MAIN open, and close it when it
+changed or MAIN tables of 8 other MSs were used since), so it releases the write lock of a writable MAIN handle that the
+process holds, also one opened with ``lockoptions="permanent"``, without flushing the handle's changes: xradio does not
+see them, and the handle goes on writing as if it held the lock while another process can take it. So close writable
+handles of an MS before xradio opens or reads it; with arcae, one opened after that can lose its lock whenever xradio
+closes the MAIN it keeps.
 
 **When the MS changes.** The stored partitions are used only while a fingerprint of the tables they are computed from
 (the data managers and key columns of MAIN, and the FIELD, STATE and SOURCE tables, read from casacore's lock files) is

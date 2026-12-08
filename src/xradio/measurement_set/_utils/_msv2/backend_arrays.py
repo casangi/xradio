@@ -831,6 +831,23 @@ def _open_kept_main(ms_path: str) -> Any:
     )
 
 
+def _spare_fds(ms_path: str) -> bool:
+    """Whether the process would have as many file descriptors free as the
+    MAIN of the MS at ``ms_path`` opened for KEPT_MAIN takes (its storage
+    manager files and lock file in every instance, at most) once it has
+    opened it; True if its bound is not known."""
+    try:
+        import resource
+
+        bound = resource.getrlimit(resource.RLIMIT_NOFILE)[0]
+        used = len(os.listdir("/dev/fd"))
+        files = sum(name.startswith("table.f") for name in os.listdir(ms_path))
+    except (ImportError, OSError):
+        return True
+    takes = _env_int("XRADIO_ARCAE_NINSTANCES", KEPT_MAIN_NINSTANCES, 1) * (files + 1)
+    return bound == resource.RLIM_INFINITY or bound - used >= 2 * takes
+
+
 class _KeptMain:
     """A kept MAIN handle, the state of MAIN it was opened at, and its reads
     under way."""
@@ -849,7 +866,9 @@ class _KeptMainTables:
     table. One handle per path of an MS, used while MAIN's state on disk
     (``_main_state``) is that of its open: closed, once its reads end, when a
     read sees that it changed, when a read with it fails, and when more than
-    ``max_tables`` are kept (the least recently used). Not with
+    ``max_tables`` are kept (the least recently used). The open of an MS
+    opens its MAIN while it builds the tree (``opened_ahead``), so that the
+    first read finds it open. Not with
     python-casacore, which shares one table object per table in a process: a
     kept handle would keep the write lock and the writable state that a
     writer of the process leaves on it when it closes; nor with casatools.
@@ -888,16 +907,7 @@ class _KeptMainTables:
             return
         key = ms_path
         with self._lock:
-            entry = self._entries.get(key)
-            if entry is not None and entry.state != state:
-                self._retire(key)
-                entry = None
-            if entry is None:
-                entry = _KeptMain(_open_kept_main(ms_path), state)
-                self._entries[key] = entry
-                while len(self._entries) > self.max_tables:
-                    self._retire(next(iter(self._entries)))
-            self._entries.move_to_end(key)
+            entry = self._entry(key, state)
             entry.users += 1
         read = False
         try:
@@ -910,6 +920,83 @@ class _KeptMainTables:
                     self._retire(key)
                 else:
                     self._close_unused(entry)
+
+    @contextlib.contextmanager
+    def opened_ahead(self, ms_path: str):
+        """
+        While the open of the MS at ``ms_path`` builds its tree: MAIN opened
+        as a read would (``table``), in a thread (arcae opens without the
+        GIL), so that the first read finds it open; unless that would close
+        the kept MAIN of another MS (``max_tables`` are kept) or leave the
+        process fewer file descriptors free than MAIN takes (``_spare_fds``:
+        the tree's tables are opened meanwhile). The open waits for it at the
+        end; an open that raises while it builds the tree closes it, unless
+        it was kept before or a read uses it. If it cannot be opened, the
+        reads open it themselves.
+        """
+        if BACKEND != "arcae" or self.max_tables <= 0:
+            yield
+            return
+        opened: list[_KeptMain] = []
+        thread = threading.Thread(
+            target=self._open_ahead,
+            args=(ms_path, opened),
+            name="xradio-kept-main",
+            daemon=True,
+        )
+        try:
+            thread.start()
+        except RuntimeError as exc:  # (no thread: the reads open MAIN)
+            xradio_logger().debug(f"MAIN of {ms_path} was not opened ahead: {exc}")
+            thread = None
+        built = False
+        try:
+            yield
+            built = True
+        finally:
+            if thread is not None:
+                thread.join()
+            if not built:
+                with self._lock:
+                    for entry in opened:
+                        if not entry.users and self._entries.get(ms_path) is entry:
+                            self._retire(ms_path)
+
+    def _open_ahead(self, ms_path: str, opened: list[_KeptMain]) -> None:
+        """The thread of ``opened_ahead``: ``opened`` gets the handle it
+        opened, if any."""
+        try:
+            state = _main_state(ms_path)
+            if state is None or not _spare_fds(ms_path):
+                return
+            with self._lock:
+                kept = self._entries.get(ms_path)
+                if kept is None and len(self._entries) >= self.max_tables:
+                    return  # (an open closes no other MS's MAIN)
+                entry = self._entry(ms_path, state)
+                if entry is not kept:
+                    opened.append(entry)
+                # (what a read asks first, kept by a read-only handle)
+                entry.table.nrows()
+                entry.table.getcoldesc("TIME")
+        except Exception as exc:
+            xradio_logger().debug(f"MAIN of {ms_path} was not opened ahead: {exc}")
+
+    def _entry(self, key: str, state: tuple) -> _KeptMain:
+        """The kept handle of the MS at ``key`` opened at ``state`` (opened
+        now if there is none), made the most recently used (holding the
+        lock)."""
+        entry = self._entries.get(key)
+        if entry is not None and entry.state != state:
+            self._retire(key)
+            entry = None
+        if entry is None:
+            entry = _KeptMain(_open_kept_main(key), state)
+            self._entries[key] = entry
+            while len(self._entries) > self.max_tables:
+                self._retire(next(iter(self._entries)))
+        self._entries.move_to_end(key)
+        return entry
 
     def close_all(self) -> None:
         """Close every kept handle (those in use once their reads end)."""

@@ -42,6 +42,10 @@ from xradio.measurement_set._utils._asdm._utils._bdf.load_from_pyasdm_subset_arr
     load_flags_all_subsets,
     load_visibilities_all_subsets,
 )
+from xradio.measurement_set._utils._asdm._utils._bdf.subset_flags import (
+    expand_frequency_in_flags_subset,
+    make_subset_empty_flags,
+)
 
 
 def load_visibilities_from_partition_bdfs(
@@ -228,6 +232,10 @@ def load_flags_from_bdf(
             bdf_flag = load_flags_all_subsets(
                 bdf_reader, guessed_shape, baseband_spw_idxs, array_slice
             )
+
+        if bdf_flag is None:
+            bdf_flag = make_subset_empty_flags(guessed_shape, array_slice)
+
     except (RuntimeError, ValueError) as exc:
         trace = traceback.format_exc()
         raise RuntimeError(
@@ -237,56 +245,8 @@ def load_flags_from_bdf(
             + str(bdf_header)
         ) from exc
 
-    bdf_flag_expanded = _expand_frequency_in_flags_subset(
+    bdf_flag_expanded = expand_frequency_in_flags_subset(
         bdf_flag, bdf_descr, baseband_spw_idxs[0], baseband_spw_idxs[1], array_slice
     )
 
     return bdf_flag_expanded
-
-
-def _expand_frequency_in_flags_subset(
-    flag_subset: np.ndarray,
-    bdf_descr: dict,
-    baseband_idx: int,
-    spw_idx: int,
-    array_slice: tuple[slice, ...],
-) -> np.ndarray:
-    """
-    The BDF flags binary components do not give flags per-channel. Expand per-SPW
-    ndarray from a BDF, with dimensions (time, baseline, polarization) into an MSv4
-    flag array with dimensions (time, baseline, frequency, polarization)
-    """
-    if array_slice and len(array_slice) >= 3 and isinstance(array_slice[2], int):
-        return flag_subset
-
-    if (
-        not array_slice
-        or not array_slice[2]
-        or (
-            isinstance(array_slice[2], slice)
-            and (array_slice[2].start is None or array_slice[2].stop is None)
-        )
-    ):
-        frequency_len = bdf_descr["basebands"][baseband_idx]["spectralWindows"][
-            spw_idx
-        ]["numSpectralPoint"]
-    else:
-        if array_slice[2].step:
-            frequency_len = len(
-                range(array_slice[2].start, array_slice[2].stop, array_slice[2].step)
-            )
-        else:
-            frequency_len = len(range(array_slice[2].start, array_slice[2].stop))
-
-    if len(flag_subset.shape) == 3:
-        expanded_shape = (
-            flag_subset.shape[0:2] + (frequency_len,) + flag_subset.shape[-1:]
-        )
-        flag_subset = np.broadcast_to(flag_subset[:, :, np.newaxis, :], expanded_shape)
-    else:
-        expanded_shape = (
-            flag_subset.shape[0:1] + (frequency_len,) + flag_subset.shape[-1:]
-        )
-        flag_subset = np.broadcast_to(flag_subset[:, np.newaxis, :], expanded_shape)
-
-    return flag_subset

@@ -154,6 +154,11 @@ _KEYWORD_HELPER_COLUMN = "_XRADIO_KEYWORD_HELPER_"
 # arcae's error for defined cells whose shape has a zero dimension
 _ZERO_SIZE_ERROR = "list_size needs to be a strict positive integer"
 
+# The entries of a table description (tabledesc) that are not columns
+_TABLEDESC_ENTRIES = frozenset(
+    {"_define_hypercolumn_", "_keywords_", "_private_keywords_"}
+)
+
 # Locking options of a read-only table that never synchronizes with the
 # table's writers: user locking without read locks (the shim never locks) and
 # no locking. Its number of rows stays that of its open.
@@ -207,14 +212,21 @@ class table:
         self._closed = False
         # column descriptions of a read-only table (they cannot change)
         self._coldescs = None
-        # number of rows of an unsynchronized read-only table, once read
+        # whether _coldescs holds every column of the table description
+        self._all_coldescs = False
+        # number of rows, table description and column names of an
+        # unsynchronized read-only table (or a read-only selection: its rows
+        # are fixed), once read
         self._nrows = None
+        self._desc = None
+        self._colnames = None
         self._unsynced = False
         if _arcae_table is not None:
             self._t = _arcae_table
             self._name = _name or ""
             if not self._t.iswritable():  # e.g. a selection of a read-only table
                 self._coldescs = {}
+                self._unsynced = True
             return
         tablename = _resolve_subtable_path(os.path.expanduser(str(tablename)))
         self._name = tablename
@@ -300,6 +312,10 @@ class table:
         return self._t.ncolumns()
 
     def colnames(self):
+        if self._unsynced and not self._closed:
+            if self._colnames is None:
+                self._colnames = self._t.columns()
+            return list(self._colnames)
         return self._t.columns()
 
     def getcoldesc(self, columnname):
@@ -311,11 +327,32 @@ class table:
         """The column description, not to be modified (remembered if read-only)."""
         if self._coldescs is None:
             return self._t.getcoldesc(columnname)
+        if columnname not in self._coldescs and not self._all_coldescs:
+            # (every column's description with one arcae call)
+            self._table_desc()
         if columnname not in self._coldescs:
             self._coldescs[columnname] = self._t.getcoldesc(columnname)
         return self._coldescs[columnname]
 
+    def _table_desc(self):
+        """The table description, not to be modified (remembered if the table
+        is unsynchronized and read-only). Its column entries are those of
+        getcoldesc: they fill the column descriptions of a read-only table."""
+        if self._desc is not None and not self._closed:
+            return self._desc
+        desc = self._t.tabledesc()
+        if self._coldescs is not None and not self._all_coldescs:
+            for name, coldesc in desc.items():
+                if name not in _TABLEDESC_ENTRIES and name not in self._coldescs:
+                    self._coldescs[name] = coldesc
+            self._all_coldescs = True
+        if self._unsynced:
+            self._desc = desc
+        return desc
+
     def getdesc(self, actual=True):
+        if self._unsynced and not self._closed:
+            return copy.deepcopy(self._table_desc())
         return self._t.tabledesc()
 
     def getdminfo(self, columnname=None):
@@ -412,6 +449,8 @@ class table:
     # -- keywords -----------------------------------------------------------
 
     def _keywords(self):
+        if self._unsynced and not self._closed:
+            return self._table_desc().get("_keywords_", {})
         return self._t.tabledesc().get("_keywords_", {})
 
     def getkeywords(self):

@@ -25,6 +25,7 @@ import xarray as xr
 
 from xradio._utils._casacore.tables import casatools_serialized
 from xradio._utils.xarray_helpers import (
+    datatree_from_datasets,
     remove_variable_references,
     remove_variables_from_data_groups,
 )
@@ -313,9 +314,12 @@ def open_partition(
     xds = xds.assign(lazy_variables)
     _check_no_placeholder_left(xds)
     _set_preferred_chunks(xds)
-    ms_xdt.dataset = xds
-    if "pointing_xds" in ms_xdt.children:
-        pointing_xds = ms_xdt["pointing_xds"].to_dataset(inherit=False)
+    # (the node is made again from the datasets of the nodes of the build:
+    # setting the dataset of a node of a tree attaches its children again)
+    datasets = {node.path: node.to_dataset(inherit=False) for node in ms_xdt.subtree}
+    datasets["/"] = xds
+    if "/pointing_xds" in datasets:
+        pointing_xds = datasets["/pointing_xds"]
         if pointing_specs:
             pointing_xds = lazy_pointing_xds(
                 pointing_xds, pointing_specs, node_name, partition=index
@@ -331,7 +335,8 @@ def open_partition(
             )
         _check_no_placeholder_left(pointing_xds)
         _set_preferred_chunks(pointing_xds)
-        ms_xdt["pointing_xds"].dataset = pointing_xds
+        datasets["/pointing_xds"] = pointing_xds
+    ms_xdt = datatree_from_datasets(datasets)
     if drop_variables is not None:
         _drop_variables(ms_xdt, drop_variables)
     return ms_xdt

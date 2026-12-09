@@ -617,6 +617,28 @@ def test_on_partition_error(backend_ms, failing_partitions, monkeypatch):
         xr.open_datatree(msname, engine=ENGINE, on_partition_error="ignore")
 
 
+def test_tree_attaches_the_opened_partitions(backend_ms, monkeypatch):
+    """The MSv4 nodes of the tree are the nodes open_partition returned, in
+    its order, attached as they are (setting a node in a tree would copy its
+    subtree); the partitions without MAIN rows have none."""
+    open_partition = backend_open.open_partition
+    opened = []
+
+    def spy(*args, **kwargs):
+        node = open_partition(*args, **kwargs)
+        opened.append(node)
+        return node
+
+    monkeypatch.setattr(backend_open, "open_partition", spy)
+    tree = backend_open.open_msv2_tree(backend_ms("rich"))
+    nodes = [node for node in opened if node is not None]
+    assert len(nodes) == len(tree.children) > 1
+    assert all(
+        attached is node
+        for attached, node in zip(tree.children.values(), nodes, strict=True)
+    )
+
+
 @pytest.mark.skipif(not os.path.isdir("/proc/self/fd"), reason="needs /proc")
 def test_no_ms_file_left_open(backend_ms, tmp_path, failing_partitions):
     """No file of the MS is open after an open, a read and an open that

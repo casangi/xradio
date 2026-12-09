@@ -517,6 +517,8 @@ def _build_tree(
         else None
     )
     failed: list[tuple[str, BaseException]] = []
+    # (attached at once: setting a node in a tree copies its subtree)
+    nodes: dict[str, xr.DataTree] = {}
     try:
         for ms_v4_id, idx in selected:
             partition = result.partitions[idx]
@@ -553,15 +555,16 @@ def _build_tree(
                 failed.append((name, exc))
                 continue
             if node is not None:
-                root[name] = node
+                nodes[name] = node
     finally:
         # also after a failure: a kept traceback must not keep the cache alive
         if subtable_cache is not None:
             subtable_cache.clear()
-    if failed and not root.children:
+    if failed and not nodes:
         raise RuntimeError(
             f"None of the {len(selected)} selected partitions of {path} could be "
             f"opened (on_partition_error='skip'); the first error: "
             f"{type(failed[0][1]).__name__}: {failed[0][1]}"
         ) from failed[0][1]
+    root.children = nodes
     return root, not failed

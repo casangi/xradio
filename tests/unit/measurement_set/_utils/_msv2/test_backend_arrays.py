@@ -245,6 +245,47 @@ def test_lazy_indexing_matches_numpy(key_name, dtype):
         assert len(fake.keys) == 1
 
 
+def test_outer_keys_are_applied_without_xarray_decomposition(monkeypatch):
+    """Basic and outer indexers of integers and slices of positive step are
+    applied by _getitem_outer alone, without xarray's decomposition
+    (explicit_indexing_adapter); other indexers are decomposed by xarray,
+    which applies a negative step to the values read as a view. The values
+    are numpy's."""
+    reference = reference_values()
+    fake = FakeArray(reference)
+    adapted = []
+    adapter = xr.core.indexing.explicit_indexing_adapter
+    indexing = xr.core.indexing
+
+    def spy(key, *args):
+        adapted.append(type(key))
+        return adapter(key, *args)
+
+    monkeypatch.setattr(indexing, "explicit_indexing_adapter", spy)
+    basic = indexing.BasicIndexer((2, slice(1, 6, 2), slice(None), 1))
+    np.testing.assert_array_equal(fake[basic], reference[2, 1:6:2, :, 1])
+    outer = indexing.OuterIndexer((slice(4, None), slice(1, 3), 5, slice(None)))
+    np.testing.assert_array_equal(fake[outer], reference[4:, 1:3, 5])
+    assert adapted == []
+    basic = indexing.BasicIndexer((2, slice(5, 0, -2), slice(None), slice(None)))
+    values = fake[basic]
+    np.testing.assert_array_equal(values, reference[2, 5:0:-2])
+    assert values.strides[0] < 0  # (a view: no copy of the values read)
+    outer = indexing.OuterIndexer(
+        (np.array([4, 1, 4]), slice(1, 3), slice(None), slice(None))
+    )
+    np.testing.assert_array_equal(fake[outer], reference[[4, 1, 4]][:, 1:3])
+    vectorized = indexing.VectorizedIndexer(
+        (np.array([4, 1]), np.array([0, 5]), slice(None), slice(None))
+    )
+    np.testing.assert_array_equal(fake[vectorized], reference[[4, 1], [0, 5]])
+    assert adapted == [
+        indexing.BasicIndexer,
+        indexing.OuterIndexer,
+        indexing.VectorizedIndexer,
+    ]
+
+
 def test_lazy_indexing_loads_only_the_bounding_block():
     fake = FakeArray(reference_values())
     values = (

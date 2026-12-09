@@ -385,7 +385,7 @@ class MSv2BackendArray(xr.backends.BackendArray):
     xarray indexes it with outer keys (``IndexingSupport.OUTER``: per
     dimension an int, a slice or an integer array; vectorized keys are
     decomposed by xarray into an outer key and a numpy key applied to the
-    result). :meth:`__getitem__` reduces every key to the sorted unique
+    result). :meth:`__getitem__` reduces every outer key to the sorted unique
     indices to read along every dimension (:func:`normalize_outer_key`) and
     calls :meth:`_read_selection` with them; integer keys (squeezed),
     negative steps, unsorted and repeated indices are applied to its result,
@@ -434,10 +434,25 @@ class MSv2BackendArray(xr.backends.BackendArray):
         Makes the MSv2 backend arrays indexable (subscriptable with []), via the
         LazilyIndexedArray wrapper class.
 
-        'key' is an explicit indexer from xarray. Vectorized indexers are
-        decomposed by xarray into an outer indexer (handled by
-        :meth:`_getitem_outer`) and a NumPy indexer applied to its result.
+        'key' is an explicit indexer from xarray. Basic and outer indexers of
+        integers and slices of positive step (Dask's chunks) are applied by
+        :meth:`_getitem_outer` alone: xarray's decomposition would give it the
+        same key. Other indexers are decomposed by xarray into an outer
+        indexer (handled by :meth:`_getitem_outer`) and a NumPy indexer
+        applied to its result (negative steps as a view, index arrays with
+        one copy: one copy fewer than :meth:`_getitem_outer` makes).
         """
+        if isinstance(
+            key, xr.core.indexing.BasicIndexer | xr.core.indexing.OuterIndexer
+        ) and all(
+            isinstance(dim_key, int)
+            or (
+                isinstance(dim_key, slice)
+                and (dim_key.step is None or dim_key.step > 0)
+            )
+            for dim_key in key.tuple
+        ):
+            return self._getitem_outer(key.tuple)
         return xr.core.indexing.explicit_indexing_adapter(
             replace_empty_slices(key, self.shape),
             self.shape,
@@ -467,10 +482,10 @@ class MSv2BackendArray(xr.backends.BackendArray):
                 f"{type(self).__name__}: the loader returned an array of shape "
                 f"{values.shape} for a selection of shape {expected}"
             )
-        result = apply_outer_post(values, post)
         trivial = all(
             isinstance(dim_post, slice) and dim_post == slice(None) for dim_post in post
         )
+        result = values if trivial else apply_outer_post(values, post)
         result = self._cast(result, copy=not trivial)
         if result.shape != result_shape:
             raise RuntimeError(

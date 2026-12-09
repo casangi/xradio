@@ -29,6 +29,7 @@ import xarray as xr
 from xradio._utils._casacore.tables import casatools_serialized
 from xradio._utils.list_and_array import NonMonotonicAxisError
 from xradio._utils.logging import xradio_logger
+from xradio._utils.xarray_helpers import datatree_from_datasets
 from xradio.measurement_set._utils._msv2._tables.subtable_cache import (
     SubtableCache,
     subtable_cache_supported,
@@ -83,11 +84,14 @@ class _TreeMemo:
     partitions, each with the state on disk of all the tables of its MS
     (``ms_tables_state``) before and after its open: an open with the same
     options and selection of an MS in that state gets a copy of the tree
-    (``copy.deepcopy``: new nodes, variables, attributes and values, the
-    lazy arrays shared). Only trees of opens that saw no change of the MS,
-    and opened every selected partition. The least recently used are
-    dropped beyond ``max_entries`` trees or ``max_nodes`` nodes. Emptied in
-    a fork child.
+    (new nodes, variables, attributes and values, the lazy arrays shared, as
+    ``copy.deepcopy`` copies it, but for the attributes of index coordinates,
+    which it shares). Kept as deep copies of the datasets of its nodes, from
+    which every copy is built (``_node_copies``,
+    ``datatree_from_datasets``). Only trees of opens that saw no change of
+    the MS, and opened every selected partition. The least recently used are
+    dropped beyond ``max_entries`` trees or ``max_nodes`` nodes. Emptied in a
+    fork child.
     """
 
     def __init__(self, max_entries: int, max_nodes: int):
@@ -119,14 +123,16 @@ class _TreeMemo:
                 del self._entries[key]
                 return None
             self._entries.move_to_end(key)
-        return copy.deepcopy(entry[1])
+        name, datasets = entry[1]
+        return datatree_from_datasets(_node_copies(datasets), name)
 
     def put(self, key: tuple, state: tuple, tree: xr.DataTree) -> None:
         """Keep a copy of ``tree``, opened in ``state``."""
         n_nodes = len(tree.children)
         if n_nodes > self.max_nodes or self.max_entries < 1:
             return
-        stored = copy.deepcopy(tree)
+        datasets = {node.path: node.to_dataset(inherit=False) for node in tree.subtree}
+        stored = (tree.name, _node_copies(datasets))
         with self._lock:
             self._entries[key] = (state, stored, n_nodes)
             self._entries.move_to_end(key)
@@ -134,6 +140,24 @@ class _TreeMemo:
                 sum(entry[2] for entry in self._entries.values()) > self.max_nodes
             ):
                 self._entries.popitem(last=False)
+
+
+def _node_copies(datasets: dict[str, xr.Dataset]) -> dict[str, xr.Dataset]:
+    """Deep copies of the datasets of the nodes of a tree (by path), as
+    ``copy.deepcopy`` of the tree makes them: values shared by nodes stay
+    shared, the lazy arrays are those of the original. But for the attributes
+    and encodings of index coordinates: xarray copies them shallowly (their
+    values, such as the dict of ``integration_time``, shared with the
+    original); deep copies here too."""
+    memo: dict[int, Any] = {}
+    copies = {}
+    for path, ds in datasets.items():
+        copies[path] = copied = copy.deepcopy(ds, memo)
+        for name in copied.xindexes:
+            var = copied.variables[name]
+            var.attrs = copy.deepcopy(var.attrs, memo)
+            var.encoding = copy.deepcopy(var.encoding, memo)
+    return copies
 
 
 TREE_MEMO = _TreeMemo(TREE_MEMO_MAX_ENTRIES, TREE_MEMO_MAX_NODES)

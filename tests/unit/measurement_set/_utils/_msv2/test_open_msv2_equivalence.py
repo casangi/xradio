@@ -1040,6 +1040,78 @@ def test_tree_memo_bounds(backend_ms, builds, monkeypatch):
     assert copy.deepcopy(tree) is not tree
 
 
+def test_tree_memo_copies_as_deepcopy(backend_ms, builds):
+    """The copy of a kept tree is the one copy.deepcopy makes of the tree:
+    the same nodes in the same order, the values that nodes share shared
+    (not with the tree), the lazy arrays those of the tree."""
+    msname = os.path.abspath(backend_ms("rich"))
+    tree = backend_open.open_msv2_tree(msname, partition_cache="read")
+    copied = backend_open.open_msv2_tree(msname, partition_cache="read")
+    assert len(builds) == 1
+    expected = copy.deepcopy(tree)
+    assert [node.path for node in copied.subtree] == [
+        node.path for node in expected.subtree
+    ]
+    xr.testing.assert_identical(copied, expected)
+
+    def values(node_tree):
+        return [
+            var._data
+            for node in node_tree.subtree
+            for var in node.to_dataset(inherit=False).variables.values()
+        ]
+
+    def shared(found):
+        return {
+            (i, j)
+            for i, a in enumerate(found)
+            for j, b in enumerate(found)
+            if i < j and isinstance(a, np.ndarray) and a is b
+        }
+
+    originals, copies = values(tree), values(copied)
+    assert shared(copies) == shared(values(expected)) and shared(originals)
+    for original, value in zip(originals, copies, strict=True):
+        if isinstance(original, np.ndarray):
+            assert not np.shares_memory(original, value)
+        elif isinstance(original, xr.core.indexing.LazilyIndexedArray):
+            assert value.array is original.array
+
+
+def test_tree_memo_copies_the_attrs_of_indexes(backend_ms, builds):
+    """The attributes of the index coordinates of a kept tree and of its
+    copies are their own, nested values too (copy.deepcopy shares those):
+    changing them in place in one tree changes no other."""
+    msname = os.path.abspath(backend_ms("rich"))
+
+    def open_tree():
+        return backend_open.open_msv2_tree(msname, partition_cache="read")
+
+    def index_attrs(tree):
+        return {
+            (node.path, name): node.to_dataset(inherit=False).variables[name].attrs
+            for node in tree.subtree
+            for name in node.to_dataset(inherit=False).xindexes
+        }
+
+    def change(tree):
+        for attrs in index_attrs(tree).values():
+            for value in attrs.values():
+                if isinstance(value, dict):  # (such as integration_time)
+                    value["changed"] = True
+
+    first = open_tree()
+    expected = copy.deepcopy(index_attrs(first))
+    second = open_tree()
+    change(first)
+    assert index_attrs(first) != expected
+    assert index_attrs(second) == expected
+    assert index_attrs(open_tree()) == expected
+    change(second)
+    assert index_attrs(open_tree()) == expected
+    assert len(builds) == 1
+
+
 @pytest.mark.skipif(not hasattr(os, "fork"), reason="needs os.fork")
 @pytest.mark.filterwarnings("ignore:This process .* is multi-threaded")
 def test_memo_is_reset_in_a_fork_child(backend_ms):

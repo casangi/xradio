@@ -478,9 +478,9 @@ def default_main_chunksize(
     if data_var_names is None:
         data_var_names = list(xds.data_vars)
     variables = [
-        xds[name].variable
+        xds.variables[name]
         for name in data_var_names
-        if name in xds.data_vars and "time" in xds[name].dims
+        if name in xds.data_vars and "time" in xds.variables[name].dims
     ]
     if not variables:
         return {}
@@ -2077,11 +2077,7 @@ def build_partition(
                 ]
             )
         )
-        antenna_id = unique_1d(
-            np.concatenate(
-                [xds["baseline_antenna1_id"].data, xds["baseline_antenna2_id"].data]
-            )
-        )
+        antenna_id = unique_1d(np.concatenate([baseline_ant1_id, baseline_ant2_id]))
 
         ant_xds = create_antenna_xds(
             in_file,
@@ -2179,17 +2175,21 @@ def build_partition(
         start = time.time()
 
         # Time and frequency should always be increasing
-        steps = np.diff(xds.frequency.values)
+        # (the values of the variables: no DataArray made)
+        steps = np.diff(xds.variables["frequency"].values)
         if sort_frequency and np.any(steps > 0) and np.any(steps < 0):
-            order = np.argsort(xds.frequency.values, kind="stable")
+            order = np.argsort(xds.variables["frequency"].values, kind="stable")
             xds = xds.isel(frequency=order)
             for name, spec in (deferred or {}).items():  # sorted in every batch
-                if "frequency" in xds[name].dims and not spec.frequency_constant:
+                if (
+                    "frequency" in xds.variables[name].dims
+                    and not spec.frequency_constant
+                ):
                     spec.transform = functools.partial(
                         sort_channels, order=order, transform=spec.transform
                     )
         reverse_frequency = is_decreasing(
-            xds.frequency.values,
+            xds.variables["frequency"].values,
             f"Repeated frequencies in spectral window {spectral_window_id} of "
             f"{in_file}: keep each frequency once with CASA (split or mstransform "
             "with channel ranges)."
@@ -2201,9 +2201,10 @@ def build_partition(
             "ranges in frequency order).",
         )
         if reverse_frequency:
-            xds = xds.sel(frequency=slice(None, None, -1))  # and every streamed batch
+            # (by position: the same as by label, without the index lookup)
+            xds = xds.isel(frequency=slice(None, None, -1))  # and every streamed batch
 
-        times = xds.time.values
+        times = xds.variables["time"].values
         if len(times) > 1 and times[1] - times[0] < 0:
             if deferred is not None:
                 # The times are sorted (np.unique), so this is not reached;
@@ -2230,7 +2231,7 @@ def build_partition(
         )  # -42 used for missing baselines
         field_id[tidxs, bidxs] = getcol_key("FIELD_ID")
         field_id = np.max(field_id, axis=1)
-        field_times = xds.time.values
+        field_times = xds.variables["time"].values
 
         # col_unique = unique_1d(col)
         # assert len(col_unique) == 1, col_name + " is not consistent."
@@ -2254,7 +2255,7 @@ def build_partition(
         xds = xds.assign_coords({"field_name": ("time", field_names)})
 
         partition_info_misc_fields = {
-            "scan_name": xds.coords["scan_name"].data,
+            "scan_name": xds.variables["scan_name"].data,
             "taql_where": taql_where,
         }
         if with_antenna_partitioning:
@@ -2385,13 +2386,13 @@ def antenna_ids_to_names(
     if not is_single_dish:  # Interferometer
         # (looked up as a selection by antenna_id would: KeyError if one is
         # missing)
-        antenna_ids = pd.Index(ant_xds["antenna_id"].values)
-        antenna_names = ant_xds["antenna_name"].values
+        antenna_ids = pd.Index(ant_xds.variables["antenna_id"].values)
+        antenna_names = ant_xds.variables["antenna_name"].values
         for name in ("baseline_antenna1_id", "baseline_antenna2_id"):
-            positions = antenna_ids.get_indexer(xds[name].values)
+            positions = antenna_ids.get_indexer(xds.variables[name].values)
             if (positions < 0).any():
                 raise KeyError("not all values found in index 'antenna_id'")
-            xds[name].data = antenna_names[positions]
+            xds.variables[name].data = antenna_names[positions]
         xds = xds.rename(
             {
                 "baseline_antenna1_id": "baseline_antenna1_name",

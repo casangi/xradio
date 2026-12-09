@@ -1,3 +1,4 @@
+import copy
 import dataclasses
 import datetime
 import functools
@@ -49,6 +50,7 @@ from xradio.measurement_set._utils._msv2._tables.read_rows import (
 from xradio.measurement_set._utils._msv2._tables.subtable_cache import (
     SubtableCache,
     activate_subtable_cache,
+    active_subtable_cache,
     resolve_subtable_cache,
 )
 from xradio.measurement_set._utils._msv2._tables.table_query import open_table_ro
@@ -1830,6 +1832,23 @@ class BuiltPartition:
         return datatree_from_datasets(self.datasets)
 
 
+def _memoized_build(
+    key: tuple, build: Callable[[], tuple[xr.Dataset, xr.Dataset | None]]
+) -> tuple[xr.Dataset, xr.Dataset | None]:
+    """
+    ``build()``, built once under ``key`` (everything it is built from, with the
+    MS) for the partitions that share the active sub-table cache
+    (``SubtableCache.get_or_build``, amortized: not for a partition alone).
+    Each takes a deep copy, in which the values its datasets share stay shared.
+    """
+    subtable_cache = active_subtable_cache()
+    if subtable_cache is not None:
+        built = subtable_cache.get_or_build(key, build, amortized=True)
+        if built is not None:
+            return copy.deepcopy(built)
+    return build()
+
+
 @contextmanager
 def build_partition(
     in_file: str,
@@ -2067,7 +2086,7 @@ def build_partition(
         # To constrain the time range to load (in pointing, ephemerides, phase_cal data_vars)
         time_min_max = find_min_max_times(utimes, time_tol)
 
-        # Create ant_xds
+        # Create ant_xds and weather_xds
         start = time.time()
         feed_id = unique_1d(
             np.concatenate(
@@ -2079,15 +2098,39 @@ def build_partition(
         )
         antenna_id = unique_1d(np.concatenate([baseline_ant1_id, baseline_ant2_id]))
 
-        ant_xds = create_antenna_xds(
-            in_file,
-            spectral_window_id,
-            antenna_id,
-            feed_id,
-            telescope_name,
-            xds.polarization,
+        def build_antenna_and_weather_xds():
+            ant_xds = create_antenna_xds(
+                in_file,
+                spectral_window_id,
+                antenna_id,
+                feed_id,
+                telescope_name,
+                xds.polarization,
+            )
+            ant_position_xds_with_ids = ant_xds["ANTENNA_POSITION"].set_xindex(
+                "antenna_id"
+            )
+            return ant_xds, create_weather_xds(in_file, ant_position_xds_with_ids)
+
+        # (partitions of the same antennas, feeds, spectral window and
+        # polarizations build the same antenna_xds and weather_xds)
+        ant_xds, weather_xds = _memoized_build(
+            (
+                "antenna_and_weather_xds",
+                in_file,
+                spectral_window_id,
+                antenna_id.dtype.str,
+                tuple(antenna_id.tolist()),
+                feed_id.dtype.str,
+                tuple(feed_id.tolist()),
+                str(telescope_name),
+                tuple(xds.polarization.values.tolist()),
+            ),
+            build_antenna_and_weather_xds,
         )
-        xradio_logger().debug("Time antenna xds  " + str(time.time() - start))
+        xradio_logger().debug(
+            "Time antenna and weather xds " + str(time.time() - start)
+        )
 
         start = time.time()
         gain_curve_xds = create_gain_curve_xds(in_file, spectral_window_id, ant_xds)
@@ -2137,16 +2180,10 @@ def build_partition(
         xds = antenna_ids_to_names(
             xds, ant_xds, is_single_dish, with_antenna_partitioning
         )
-        # but before, keep the name-id arrays, we need them for the pointing and weather xds
+        # but before, keep the name-id arrays, we need them for the pointing xds
         ant_xds_name_ids = ant_xds["antenna_name"].set_xindex("antenna_id")
-        ant_position_xds_with_ids = ant_xds["ANTENNA_POSITION"].set_xindex("antenna_id")
         # No longer needed after converting to name.
         ant_xds = ant_xds.drop_vars("antenna_id")
-
-        # Create weather_xds
-        start = time.time()
-        weather_xds = create_weather_xds(in_file, ant_position_xds_with_ids)
-        xradio_logger().debug("Time weather " + str(time.time() - start))
 
         # Create pointing_xds
         pointing_xds = xr.Dataset()

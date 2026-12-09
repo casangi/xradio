@@ -2658,6 +2658,97 @@ def test_build_partition_keeps_the_key_columns_it_reads(ms_main_layouts):
             assert np.array_equal(values, built.main_rows.getcol(name))
 
 
+@pytest.mark.parametrize("weather_of_antennas", [False, True])
+def test_build_partition_builds_the_antenna_and_weather_xds_once(
+    ms_minimal_required, weather_of_antennas, tmp_path, monkeypatch
+):
+    """
+    With a sub-table cache shared by the partitions, those of the same
+    antennas, feeds, spectral window and polarizations build their antenna_xds
+    and weather_xds once and take copies: identical to the ones each builds with
+    a cache of its own, sharing the station positions as these do (WEATHER
+    rows of the antennas), and no other value.
+    """
+    from xradio._utils._casacore.backend import tables
+    from xradio.measurement_set._utils._msv2._tables.subtable_cache import (
+        SubtableCache,
+    )
+    from xradio.measurement_set._utils._msv2.partition_queries import (
+        create_partitions,
+    )
+
+    msname = ms_minimal_required.fname
+    if weather_of_antennas:
+        # (not of ASDM stations: the weather_xds takes the positions of the
+        # stations from the antenna_xds)
+        msname = shutil.copytree(msname, str(tmp_path / "weather_of_antennas.ms"))
+        with tables.table(
+            os.path.join(msname, "WEATHER"), readonly=False, ack=False
+        ) as weather_tb:
+            weather_tb.removecols(["NS_WX_STATION_ID", "NS_WX_STATION_POSITION"])
+            weather_tb.putcol("ANTENNA_ID", np.arange(weather_tb.nrows()))
+    # (DDIs 2 and 3 have no PHASE_CAL rows: their partitions fail to build)
+    partitions = [
+        partition
+        for partition in create_partitions(msname, ["FIELD_ID"])
+        if partition["DATA_DESC_ID"][0] < 2
+    ]
+    calls = []
+    create_antenna_xds = conversion.create_antenna_xds
+
+    def spy(*args):
+        calls.append(repr([np.asarray(arg).tolist() for arg in args]))
+        return create_antenna_xds(*args)
+
+    monkeypatch.setattr(conversion, "create_antenna_xds", spy)
+
+    def build_all(subtable_cache):
+        calls.clear()
+        built_xdss = []
+        for partition in partitions:
+            with conversion.build_partition(
+                msname,
+                partition,
+                subtable_cache=subtable_cache,
+                defer_main_columns=True,
+            ) as built:
+                built_xdss.append(
+                    (built.datasets["/antenna_xds"], built.datasets["/weather_xds"])
+                )
+        return built_xdss
+
+    own = build_all(None)
+    distinct = set(calls)
+    assert len(distinct) < len(calls) == len(partitions)
+    shared = build_all(SubtableCache(n_partitions=len(partitions)))
+    assert len(calls) == len(distinct)
+
+    def positions_shared(ant_xds, weather_xds):
+        return np.shares_memory(
+            ant_xds.ANTENNA_POSITION.values, weather_xds.STATION_POSITION.values
+        )
+
+    arrays = []
+    for own_xdss, shared_xdss in zip(own, shared, strict=True):
+        for own_xds, shared_xds in zip(own_xdss, shared_xdss, strict=True):
+            xr.testing.assert_identical(shared_xds, own_xds)
+        assert positions_shared(*own_xdss) == weather_of_antennas
+        assert positions_shared(*shared_xdss) == weather_of_antennas
+        arrays.append(
+            [
+                var.values
+                for xds in shared_xdss
+                for name, var in xds.variables.items()
+                if name not in xds.xindexes
+            ]
+        )
+    for idx, partition_arrays in enumerate(arrays):
+        for other_arrays in arrays[idx + 1 :]:
+            assert not any(
+                np.shares_memory(a, b) for a in partition_arrays for b in other_arrays
+            )
+
+
 def _calc_indx_full_scan(tb_tool):
     """calc_indx_for_row_split as it was before the light index: the first
     cell of every column read (raises IndexError if none is 2-D), ANTENNA1

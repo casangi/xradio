@@ -1,15 +1,13 @@
 import numpy as np
 import xarray as xr
 
-from xradio._utils.schema import convert_generic_xds_to_xradio_schema
+from xradio._utils.schema import (
+    convert_generic_xds_to_xradio_schema,
+    generic_xds_to_xradio_variables,
+)
 
 
-def test_convert_generic_xds_to_xradio_schema():
-    """
-    The data variables are added to ``msv4_xds`` in place, in the order of
-    the generic variables, with the measure of their column (if any); the
-    coordinates are assigned to the returned dataset only.
-    """
+def make_generic_xds():
     descriptions = {
         "POSITION": {
             "keywords": {
@@ -32,16 +30,27 @@ def test_convert_generic_xds_to_xradio_schema():
             "other": {"msv2": {"ctds_attrs": {"column_descriptions": descriptions}}}
         },
     )
+    return generic_xds
+
+
+TO_NEW_DATA_VARIABLES = {
+    "DISH_DIAMETER": ["ANTENNA_DISH_DIAMETER", ["antenna_name"]],
+    "POSITION": ["ANTENNA_POSITION", ["antenna_name", "cartesian_pos_label"]],
+    "TYPE": ["ANTENNA_TYPE", ["antenna_name"]],
+}
+TO_NEW_COORDS = {"NAME": ["antenna_name", ["antenna_name"]]}
+
+
+def test_convert_generic_xds_to_xradio_schema():
+    """
+    The data variables are added to ``msv4_xds`` in place, in the order of
+    the generic variables, with the measure of their column (if any); the
+    coordinates are assigned to the returned dataset only.
+    """
+    generic_xds = make_generic_xds()
     msv4_xds = xr.Dataset(attrs={"type": "antenna"})
     out = convert_generic_xds_to_xradio_schema(
-        generic_xds,
-        msv4_xds,
-        {
-            "DISH_DIAMETER": ["ANTENNA_DISH_DIAMETER", ["antenna_name"]],
-            "POSITION": ["ANTENNA_POSITION", ["antenna_name", "cartesian_pos_label"]],
-            "TYPE": ["ANTENNA_TYPE", ["antenna_name"]],
-        },
-        {"NAME": ["antenna_name", ["antenna_name"]]},
+        generic_xds, msv4_xds, TO_NEW_DATA_VARIABLES, TO_NEW_COORDS
     )
 
     names = ["ANTENNA_POSITION", "ANTENNA_DISH_DIAMETER", "ANTENNA_TYPE"]
@@ -57,3 +66,40 @@ def test_convert_generic_xds_to_xradio_schema():
     assert out["ANTENNA_TYPE"].attrs == {} and out["antenna_name"].attrs == {}
     np.testing.assert_array_equal(out["ANTENNA_POSITION"], generic_xds["POSITION"])
     np.testing.assert_array_equal(out["antenna_name"], ["DA41", "CM01"])
+
+
+def test_generic_xds_to_xradio_variables():
+    """
+    The converted columns as Variables (on the generic arrays, with the
+    measure of their column as attrs), in the order of the generic variables;
+    they make the dataset of convert_generic_xds_to_xradio_schema().
+    """
+    generic_xds = make_generic_xds()
+    data_vars, coords = generic_xds_to_xradio_variables(
+        generic_xds, TO_NEW_DATA_VARIABLES, TO_NEW_COORDS
+    )
+
+    assert list(data_vars) == [
+        "ANTENNA_POSITION",
+        "ANTENNA_DISH_DIAMETER",
+        "ANTENNA_TYPE",
+    ]
+    assert list(coords) == ["antenna_name"]
+    assert all(
+        type(var) is xr.Variable for var in [*data_vars.values(), *coords.values()]
+    )
+    assert data_vars["ANTENNA_POSITION"].dims == ("antenna_name", "cartesian_pos_label")
+    assert data_vars["ANTENNA_POSITION"].data is generic_xds["POSITION"].data
+    assert data_vars["ANTENNA_DISH_DIAMETER"].attrs == {
+        "type": "quantity",
+        "units": "m",
+    }
+    assert data_vars["ANTENNA_TYPE"].attrs == {} and coords["antenna_name"].attrs == {}
+    xds = xr.Dataset(data_vars, coords, {"type": "antenna"})
+    expected = convert_generic_xds_to_xradio_schema(
+        generic_xds,
+        xr.Dataset(attrs={"type": "antenna"}),
+        TO_NEW_DATA_VARIABLES,
+        TO_NEW_COORDS,
+    )
+    xr.testing.assert_identical(xds, expected)

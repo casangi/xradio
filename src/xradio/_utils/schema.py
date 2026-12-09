@@ -58,16 +58,41 @@ def convert_generic_xds_to_xradio_schema(
     }
     """
 
+    data_vars, coords = generic_xds_to_xradio_variables(
+        generic_xds, to_new_data_variables, to_new_coords, ref_code
+    )
+    if data_vars:  # in place, as one assignment each, in one merge
+        msv4_xds.update(data_vars)  # (of Variables: nothing to align)
+    return msv4_xds.assign_coords(coords)
+
+
+def generic_xds_to_xradio_variables(
+    generic_xds: xr.Dataset,
+    to_new_data_variables: dict[str, list],
+    to_new_coords: dict[str, list],
+    ref_code: int | None = None,
+) -> tuple[dict[str, xr.Variable], dict[str, xr.Variable]]:
+    """The data variables and coordinates of convert_generic_xds_to_xradio_schema(),
+    as Variables with the measure attrs of their columns, in the order of the
+    generic variables: to make a dataset of them in one construction.
+
+    Parameters
+    ----------
+    generic_xds, to_new_data_variables, to_new_coords, ref_code
+        As for convert_generic_xds_to_xradio_schema().
+
+    Returns
+    -------
+    tuple[dict[str, xr.Variable], dict[str, xr.Variable]]
+        The new data variables and the new coordinates, by name.
+    """
     column_description = generic_xds.attrs["other"]["msv2"]["ctds_attrs"][
         "column_descriptions"
     ]
+    variables = generic_xds.variables
     data_vars = {}
     coords = {}
-    coord_attrs = {}
-
-    name_keys = list(generic_xds.data_vars.keys()) + list(generic_xds.coords.keys())
-
-    for key in name_keys:
+    for key in list(generic_xds.data_vars) + list(generic_xds.coords):
         if key in column_description:
             msv4_measure = column_description_casacore_to_msv4_measure(
                 column_description[key], ref_code
@@ -76,28 +101,18 @@ def convert_generic_xds_to_xradio_schema(
             msv4_measure = None
 
         if key in to_new_data_variables:
-            new_dv = to_new_data_variables[key]
-            data_vars[new_dv[0]] = xr.Variable(
-                new_dv[1], generic_xds[key].data, attrs=msv4_measure or None
+            name, dims = to_new_data_variables[key]
+            data_vars[name] = xr.Variable(
+                dims, variables[key].data, attrs=msv4_measure or None
             )
 
         if key in to_new_coords:
-            new_coord = to_new_coords[key]
-            coords[new_coord[0]] = (
-                new_coord[1],
-                generic_xds[key].data,
+            name, dims = to_new_coords[key]
+            coords[name] = xr.Variable(
+                dims, variables[key].data, attrs=msv4_measure or None
             )
 
-            if msv4_measure:
-                coord_attrs[new_coord[0]] = msv4_measure
-
-    if data_vars:  # in place, as one assignment each, in one merge
-        msv4_xds.update(data_vars)  # (of Variables: nothing to align)
-    msv4_xds = msv4_xds.assign_coords(coords)
-    for coord, attrs in coord_attrs.items():
-        msv4_xds.coords[coord].attrs.update(attrs)
-
-    return msv4_xds
+    return data_vars, coords
 
 
 def column_description_casacore_to_msv4_measure(

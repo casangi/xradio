@@ -511,6 +511,6 @@ requirement for XRADIO objects. XRADIO uses two cycle-free designs:
 - **FITS:** `open_image` and the `xradio_fits_image` engine read FITS and `write_image(..., out_format="fits")` writes it; `load_image` does not read FITS. Compressed (`CompImageHDU`) or scaled (`BSCALE != 1.0` / `BZERO != 0.0`) FITS are incompatible with memmap and raise `RuntimeError`.
 - **`open_processing_set` ≠ `read_image`**; the image reader is `open_image`. No `read_image` exists anywhere.
 - **Stray `.DS_Store` files** are committed throughout the tree — ignore them.
-- **Two different "schema" things:** the typed dataclass framework in `src/xradio/schema/` vs the unrelated runtime mapper `src/xradio/_utils/schema.py` (`convert_generic_xds_to_xradio_schema`). Don't confuse them.
+- **Two different "schema" things:** the typed dataclass framework in `src/xradio/schema/` vs the unrelated runtime mapper `src/xradio/_utils/schema.py` (`convert_generic_xds_to_xradio_schema`; `generic_xds_to_xradio_variables` gives its converted columns as Variables, for the MSv2 builders that make their dataset in one `xr.Dataset(data_vars, coords, attrs)`). Don't confuse them.
 - **Decorated schema classes are not normal objects** — `@xarray_*_schema` overrides `__new__`, so `MySchema(...)` returns a validated `xr.DataArray`/`Dataset`/`dict`; `isinstance(obj, MySchema)` is `False`. Use `check_dataset` / `check_array`.
 - **`xradio_logger()` returns a MODULE** (toolviper's logger module, else stdlib `logging`), not a `Logger` instance — call `.debug(...)` / `.info(...)` directly on it.

@@ -21,6 +21,7 @@ from xradio._utils.schema import (
     casacore_to_msv4_measure_type,
     column_description_casacore_to_msv4_measure,
     convert_generic_xds_to_xradio_schema,
+    generic_xds_to_xradio_variables,
 )
 from xradio.measurement_set._utils._msv2._tables.read import (
     convert_casacore_time_to_mjd,
@@ -78,20 +79,28 @@ def create_field_and_source_xds(
 
     start_time = time.time()
 
-    field_and_source_xds = xr.Dataset(attrs={"type": "field_and_source"})
-
     (
-        field_and_source_xds,
+        data_vars,
+        coords,
+        attrs,
         ephemeris_path,
         ephemeris_table_name,
         source_id,
         field_names,
     ) = extract_field_info_and_check_ephemeris(
-        field_and_source_xds, in_file, field_id, field_times, is_single_dish
+        in_file, field_id, field_times, is_single_dish
     )
 
-    field_and_source_xds, num_lines = extract_source_info(
-        field_and_source_xds, in_file, source_id, spectral_window_id
+    source_data_vars, source_coords, num_lines = extract_source_info(
+        in_file,
+        source_id,
+        spectral_window_id,
+        attrs["type"] == "field_and_source_ephemeris",
+    )
+
+    # (made at once)
+    field_and_source_xds = xr.Dataset(
+        data_vars | source_data_vars, coords | source_coords, attrs
     )
 
     if field_and_source_xds.attrs["type"] == "field_and_source_ephemeris":
@@ -581,51 +590,52 @@ def pad_missing_sources(
 
 
 def extract_source_info(
-    xds: xr.Dataset,
     path: str,
     source_id: int | np.ndarray,
     spectral_window_id: int,
-) -> tuple[xr.Dataset, int]:
+    is_ephemeris: bool,
+) -> tuple[dict, dict, int]:
     """
-    Extracts source information from the given path and adds it to the xarray dataset.
+    Extracts source information from the given path.
 
     Parameters:
     ----------
-    xds : xr.Dataset
-        The xarray dataset to which the source information will be added.
     path : str
         The path to the input file.
     source_id : Union[int, np.ndarray]
         The ID of the source.
     spectral_window_id : int
         The ID of the spectral window.
+    is_ephemeris : bool
+        Whether the field_and_source_xds has ephemeris data (then the
+        SOURCE_DIRECTION of the source table is not included).
 
     Returns:
     -------
-    xds : xr.Dataset
-        The xarray dataset with the added source information.
+    data_vars : dict
+        The data variables of the source information.
+    coords : dict
+        The coordinates of the source information.
     num_lines : int
         Sum of num_lines for all unique sources extracted.
     """
     unknown = to_np_array(["Unknown"] * len(source_id))
 
+    data_vars = {}
     coords = {}
 
     if all(source_id == -1):
         xradio_logger().warning(
             "Source_id is -1. No source information will be included in the field_and_source_xds."
         )
-        xds = xds.assign_coords(
-            {"source_name": ("field_name", unknown)}
-        )  # Need to add this for ps.summary() to work.
-        return xds, 0
+        # Need to add this for ps.summary() to work.
+        return data_vars, {"source_name": ("field_name", unknown)}, 0
 
     if not os.path.isdir(os.path.join(path, "SOURCE")):
         xradio_logger().warning(
             f"Could not find SOURCE table for source_id {source_id}. Source information will not be included in the field_and_source_xds."
         )
-        xds = xds.assign_coords({"source_name": ("field_name", unknown)})
-        return xds, 0
+        return data_vars, {"source_name": ("field_name", unknown)}, 0
 
     unique_source_id = unique_1d(source_id)
     taql_where = f"where (SOURCE_ID IN [{','.join(map(str, unique_source_id))}]) AND (SPECTRAL_WINDOW_ID = {spectral_window_id})"
@@ -641,10 +651,8 @@ def extract_source_info(
         xradio_logger().warning(
             f"SOURCE table empty for (unique) source_id {unique_source_id} and spectral_window_id {spectral_window_id}."
         )
-        xds = xds.assign_coords(
-            {"source_name": ("field_name", unknown)}
-        )  # Need to add this for ps.summary() to work.
-        return xds, 0
+        # Need to add this for ps.summary() to work.
+        return data_vars, {"source_name": ("field_name", unknown)}, 0
 
     assert len(source_xds.SPECTRAL_WINDOW_ID) == 1, (
         "Can only process source table with a single spectral_window_id for a given MSv4 partition."
@@ -680,14 +688,12 @@ def extract_source_info(
     # else:
 
     source_xds = source_xds.sel(SOURCE_ID=source_id)
-    coords["source_name"] = (
-        "field_name",
-        np.char.add(source_xds["NAME"].data, np.char.add("_", source_id.astype(str))),
+    source_name = np.char.add(
+        source_xds["NAME"].data, np.char.add("_", source_id.astype(str))
     )
     direction_dims = ["field_name", "sky_dir_label"]
     # coords["source_id"] = ("time", source_id)
 
-    is_ephemeris = xds.attrs["type"] == "field_and_source_ephemeris"
     # If ephemeris data is present we ignore the SOURCE_DIRECTION in the source table.
     if not is_ephemeris:
         direction_msv2_col = "DIRECTION"
@@ -708,8 +714,8 @@ def extract_source_info(
         location_msv4_measure = column_description_casacore_to_msv4_measure(
             source_column_description[direction_msv2_col]
         )
-        xds["SOURCE_DIRECTION"] = xr.DataArray(
-            direction_var.data, dims=direction_dims, attrs=location_msv4_measure
+        data_vars["SOURCE_DIRECTION"] = xr.Variable(
+            direction_dims, direction_var.data, attrs=location_msv4_measure
         )
 
     # Do we have line data:
@@ -723,18 +729,16 @@ def extract_source_info(
             source_xds, source_id, num_lines
         )
 
-        xds = xds.assign_coords(line_coords)
+        coords.update(line_coords)
 
         to_new_data_variables = {
             "REST_FREQUENCY": ["LINE_REST_FREQUENCY", line_dims],
             "SYSVEL": ["LINE_SYSTEMIC_VELOCITY", line_dims],
         }
-        to_new_coords = {
-            "TIME": ["field_name", ["field_name"]],
-        }
-        convert_generic_xds_to_xradio_schema(
-            source_xds, xds, to_new_data_variables, to_new_coords
+        line_data_vars, _ = generic_xds_to_xradio_variables(
+            source_xds, to_new_data_variables, {}
         )
+        data_vars.update(line_data_vars)
 
     # Need to add doppler info if present. Add check.
     try:
@@ -749,15 +753,14 @@ def extract_source_info(
     except ValueError:
         pass
 
-    xds = xds.assign_coords(coords)
+    coords["source_name"] = ("field_name", source_name)
 
     _, unique_source_ids_indices = np.unique(source_xds.SOURCE_ID, return_index=True)
 
-    return xds, np.sum(num_lines[unique_source_ids_indices])
+    return data_vars, coords, np.sum(num_lines[unique_source_ids_indices])
 
 
 def extract_field_info_and_check_ephemeris(
-    field_and_source_xds: xr.Dataset,
     in_file: str,
     field_id: int | np.ndarray,
     field_times: list,
@@ -768,8 +771,6 @@ def extract_field_info_and_check_ephemeris(
 
     Parameters:
     ----------
-    field_and_source_xds : xr.Dataset
-        The xarray dataset to which the field and source information will be added.
     in_file : str
         The path to the input file.
     field_id : Union[int, np.ndarray]
@@ -781,8 +782,12 @@ def extract_field_info_and_check_ephemeris(
 
     Returns:
     -------
-    field_and_source_xds : xr.Dataset
-        The xarray dataset with the added field and source information.
+    data_vars : dict
+        The data variables of the field information.
+    coords : dict
+        The coordinates of the field information.
+    attrs : dict
+        The attrs of the field_and_source_xds.
     ephemeris_path : str
         The path to the ephemeris table.
     ephemeris_table_name : str
@@ -815,6 +820,7 @@ def extract_field_info_and_check_ephemeris(
 
     ephemeris_table_name = None
     ephemeris_path = None
+    attrs = {"type": "field_and_source"}
 
     # Need to check if ephemeris_id is present and if ephemeris table is present.
     if "EPHEMERIS_ID" in field_xds:
@@ -840,12 +846,11 @@ def extract_field_info_and_check_ephemeris(
                 e_index = ephemeris_name_table_index[0]
                 ephemeris_path = os.path.join(in_file, "FIELD")
                 ephemeris_table_name = files[e_index]
-                field_and_source_xds.attrs["type"] = "field_and_source_ephemeris"
+                attrs["type"] = "field_and_source_ephemeris"
             else:
                 xradio_logger().warning(
                     f"Could not find ephemeris table for field_id {field_id}. Ephemeris information will not be included in the field_and_source_xds."
                 )
-    from xradio._utils.schema import convert_generic_xds_to_xradio_schema
 
     if is_single_dish:
         to_new_data_variables = {
@@ -878,29 +883,27 @@ def extract_field_info_and_check_ephemeris(
             field_xds.get(delay_dir_ref_col), delay_dir_ref_col
         )
 
-    field_and_source_xds = convert_generic_xds_to_xradio_schema(
-        field_xds, field_and_source_xds, to_new_data_variables, to_new_coords, ref_code
+    data_vars, coords = generic_xds_to_xradio_variables(
+        field_xds, to_new_data_variables, to_new_coords, ref_code
     )
 
     # Some field names are not unique. We need to add the field_id to the field_name to make it unique.
-    # (on the arrays: no DataArray to align)
-    field_and_source_xds = field_and_source_xds.assign_coords(
-        {
-            "field_name": np.char.add(
-                field_and_source_xds["field_name"].data,
-                np.char.add("_", field_and_source_xds["field_id"].data.astype(str)),
-            ),
-            "sky_dir_label": ["ra", "dec"],
-        }
+    # (field_id should not be in final xds, and no longer needed past this point)
+    field_name = np.char.add(
+        coords["field_name"].data,
+        np.char.add("_", coords.pop("field_id").data.astype(str)),
     )
+    coords["field_name"] = field_name
+    coords["sky_dir_label"] = ["ra", "dec"]
 
-    temp = field_and_source_xds.set_xindex("field_id")
-    field_names = temp.sel(field_id=field_id).field_name.data
-    # field_id shouldn ot be in final xds, and no longer needed past this point
-    field_and_source_xds = field_and_source_xds.drop_vars("field_id")
+    # The field_name of each field_id (by positions in the sorted
+    # unique_field_id; an array also for a scalar field_id)
+    field_names = field_name[np.searchsorted(unique_field_id, field_id), ...]
 
     return (
-        field_and_source_xds,
+        data_vars,
+        coords,
+        attrs,
         ephemeris_path,
         ephemeris_table_name,
         source_id,

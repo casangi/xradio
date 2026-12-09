@@ -116,6 +116,49 @@ def test_create_field_and_source_xds_misbehaved(ms_minimal_misbehaved):
     )
 
 
+@pytest.mark.parametrize(
+    "field_id, expected_field_names, expected_source_names",
+    [
+        (
+            np.array([1, 0, 1]),
+            np.array(["NGC3031_1", "NGC3031_0", "NGC3031_1"]),
+            ["test_source_name_0", "Unknown_5"],
+        ),
+        (np.array(1), np.array("NGC3031_1"), ["Unknown"]),
+    ],
+)
+def test_create_field_and_source_xds_field_names(
+    ms_minimal_misbehaved, field_id, expected_field_names, expected_source_names
+):
+    """
+    The field_names are those of the field_id, in their order (also repeated,
+    and as a 0-d array for a scalar field_id); the field_name and source_name
+    coordinates are those of the unique field_id (the source of the last field
+    is missing from the SOURCE table).
+    """
+    field_and_source_xds, _, _, field_names = create_field_and_source_xds(
+        ms_minimal_misbehaved.fname,
+        field_id,
+        0,
+        np.arange(field_id.size),
+        False,
+        (0, 1e10),
+        True,
+    )
+
+    assert type(field_names) is np.ndarray
+    assert field_names.shape == field_id.shape
+    assert field_names.dtype == field_and_source_xds["field_name"].dtype
+    np.testing.assert_array_equal(field_names, expected_field_names)
+    np.testing.assert_array_equal(
+        field_and_source_xds["field_name"], np.unique(expected_field_names)
+    )
+    np.testing.assert_array_equal(
+        field_and_source_xds["source_name"], expected_source_names
+    )
+    check_dataset(field_and_source_xds, FieldSourceXds)
+
+
 def test_create_field_and_source_xds_without_opt(ms_minimal_without_opt):
     field_and_source_xds, source_id, num_lines, field_names = (
         create_field_and_source_xds(

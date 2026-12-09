@@ -1425,6 +1425,53 @@ def test_load_generic_table_selection_with_taql(
         _assert_xds_bit_identical(expected, actual)
 
 
+@pytest.mark.parametrize(
+    "kind, taql_where, ignore, n_selected",
+    [
+        ("importasdm", None, [], 1),
+        ("importasdm", " WHERE (NS_WX_STATION_ID IN [1,3])", [], 1),
+        ("importasdm", " WHERE (ANTENNA_ID IN [-1])", [], 1),
+        ("importasdm", " WHERE (ANTENNA_ID IN [-1])", ["NS_WX_STATION_ID"], 0),
+        ("standard", None, [], 1),
+        ("standard", " WHERE (ANTENNA_ID IN [1,3])", [], 1),
+    ],
+)
+def test_load_generic_table_selects_weather_rows_in_memory(
+    ms_minimal_required, kind, taql_where, ignore, n_selected, tmp_path, monkeypatch
+):
+    """
+    WEATHER rows are selected in memory too (but with NS_WX_STATION_ID not
+    loaded), with the ANTENNA_ID of the TaQL selection: in importasdm's
+    tables (ANTENNA_ID -1), the NS_WX_STATION_ID of the selected rows.
+    """
+    import os
+    import shutil
+
+    from xradio._utils._casacore.backend import tables
+    from xradio.measurement_set._utils._msv2.subtables import subt_rename_ids
+
+    path = str(tmp_path / "WEATHER")
+    shutil.copytree(os.path.join(ms_minimal_required.fname, "WEATHER"), path)
+    with tables.table(path, readonly=False, ack=False) as tb:
+        station_ids = tb.getcol("NS_WX_STATION_ID")
+        if kind == "standard":
+            tb.putcol("ANTENNA_ID", station_ids)
+            tb.removecols(["NS_WX_STATION_ID", "NS_WX_STATION_POSITION"])
+    (actual, selected), expected = _load_selected_and_with_taql(
+        monkeypatch,
+        str(tmp_path),
+        "WEATHER",
+        timecols=["TIME"],
+        ignore=ignore,
+        rename_ids=subt_rename_ids["WEATHER"],
+        taql_where=taql_where,
+    )
+    assert selected == n_selected
+    _assert_xds_bit_identical(expected, actual)
+    if not ignore and taql_where is None:
+        assert actual["ANTENNA_ID"].values.tolist() == sorted(station_ids.tolist())
+
+
 @pytest.mark.parametrize("ms_fixture", ["ms_minimal_required", "ms_minimal_misbehaved"])
 def test_load_generic_table_selected_rows_identical(ms_fixture, request, monkeypatch):
     """The selections of every sub-table of the generated MSs are the same in

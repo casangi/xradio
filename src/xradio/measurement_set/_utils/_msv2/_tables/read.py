@@ -1082,11 +1082,11 @@ def _load_selected_rows(
     -------
     xr.Dataset | None
         None if the rows are to be read with TaQL (no cache, a where that
-        parse_taql_where() does not parse, WEATHER (whose ANTENNA_ID can come
-        from the selection's NS_WX_STATION_ID), a table that is not read whole).
+        parse_taql_where() does not parse, a table that is not read whole, a
+        WEATHER table whose NS_WX_STATION_ID is not read whole as integers).
     """
     subtable_cache = active_subtable_cache()
-    if subtable_cache is None or infile.endswith("WEATHER"):
+    if subtable_cache is None:
         return None
     terms = parse_taql_where(taql_where)
     if terms is None:
@@ -1099,12 +1099,21 @@ def _load_selected_rows(
     if table_rows is None:
         return None
 
+    station_ids = None
     if table_rows.nrows == 0:
         rows = None
     else:
         rows = _where_rows(table_rows, terms)
         if rows is None:
             return None
+        if infile.endswith("WEATHER") and "NS_WX_STATION_ID" in table_rows.colnames:
+            # importasdm's ANTENNA_ID (-1): raw_col_data_to_coords_vars() gives
+            # the NS_WX_STATION_ID of the selection instead
+            station_ids = table_rows.columns.get("NS_WX_STATION_ID")
+            if table_rows.col_types.get("NS_WX_STATION_ID") != "int" or not isinstance(
+                station_ids, np.ndarray
+            ):
+                return None
     subtable_cache.count("rows_selected")
     attrs = {"other": {"msv2": {"ctds_attrs": copy.deepcopy(table_rows.cc_attrs)}}}
     if rows is None:
@@ -1127,8 +1136,10 @@ def _load_selected_rows(
             data = data[rows]
         if data is None or len(data) == 0:
             continue
+        if col == "ANTENNA_ID" and station_ids is not None:
+            # as getcol() reads them
+            data = station_ids[rows].astype(CASACORE_TO_NUMPY_DTYPE["int"])
 
-        # (the table is only used for WEATHER, never read whole)
         array_type, array_data = raw_col_data_to_coords_vars(
             infile, None, col, data, timecols
         )
@@ -1632,8 +1643,10 @@ def raw_col_data_to_coords_vars(
     ----------
     inpath: str
         input table path
-    tb_tool: tables.table :
-        table toold being used to load data
+    tb_tool: tables.table | None :
+        table tool being used to load data (None: rows selected in memory,
+        whose WEATHER ANTENNA_ID ``data`` already are the NS_WX_STATION_ID
+        values of a table that has them)
     col: str :
         column
     data: np.ndarray :
@@ -1686,6 +1699,7 @@ def raw_col_data_to_coords_vars(
         if (
             inpath.endswith("WEATHER")
             and col == "ANTENNA_ID"
+            and tb_tool is not None
             and "NS_WX_STATION_ID" in tb_tool.colnames()
         ):
             data = tb_tool.getcol("NS_WX_STATION_ID")

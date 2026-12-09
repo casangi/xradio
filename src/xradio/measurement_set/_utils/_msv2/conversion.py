@@ -670,6 +670,7 @@ def create_coordinates(
     baseline_ant2_id: np.ndarray,
     scan_id: np.ndarray,
     scan_intents: list[str],
+    main_column_descriptions: dict[str, dict],
 ) -> tuple[dict, int]:
     """
     Creates the coordinates of a VisibilityXds/SpectrumXds, with all their MSv4
@@ -695,6 +696,8 @@ def create_coordinates(
     scan_intents :
         list of SCAN_INTENT values from MSv2, for the scan_intents attribute of the
         scan_name coord
+    main_column_descriptions :
+        The column descriptions of the MAIN table (extract_table_attributes)
 
     Returns
     -------
@@ -774,8 +777,6 @@ def create_coordinates(
     )
 
     ###### Create Time Coordinate ######
-    main_table_attrs = extract_table_attributes(in_file)
-    main_column_descriptions = main_table_attrs["column_descriptions"]
     time_attrs = column_description_casacore_to_msv4_measure(
         main_column_descriptions["TIME"]
     )
@@ -861,7 +862,7 @@ def data_variables_parallel_mode(
 
 
 def create_data_variables(
-    in_file: str,
+    main_column_descriptions: dict[str, dict],
     xds: xr.Dataset,
     main_rows: MainTableRows,
     time_baseline_shape: tuple[int, int],
@@ -889,8 +890,8 @@ def create_data_variables(
 
     Parameters
     ----------
-    in_file : str
-        Input MSv2 path.
+    main_column_descriptions : dict[str, dict]
+        The column descriptions of the MAIN table (extract_table_attributes).
     xds : xr.Dataset
         Main xds, with its coordinates already set.
     main_rows : MainTableRows
@@ -941,9 +942,6 @@ def create_data_variables(
     for spectrum_col, col in spectrum_fallback_columns.items():
         if target_cols.issuperset({col, spectrum_col}):
             target_cols.remove(col)
-
-    main_table_attrs = extract_table_attributes(in_file)
-    main_column_descriptions = main_table_attrs["column_descriptions"]
 
     # Use a double-ended queue in case WEIGHT_SPECTRUM (SIGMA_SPECTRUM) conversion
     # fails, and we need to add WEIGHT (SIGMA) to list of columns to convert
@@ -1963,6 +1961,11 @@ def build_partition(
         scan_id[tidxs, bidxs] = tb_tool.getcol("SCAN_NUMBER")
         scan_id = np.max(scan_id, axis=1)
 
+        # (a copy of the cached descriptions, for the coordinates and the data
+        # variables)
+        main_column_descriptions = extract_table_attributes(in_file)[
+            "column_descriptions"
+        ]
         coords, spectral_window_id = create_coordinates(
             in_file,
             ddi,
@@ -1972,6 +1975,7 @@ def build_partition(
             baseline_ant2_id,
             scan_id,
             scan_intents,
+            main_column_descriptions,
         )
         # (made with its coordinates at once: assign_coords copies and merges
         # the dataset again)
@@ -1998,7 +2002,7 @@ def build_partition(
             else None
         )
         create_data_variables(
-            in_file,
+            main_column_descriptions,
             xds,
             tb_tool,
             time_baseline_shape,

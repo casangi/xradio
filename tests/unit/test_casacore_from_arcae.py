@@ -716,6 +716,62 @@ def test_read_only_rows_and_writability_without_arcae_calls(
             call()
 
 
+@pytest.mark.parametrize(
+    "lockoptions, unsynced",
+    [({"option": "usernoread"}, True), ("nolock", True), ("default", False)],
+)
+def test_read_only_descriptions_without_arcae_calls(tmp_path, lockoptions, unsynced):
+    """A read-only table that never synchronizes with the table's writers
+    reads its table description once: the column descriptions, the table
+    description (a copy), the keywords and the column names are those of its
+    open. Other read-only tables read the column descriptions once and ask
+    arcae for the rest every time."""
+    path = str(tmp_path / "desc.tbl")
+    desc = tables.maketabdesc(
+        [tables.makescacoldesc("S", 0), tables.makearrcoldesc("A", 0.0, ndim=1)]
+    )
+    with tables.table(path, desc, nrow=2, readonly=False) as tb:
+        tb.putkeyword("K", 1)
+    calls = []
+    with tables.table(path, lockoptions=lockoptions) as tb:
+        arcae_table = tb._t
+        expected = {
+            "desc": arcae_table.tabledesc(),
+            "colnames": arcae_table.columns(),
+            "S": arcae_table.getcoldesc("S"),
+            "A": arcae_table.getcoldesc("A"),
+        }
+
+        class Spy:
+            def __getattr__(self, name):
+                calls.append(name)
+                return getattr(arcae_table, name)
+
+        tb._t = Spy()
+        try:
+            for _ in range(2):
+                assert tb.colnames() == expected["colnames"]
+            for _ in range(2):
+                got = tb.getdesc()
+                assert got == expected["desc"]
+                got["S"].clear()
+            for col in ("S", "A"):
+                assert tb.getcoldesc(col) == expected[col]
+                tb.getcoldesc(col).clear()
+            assert tb.getcoldesc("S") == expected["S"]
+            with tables.table(path, readonly=False) as writer:
+                writer.putkeyword("K", 2)
+            keywords = tb.getkeywords()
+            assert keywords == {"K": 1} or not unsynced
+        finally:
+            tb._t = arcae_table
+    assert calls == (
+        ["columns", "tabledesc"]
+        if unsynced
+        else ["columns", "columns", "tabledesc", "tabledesc", "tabledesc", "tabledesc"]
+    )
+
+
 def test_query_name_writes_a_reference_table(tmp_path):
     path, ref = str(tmp_path / "plain.tbl"), str(tmp_path / "ref.tbl")
     desc = tables.maketabdesc([tables.makescacoldesc("S", 0)])

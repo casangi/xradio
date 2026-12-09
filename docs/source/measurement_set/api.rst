@@ -49,7 +49,7 @@ indexed or computed: only the rows of the selected times and baselines, at most 
 of channels and range of polarizations). The channels of a spectral window of decreasing frequency go into increasing
 frequency (see :doc:`Conventions </conventions>`) as they are read: the values of a read, and the blocks of Dask chunks,
 are C-contiguous arrays, not reversed views (on which NumPy reductions are slower). With arcae, the reads of an MS share
-a MAIN table kept open in the process (of the 8 MSs used last, until its lock file shows that it changed, and at exit),
+a MAIN table kept open in the process (of the 8 MSs used last, until it shows a change on disk, and at exit),
 so that the tiles a read loads serve the next reads: ``XRADIO_ARCAE_NINSTANCES`` instances (default 4) read in parallel,
 each with a tile cache of ``XRADIO_ARCAE_CACHE_MIB`` MiB per storage manager (default 256, ``0`` for no bound) and a
 file descriptor per storage manager file (a read that cannot open it, for too many open files say, closes those that no

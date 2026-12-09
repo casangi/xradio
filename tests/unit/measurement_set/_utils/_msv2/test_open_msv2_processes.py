@@ -353,6 +353,8 @@ def open_files():
 
 from xradio.measurement_set._utils._msv2 import backend_arrays
 
+# (MAIN kept open just after a write, as in the conftest)
+backend_arrays.KEPT_MAIN_RECENT_CHANGE_NS = 0
 with open(payload_path, "rb") as payload:
     subset = pickle.load(payload)
 seen = {"open_after_load": open_files(), "memo_after_load": len(backend_arrays.INDEX_MEMO)}

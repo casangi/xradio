@@ -22,6 +22,7 @@ from xradio.measurement_set._utils._msv2._tables.table_lock_file import (
     table_nrows,
     tables_state,
     tables_state_within,
+    uncounted_files,
 )
 
 KEY_COLUMNS = (
@@ -188,6 +189,86 @@ def test_data_manager_files_names(tmp_path):
     assert list(data_manager_files(str(tmp_path), 10)) == ["table.f10"]
     assert data_manager_files(str(tmp_path), None) == {}
     assert data_manager_files(str(tmp_path), 1)["table.f1"][0] == 3
+
+
+def _multifile_table(path):
+    """A table of a FLAG column held indirectly by a StandardStMan, stored
+    with casacore's MultiFile option (the files of all its data managers in
+    table.mf): made by a process whose casacore reads that option from its
+    aipsrc (CASARCFILES)."""
+    rc_path = path + ".rc"
+    with open(rc_path, "w") as rc_file:
+        rc_file.write("table.storage.option: multifile\n")
+    code = (
+        "import sys\n"
+        "import numpy as np\n"
+        "from xradio._utils._casacore.backend import tables\n"
+        "desc = tables.makearrcoldesc('FLAG', False, ndim=2, valuetype='boolean')\n"
+        "with tables.table(sys.argv[1], tables.maketabdesc([desc]), nrow=4,\n"
+        "                  readonly=False, ack=False) as table:\n"
+        "    table.putcol('FLAG', np.zeros((4, 3, 2), bool))\n"
+    )
+    env = dict(os.environ, CASARCFILES=rc_path)
+    subprocess.run([sys.executable, "-c", code, path], check=True, env=env)
+    return path
+
+
+def test_uncounted_files(ms_copy, tmp_path, monkeypatch):
+    """
+    uncounted_files: the files of a table whose writes its lock file may not
+    show, with their inode, size and time, by the data managers of the table
+    in its state (DATA_MANAGERS_MEMO; read from the table and memoised if
+    they are not): of "dense" with MODEL_DATA in a DyscoStMan, the
+    table.f<N>i file of its StandardStMan (FLAG) and the file of the
+    DyscoStMan, which FLAG and MODEL_DATA rewritten in place change, not the
+    lock file; of a table with MultiFile storage, its table.mf. Of the names
+    that tables_state listed for the table in its state, else of those on
+    disk; None if one cannot be read, or if a data manager reads another
+    table.
+    """
+    msname = ms_copy("dense", "dysco")
+    lock = read_table_lock(msname)
+    key = table_lock_file._data_managers_key(msname, lock)
+    assert table_lock_file.DATA_MANAGERS_MEMO.get(key) is None
+    files = uncounted_files(msname, lock)
+    assert [entry[0] for entry in files] == ["table.f1i", "table.f3"]  # (Dysco)
+    assert table_lock_file.DATA_MANAGERS_MEMO.get(key) is not None
+    for column, change in (("FLAG", lambda v: ~v), ("MODEL_DATA", lambda v: 2 * v)):
+        with tables.table(msname, readonly=False, ack=False) as table:
+            table.putcol(column, change(table.getcol(column)))
+        assert read_table_lock(msname) == lock
+        assert uncounted_files(msname, lock) != files
+        files = uncounted_files(msname, lock)
+    listed = []
+    listdir = os.listdir
+
+    def spy(path):
+        listed.append(path)
+        return listdir(path)
+
+    table_lock_file.UNCOUNTED_FILES_MEMO.clear()
+    tables_state((msname,))
+    monkeypatch.setattr(table_lock_file.os, "listdir", spy)
+    assert uncounted_files(msname, lock) == files and listed == []
+    os.rename(os.path.join(msname, "table.f1i"), os.path.join(msname, "moved"))
+    assert uncounted_files(msname, lock) is None
+    table_lock_file.TABLE_FILES_MEMO.clear()
+    table_lock_file.UNCOUNTED_FILES_MEMO.clear()
+    assert uncounted_files(msname, lock) == files[1:] and listed == [msname]
+    dms = table_lock_file.DATA_MANAGERS_MEMO.get(key)
+    forward = ["ForwardColumnEngine", "Forward", None, ["FORWARDED"]]
+    table_lock_file.DATA_MANAGERS_MEMO.put(key, dms + [forward])
+    table_lock_file.UNCOUNTED_FILES_MEMO.clear()
+    assert uncounted_files(msname, lock) is None
+
+    path = _multifile_table(str(tmp_path / "multifile.tab"))
+    lock = read_table_lock(path)
+    files = uncounted_files(path, lock)
+    assert [entry[0] for entry in files] == ["table.mf"]
+    with tables.table(path, readonly=False, ack=False) as table:
+        table.putcol("FLAG", ~table.getcol("FLAG"))
+    assert read_table_lock(path) == lock
+    assert uncounted_files(path, lock) != files
 
 
 # --- rows of a table held open in this process ---------------------------------

@@ -19,7 +19,11 @@ import xarray as xr
 from xradio._utils._casacore.backend import BACKEND, tables
 from xradio.measurement_set._utils._msv2 import backend_arrays, conversion, stream_write
 from xradio.measurement_set._utils._msv2._tables.read_rows import ColumnStorage
-from xradio.measurement_set._utils._msv2._tables.table_lock_file import read_table_lock
+from xradio.measurement_set._utils._msv2._tables.table_lock_file import (
+    read_table_lock,
+    tables_state_within,
+    uncounted_files,
+)
 from xradio.measurement_set._utils._msv2.backend_arrays import (
     INDEX_MEMO,
     MSv2BackendArray,
@@ -1021,6 +1025,90 @@ def test_main_kept_open_between_reads(ms_copy, monkeypatch):
     lazy_other, _, _ = lazy_and_reference(other, 0)
     lazy_other["VISIBILITY"].values  # noqa: B018
     assert len(opened) == 4 and opened[2]._closed and len(kept) == 1
+
+
+@pytest.mark.parametrize(
+    "column, name, change",
+    [
+        ("FLAG", "FLAG", np.logical_not),
+        ("MODEL_DATA", "VISIBILITY_MODEL", lambda values: 2 * values),
+    ],
+)
+def test_kept_main_renewed_when_an_uncounted_write_changes_it(
+    ms_copy, monkeypatch, column, name, change
+):
+    """casacore counts in the lock file of MAIN neither an array held
+    indirectly by a StandardStMan, rewritten in place (FLAG of "dense", in
+    table.f1i), nor a write of a DyscoStMan (MODEL_DATA, added in one): with
+    arcae, the next read sees it all the same, with MAIN opened again (the
+    state of MAIN that KEPT_MAIN compares has their files, uncounted_files);
+    while one changed less than KEPT_MAIN_RECENT_CHANGE_NS ago, the reads
+    open MAIN themselves, and see a write that leaves them as they were (as
+    one within the resolution of file times may)."""
+    msname = ms_copy("dense", "dysco")
+    lazy, reference, _ = lazy_and_reference(msname, 0)
+    opened = []
+    open_kept_main = backend_arrays._open_kept_main
+
+    def spy(path):
+        opened.append(open_kept_main(path))
+        return opened[-1]
+
+    monkeypatch.setattr(backend_arrays, "_open_kept_main", spy)
+    values = reference[name].values
+    assert_same_values(lazy[name].values, values)
+    lock = read_table_lock(msname)
+    _update_main(msname, column, change)
+    assert read_table_lock(msname) == lock
+    changed = lazy_and_reference(msname, 0)[1][name].values
+    assert not np.array_equal(changed, values)
+    # (the last time first: a DyscoStMan keeps the rows it read last)
+    assert_same_values(lazy[name].isel(time=-1).values, changed[-1])
+    assert_same_values(lazy[name].values, changed)
+    if BACKEND == "arcae":
+        assert len(opened) == 2 and opened[0]._closed and not opened[1]._closed
+    monkeypatch.setattr(backend_arrays, "KEPT_MAIN_RECENT_CHANGE_NS", 3600 * 10**9)
+    files = uncounted_files(msname, read_table_lock(msname))
+    _update_main(msname, column, change)
+    for file_name, _, _, mtime in files:
+        path = os.path.join(msname, file_name)
+        os.utime(path, ns=(os.stat(path).st_atime_ns, mtime))
+    assert uncounted_files(msname, read_table_lock(msname)) == files
+    assert_same_values(lazy[name].values, lazy_and_reference(msname, 0)[1][name].values)
+    assert backend_arrays._main_state(msname) is None
+    assert len(opened) == (2 if BACKEND == "arcae" else 0)
+
+
+def test_main_not_kept_when_its_columns_are_read_from_another_table(
+    ms_copy, monkeypatch, tmp_path
+):
+    """python-casacore's msconcat makes a MAIN whose columns are read from a
+    concatenation of its parts (ForwardColumnEngine; the concatenation has no
+    lock file): no write of a part shows in its lock file or files, so it is
+    not kept (uncounted_files: None) and every read opens it, seeing the
+    writes of the parts."""
+    msutil = pytest.importorskip(
+        "casacore.tables.msutil", reason="msconcat is python-casacore's"
+    )
+    part = ms_copy("dense", name="part.ms")
+    concat = str(tmp_path / "concat.ms")
+    msutil.msconcat([part], concat, concatTime=False)
+    lazy, reference, _ = lazy_and_reference(concat, 0)
+    opened = []
+    open_kept_main = backend_arrays._open_kept_main
+
+    def spy(path):
+        opened.append(path)
+        return open_kept_main(path)
+
+    monkeypatch.setattr(backend_arrays, "_open_kept_main", spy)
+    values = reference["VISIBILITY"].values
+    assert_same_values(lazy["VISIBILITY"].values, values)
+    _update_main(part, "DATA", lambda data: 2 * data)
+    doubled = lazy_and_reference(concat, 0)[1]["VISIBILITY"].values
+    assert not np.array_equal(doubled, values)
+    assert_same_values(lazy["VISIBILITY"].values, doubled)
+    assert opened == [] and backend_arrays._main_state(concat) is None
 
 
 def test_main_opened_ahead_by_the_open(ms_copy, monkeypatch):
@@ -2515,12 +2603,12 @@ def test_reads_share_looks_at_the_ms_that_began_after_they_started(
     keys_state = backend_arrays.keys_state
     looking, release = threading.Event(), threading.Event()
 
-    def spy(path):
+    def spy(path, *args):
         looks.append(path)
         if len(looks) == 2:  # (lasts until released)
             looking.set()
             assert release.wait(10)
-        return keys_state(path)
+        return keys_state(path, *args)
 
     monkeypatch.setattr(backend_arrays, "keys_state", spy)
     lock_reads = []
@@ -2533,7 +2621,10 @@ def test_reads_share_looks_at_the_ms_that_began_after_they_started(
     started = time.monotonic_ns()
     main, keys = disk_states.get(msname, started)
     assert lock_reads == []  # (MAIN's lock file is read by keys_state alone)
-    assert keys == keys_state(msname)
+    # (with arcae, the look memoised MAIN's data managers, uncounted_files: the
+    # looks since have the files of its key columns' data managers only)
+    now = (main, keys_state(msname))
+    assert tables_state_within(now[1], keys)
     assert main is None if BACKEND != "arcae" else main[2] is keys[0][0]
     assert disk_states.get(msname, started) == (main, keys) and len(looks) == 1
     before = time.monotonic_ns()
@@ -2550,11 +2641,11 @@ def test_reads_share_looks_at_the_ms_that_began_after_they_started(
     release.set()
     taker.join()
     waiter.join()
-    assert got == [(main, keys)] * 2 and len(looks) == 2
-    assert disk_states.get(msname, time.monotonic_ns()) == (main, keys)
+    assert got == [now] * 2 and len(looks) == 2
+    assert disk_states.get(msname, time.monotonic_ns()) == now
     assert len(looks) == 3
 
-    def failing(path):
+    def failing(path, *args):
         looks.append(path)
         raise OSError("simulated")
 
@@ -2581,8 +2672,8 @@ def test_a_read_that_starts_during_a_look_takes_a_new_one(ms_copy, monkeypatch):
     looked, release = threading.Event(), threading.Event()
     looks = []
 
-    def spy(path):
-        state = keys_state(path)  # (the lock files are read)
+    def spy(path, *args):
+        state = keys_state(path, *args)  # (the lock files are read)
         looks.append(state)
         if len(looks) == 1:  # (the look lasts until released)
             looked.set()
@@ -2619,11 +2710,11 @@ def test_a_look_at_one_ms_does_not_hold_up_the_reads_of_another(ms_copy, monkeyp
     keys_state = backend_arrays.keys_state
     looking, release = threading.Event(), threading.Event()
 
-    def spy(path):
+    def spy(path, *args):
         if path == a:  # (the look at A lasts until released)
             looking.set()
             assert release.wait(10)
-        return keys_state(path)
+        return keys_state(path, *args)
 
     monkeypatch.setattr(backend_arrays, "keys_state", spy)
     taker = threading.Thread(target=disk_states.get, args=(a, time.monotonic_ns()))
@@ -2636,7 +2727,7 @@ def test_a_look_at_one_ms_does_not_hold_up_the_reads_of_another(ms_copy, monkeyp
         assert looking.wait(10)
         reader.start()
         reader.join(5)
-        assert got and got[0][1] == keys_state(b)
+        assert got and tables_state_within(keys_state(b), got[0][1])
     finally:
         release.set()
         taker.join()

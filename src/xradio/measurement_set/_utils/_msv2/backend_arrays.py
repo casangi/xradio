@@ -30,7 +30,7 @@ part; CHANNEL_SLICED_COLUMNS), and whose 2-D (chan, pol) cells are stored in
 python-casacore and arcae read only the selection's range of channels and
 its range of polarizations, with a bounded tile cache; the values are the
 same. With arcae, the MAIN table of an MS is kept open between reads while
-its lock file shows no change (``KEPT_MAIN``), so that the tiles a read loads
+it shows no change on disk (``KEPT_MAIN``), so that the tiles a read loads
 serve the next reads; otherwise every read opens MAIN by name and closes it;
 with casatools it holds the process-wide casatools lock
 (``casatools_serialized``) over the open, the read, the close and the release
@@ -117,6 +117,7 @@ from xradio.measurement_set._utils._msv2._tables.table_lock_file import (
     table_file,
     tables_state,
     tables_state_within,
+    uncounted_files,
 )
 from xradio.measurement_set._utils._msv2._tables.table_query import open_table_ro
 from xradio.measurement_set._utils._msv2.backend_errors import (
@@ -612,10 +613,15 @@ def _keys_tables(ms_path: str) -> tuple[str, ...]:
     return (ms_path, *(os.path.join(ms_path, name) for name in FINGERPRINT_SUBTABLES))
 
 
-def keys_state(ms_path: str) -> tuple | None:
+def keys_state(
+    ms_path: str, data_managers_keys: dict[str, tuple | None] | None = None
+) -> tuple | None:
     """The state on disk of the tables that keys_token describes
-    (``tables_state``, of MAIN's ROW_KEY_COLUMNS), by which it is memoised."""
-    return tables_state(_keys_tables(ms_path), {ms_path: ROW_KEY_COLUMNS})
+    (``tables_state``, of MAIN's ROW_KEY_COLUMNS, giving ``data_managers_keys``
+    the keys of their data managers), by which it is memoised."""
+    return tables_state(
+        _keys_tables(ms_path), {ms_path: ROW_KEY_COLUMNS}, data_managers_keys
+    )
 
 
 def keys_token(
@@ -836,6 +842,13 @@ KEPT_MAIN_NINSTANCES = 4
 # holds too few tiles of all the channels of a band of rows to serve the
 # next reads of other channels of the same rows)
 KEPT_MAIN_CACHE_MIB = 256
+# A kept MAIN is not used while one of its files whose writes its lock file
+# may not show (``uncounted_files``) changed less than this long ago (ns): a
+# write within the resolution of file times (a second on some file systems)
+# may leave them as they are. (The times are those of the clock that stamps
+# them, the server's on NFS: one behind the reader's by nearly as much would
+# let such a write go unseen.)
+KEPT_MAIN_RECENT_CHANGE_NS = 2_000_000_000
 
 
 def _env_int(name: str, default: int | None, minimum: int) -> int | None:
@@ -847,24 +860,35 @@ def _env_int(name: str, default: int | None, minimum: int) -> int | None:
         return default
 
 
-def _main_state(ms_path: str, lock: TableLockInfo | None = None) -> tuple | None:
+def _main_state(
+    ms_path: str, lock: TableLockInfo | None = None, key: tuple | None = None
+) -> tuple | None:
     """
     The state on disk of the MAIN table of an MS that a kept handle is used
     for (KEPT_MAIN): the device and inode of its lock file (an MS written
-    again at the path has another one) and its synchronization data
+    again at the path has another one), its synchronization data
     (``read_table_lock``: rows, columns and change counters, which every
-    writer updates when it flushes; ``lock``, if the caller read it). None
-    if the lock file cannot be read.
+    writer updates when it flushes; ``lock``, if the caller read it, with
+    ``key``, MAIN's key in DATA_MANAGERS_MEMO, if it took that too) and its
+    files whose writes these may not show (``uncounted_files``). None if the
+    lock file or these files cannot be read, or one of these changed less
+    than KEPT_MAIN_RECENT_CHANGE_NS ago.
     """
     try:
         stat = os.stat(table_file(ms_path, LOCK_FILE))
     except OSError:
         return None
     if lock is None:
-        lock = read_table_lock(ms_path)
+        lock, key = read_table_lock(ms_path), None
     if lock is None or not lock.lock_ok:
         return None
-    return stat.st_dev, stat.st_ino, lock
+    uncounted = uncounted_files(ms_path, lock, key)
+    if uncounted is None:
+        return None
+    now = time.time_ns()
+    if any(now - mtime < KEPT_MAIN_RECENT_CHANGE_NS for *_, mtime in uncounted):
+        return None
+    return stat.st_dev, stat.st_ino, lock, uncounted
 
 
 def _open_kept_main(ms_path: str) -> Any:
@@ -948,7 +972,7 @@ class _KeptMainTables:
         """MAIN of ``ms_path`` for a read of MAIN in the state ``state`` on
         disk (``_main_state``, taken by the read or by a look it shares,
         DISK_STATES), and that state: the kept handle, or one that the read
-        opens and closes (another backend than arcae, no readable lock file,
+        opens and closes (another backend than arcae, ``state`` None,
         ``max_tables`` 0, or the kept handle cannot be opened, say for too
         many open files: then the kept handles that no read uses are closed
         first; state None)."""
@@ -989,7 +1013,8 @@ class _KeptMainTables:
         GIL), so that the first read finds it open; unless that would close
         the kept MAIN of another MS (``max_tables`` are kept) or leave the
         process fewer file descriptors free than MAIN takes (``_spare_fds``:
-        the tree's tables are opened meanwhile). The open waits for it at the
+        the tree's tables are opened meanwhile), or MAIN's state on disk
+        cannot be told (``_main_state`` None). The open waits for it at the
         end; an open that raises while it builds the tree closes it, unless
         it was kept before or a read uses it. If it cannot be opened, the
         reads open it themselves.
@@ -1135,12 +1160,14 @@ class _DiskStates:
                     # this look started before it began, and it sees every
                     # write flushed before they started)
                     began = time.monotonic_ns()
-                    keys = keys_state(ms_path)
+                    found = {}
+                    keys = keys_state(ms_path, found)
                     main = None
                     if BACKEND == "arcae":
-                        # (with MAIN's lock file as keys_state read it, if it did)
+                        # (with MAIN's lock file and its key in
+                        # DATA_MANAGERS_MEMO as keys_state took them, if it did)
                         lock = keys[0][0] if keys and keys[0] else None
-                        main = _main_state(ms_path, lock)
+                        main = _main_state(ms_path, lock, found.get(ms_path))
                     look = (began, main, keys)
                     # (kept if no later look was: with the locks cleared
                     # meanwhile, looks at the MS may overlap)

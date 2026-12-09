@@ -668,6 +668,32 @@ def test_tables_of_other_cells(pointing_ms, variant):
     assert_bits_equal(array[key], expected[name].values, name)
 
 
+@pytest.mark.parametrize("cached", [False, True])
+def test_table_without_rows_is_not_read(pointing_ms, monkeypatch, cached):
+    """A table without rows gives no pointing_xds, as the converter, from
+    its fingerprint: no index, no stored cell shapes, no converter's read;
+    with or without an active sub-table cache."""
+    ms = pointing_ms["empty"]
+
+    def fail(*args, **kwargs):
+        raise AssertionError("POINTING read")
+
+    monkeypatch.setattr(bpt, "_memo_index", fail)
+    monkeypatch.setattr(msv4_sub_xdss, "load_cached_pointing_generic_xds", fail)
+    monkeypatch.setattr(msv4_sub_xdss, "load_generic_table", fail)
+    specs = {}
+    loader = functools.partial(
+        bpt.deferred_pointing_generic_xds, specs=specs, cache_mode="auto"
+    )
+    with activate_subtable_cache(SubtableCache(n_partitions=2) if cached else None):
+        for ants in ([0, 1], [2, 3, 4]):
+            actual = create_pointing_xds(
+                ms, antenna_names(ants), whole_time_range(ms), None, loader
+            )
+            assert actual.identical(xr.Dataset())
+    assert not specs
+
+
 def test_rebuilt_pointing_changed(pointing_ms, tmp_path):
     """A pointing_xds built again on read whose POINTING table changed shape
     since the open: MSv2ChangedError; a table gone: MSv2ReadError."""

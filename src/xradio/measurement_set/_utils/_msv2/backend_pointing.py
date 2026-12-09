@@ -26,7 +26,9 @@ the variables are indexed or computed:
   ``partition_cache.store_pointing_shapes``) by the ``partition_cache``
   modes that store partitions, with the fingerprint of the POINTING table
   it was made from: later opens (in any process) take it from there while
-  the fingerprint is unchanged (``open_pointing_index``).
+  the fingerprint is unchanged (``open_pointing_index``). A table without
+  rows (its fingerprint tells) is not read: no partition has a
+  pointing_xds, as with the converter.
 - On access (:class:`PointingColumnArray`, outer indexing): the rows of the
   selected times and antennas, checked against the index (their TIME and
   ANTENNA_ID), the first row (lowest row number) of every (time, antenna)
@@ -976,9 +978,14 @@ def _memo_index(
     return entry.index, read
 
 
+# open_pointing_index() of a POINTING table without rows: no partition has a
+# pointing_xds (the converter's reads select no row)
+NO_ROWS = "no rows"
+
+
 def open_pointing_index(
     table_path: str, data_columns: tuple[str, ...], cache_mode: str | None = None
-) -> PointingIndex | None:
+) -> PointingIndex | str | None:
     """
     The index of a POINTING table when an MS is opened: from the memo while
     the table's fingerprint is unchanged, else read. The cell shapes of its
@@ -1003,14 +1010,17 @@ def open_pointing_index(
 
     Returns
     -------
-    PointingIndex | None
-        None if there is no table, or its pointing_xds is built eagerly.
+    PointingIndex | str | None
+        None if there is no table, or its pointing_xds is built eagerly;
+        NO_ROWS if it has no rows (from its fingerprint: nothing is read).
     """
     data_columns = tuple(data_columns)
     with casatools_serialized():
         fingerprint = table_fingerprint(table_path)
         if fingerprint is None:
             return None
+        if fingerprint["nrows"] == 0:
+            return NO_ROWS
         token = _fingerprint_token(fingerprint)
         if cache_mode == "rebuild":
             POINTING_INDEX_MEMO.discard(_index_key(table_path, data_columns, token))
@@ -1434,6 +1444,8 @@ def deferred_pointing_generic_xds(
             ("pointing_index", table_path, columns_key),
             lambda: open_pointing_index(table_path, columns_key, cache_mode),
         )
+    if index is NO_ROWS:
+        return xr.Dataset()
     if index is None:
         return None
     selected = select_partition(index, time_min_max, antenna_ids)

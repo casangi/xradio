@@ -56,7 +56,7 @@ def test_add_data_group_with_defaults(msv4_xdt_min):
     ms_xdt = msv4_xdt_min.xr_ms
     result_xdt = ms_xdt.add_data_group("test_added_data_group_with_defaults")
 
-    check_dataset(result_xdt.ds, VisibilityXds)
+    check_dataset(result_xdt.dataset, VisibilityXds)
     check_datatree(result_xdt)
 
 
@@ -76,7 +76,7 @@ def test_add_data_group_with_values(msv4_xdt_min):
         data_group_dv_shared_with="base",
     )
 
-    check_dataset(result_xdt.ds, VisibilityXds)
+    check_dataset(result_xdt.dataset, VisibilityXds)
     check_datatree(result_xdt)
 
 
@@ -132,12 +132,12 @@ def test_sel_with_data_group_missing(msv4_xdt_min):
 
 def test_sel_with_data_group(msv4_xdt_min):
     result_xdt = msv4_xdt_min.xr_ms.sel(data_group_name="base")
-    check_dataset(result_xdt.ds, VisibilityXds)
+    check_dataset(result_xdt.dataset, VisibilityXds)
 
 
 def test_sel_polarization(msv4_xdt_min):
     result_xdt = msv4_xdt_min.xr_ms.sel(polarization="XX")
-    check_dataset(result_xdt.ds, VisibilityXds)
+    check_dataset(result_xdt.dataset, VisibilityXds)
 
 
 def _msv4_tree():
@@ -203,7 +203,7 @@ class TestDataGroupsAreNotShared:
 
         assert result is xdt
         assert "VISIBILITY_CORRECTED" not in xdt.data_vars
-        assert "VISIBILITY_CORRECTED" not in xdt.ds.data_vars
+        assert "VISIBILITY_CORRECTED" not in xdt.dataset.data_vars
         assert "VISIBILITY_CORRECTED" not in xdt.to_dataset().data_vars
         assert "correlated_data" not in xdt.attrs["data_groups"]["corrected"]
         assert xdt.attrs["data_groups"]["base"]["correlated_data"] == "VISIBILITY"

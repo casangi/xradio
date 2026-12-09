@@ -127,15 +127,15 @@ class MeasurementSetXdt:
             # print("Data variables to drop: ", data_variables_to_drop)
             # print("Field and source to drop: ", field_and_source_to_drop)
 
-            sel_corr_xds = self._xdt.ds.sel(
+            sel_corr_xds = self._xdt.dataset.sel(
                 indexers, method, tolerance, drop, **indexers_kwargs
             ).drop_vars(data_variables_to_drop)
 
             # Build the selection on a shallow copy of the node (and its
-            # children): assigning .ds to self._xdt itself would replace the
+            # children): assigning .dataset to self._xdt itself would replace the
             # data of the caller's tree.
             sel_ms_xdt = self._xdt.copy(deep=False)
-            sel_ms_xdt.ds = sel_corr_xds
+            sel_ms_xdt.dataset = sel_corr_xds
 
             # Replace the attrs mapping and copy the selected group, so that
             # nothing is shared with the caller's data_groups.
@@ -173,7 +173,7 @@ class MeasurementSetXdt:
         field_and_source_xds_name = self._xdt.attrs["data_groups"][data_group_name][
             "field_and_source"
         ]
-        return self._xdt[field_and_source_xds_name].ds
+        return self._xdt[field_and_source_xds_name].dataset
 
     def get_partition_info(self, data_group_name: str = None) -> dict:
         """
@@ -271,7 +271,7 @@ class MeasurementSetXdt:
             variables = [variables]
         variables_to_delete = [var for var in variables if var in self._xdt.data_vars]
 
-        # Delete from the node itself: self._xdt.ds is a view built from a
+        # Delete from the node itself: self._xdt.dataset is a view built from a
         # copy of the node's variables, so deleting from it leaves the tree
         # unchanged.
         for var in variables_to_delete:
@@ -341,21 +341,21 @@ class MeasurementSetXdt:
         #     correlated_data = default_data_group["correlated_data"]
         # new_data_group["correlated_data"] = correlated_data
         # assert (
-        #     correlated_data in self._xdt.ds.data_vars
+        #     correlated_data in self._xdt.dataset.data_vars
         # ), f"Data variable {correlated_data} not found in dataset."
 
         # if weight is None:
         #     weight = default_data_group["weight"]
         # new_data_group["weight"] = weight
         # assert (
-        #     weight in self._xdt.ds.data_vars
+        #     weight in self._xdt.dataset.data_vars
         # ), f"Data variable {weight} not found in dataset."
 
         # if flag is None:
         #     flag = default_data_group["flag"]
         # new_data_group["flag"] = flag
         # assert (
-        #     flag in self._xdt.ds.data_vars
+        #     flag in self._xdt.dataset.data_vars
         # ), f"Data variable {flag} not found in dataset."
 
         # if self._xdt.attrs["type"] == "visibility":
@@ -363,7 +363,7 @@ class MeasurementSetXdt:
         #         uvw = default_data_group["uvw"]
         #     new_data_group["uvw"] = uvw
         #     assert (
-        #         uvw in self._xdt.ds.data_vars
+        #         uvw in self._xdt.dataset.data_vars
         #     ), f"Data variable {uvw} not found in dataset."
 
         # if field_and_source_xds is None:

@@ -38,7 +38,7 @@ def msv4_tree(ms_minimal_required, tmp_path_factory):
         },
     )
     tree = xr.open_datatree(path, engine="zarr")
-    assert not check_dataset(tree.ds, VisibilityXds)
+    assert not check_dataset(tree.dataset, VisibilityXds)
     return tree
 
 
@@ -60,7 +60,7 @@ def _group(**roles):
 
 def _with_groups(msv4_tree, **groups):
     """The main dataset of the minimal MSv4 with data groups added"""
-    xds = msv4_tree.ds.copy()
+    xds = msv4_tree.dataset.copy()
     xds.attrs = copy.deepcopy(xds.attrs)
     xds.attrs["data_groups"].update(copy.deepcopy(groups))
     return xds
@@ -208,9 +208,9 @@ def test_deleting_the_correlated_data_of_a_group(msv4_tree):
     xdt.attrs["data_groups"]["corrected"] = _group(
         correlated_data="VISIBILITY_CORRECTED"
     )
-    assert not check_dataset(xdt.ds, VisibilityXds)
+    assert not check_dataset(xdt.dataset, VisibilityXds)
     xdt.xr_ms.delete_data_variables(["VISIBILITY_CORRECTED"])
-    assert _issues(xdt.ds) == [
+    assert _issues(xdt.dataset) == [
         (
             [("attrs", "data_groups['corrected']"), ("", "correlated_data")],
             "Non-optional attribute is missing!",

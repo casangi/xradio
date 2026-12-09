@@ -30,7 +30,7 @@ def check_msv4_matches_descr(msv4_xdt, msv2_descr):
         "CORRECTED_DATA": "VISIBILITY_CORRECTED",
     }
 
-    msv4_xds = msv4_xdt.ds
+    msv4_xds = msv4_xdt.dataset
     assert (msv2_descr["nrows_per_ddi"],) == msv4_xds.time.shape
     nantennas = len(msv2_descr["ANTENNA"])
     nbaselines = int(nantennas * (nantennas - 1) / 2)
@@ -52,7 +52,7 @@ def check_msv4_matches_descr(msv4_xdt, msv2_descr):
         assert msv2_descr["nchans"] == data_shape[2]
         assert msv2_descr["npols"] == data_shape[3]
 
-    ant_xds = msv4_xdt["antenna_xds"].ds
+    ant_xds = msv4_xdt["antenna_xds"].dataset
     assert "antenna_name" in ant_xds
     assert len(ant_xds.coords["antenna_name"]) == nantennas
 
@@ -64,16 +64,16 @@ def check_msv4_matches_descr(msv4_xdt, msv2_descr):
     field_and_source_name = "field_and_source_base_xds"
     assert (
         field_and_source_name
-        == msv4_xdt.ds.attrs["data_groups"]["base"]["field_and_source"]
+        == msv4_xdt.dataset.attrs["data_groups"]["base"]["field_and_source"]
     )
     assert field_and_source_name in msv4_xdt
-    assert msv4_xdt[field_and_source_name].ds.attrs["type"] == expected_type
+    assert msv4_xdt[field_and_source_name].dataset.attrs["type"] == expected_type
 
     if msv2_descr["params"]["opt_tables"]:
         assert "system_calibration_xds" in msv4_xdt
         assert "weather_xds" in msv4_xdt
         if not msv2_descr["params"]["misbehave"]:
-            assert "SOURCE_DIRECTION" in msv4_xdt["field_and_source_base_xds"].ds
+            assert "SOURCE_DIRECTION" in msv4_xdt["field_and_source_base_xds"].dataset
             assert (
                 msv4_xdt["field_and_source_base_xds"].attrs["type"]
                 == "field_and_source_ephemeris"
@@ -84,7 +84,7 @@ def check_msv4_matches_descr(msv4_xdt, msv2_descr):
         assert "phase_calibration_xds" in msv4_xdt
 
     partition_info = msv4_xdt.xr_ms.get_partition_info()
-    processor_info = msv4_xdt.ds.attrs["processor_info"]
+    processor_info = msv4_xdt.dataset.attrs["processor_info"]
     if msv2_descr["params"]["misbehave"]:
         # SPW names should be empty string in MSv2
         assert partition_info["spectral_window_name"] == "spw_0"
@@ -95,7 +95,7 @@ def check_msv4_matches_descr(msv4_xdt, msv2_descr):
         assert processor_info["type"]
         assert processor_info["sub_type"]
 
-    observation_info = msv4_xdt.ds.attrs["observation_info"]
+    observation_info = msv4_xdt.dataset.attrs["observation_info"]
     if msv2_descr["params"]["opt_tables"] and not msv2_descr["params"]["misbehave"]:
         assert "session_reference_UID" in observation_info
     else:

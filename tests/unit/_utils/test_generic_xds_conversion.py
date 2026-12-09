@@ -103,3 +103,28 @@ def test_generic_xds_to_xradio_variables():
         TO_NEW_COORDS,
     )
     xr.testing.assert_identical(xds, expected)
+
+
+def test_generic_xds_to_xradio_variables_isel():
+    """
+    With isel, the converted columns are taken at the given positions of their
+    generic dimensions, as generic_xds.isel(isel) would take them (dimensions
+    a column does not have are ignored).
+    """
+    generic_xds = make_generic_xds()
+    isel = {"row": np.array([1, 0, 1]), "dim_1": np.array([2, 0])}
+    data_vars, coords = generic_xds_to_xradio_variables(
+        generic_xds, TO_NEW_DATA_VARIABLES, TO_NEW_COORDS, isel=isel
+    )
+
+    expected = generic_xds_to_xradio_variables(
+        generic_xds.isel(isel), TO_NEW_DATA_VARIABLES, TO_NEW_COORDS
+    )
+    for got, want in zip((data_vars, coords), expected, strict=True):
+        assert list(got) == list(want)
+        for name in want:
+            xr.testing.assert_identical(got[name], want[name])
+    np.testing.assert_array_equal(
+        data_vars["ANTENNA_POSITION"], [[5.0, 3.0], [2.0, 0.0], [5.0, 3.0]]
+    )
+    np.testing.assert_array_equal(coords["antenna_name"], ["CM01", "DA41", "CM01"])

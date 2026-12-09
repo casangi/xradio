@@ -141,18 +141,38 @@ def test_extract_feed_info_polarization_types(monkeypatch, pol_types, dtype):
         )
 
     monkeypatch.setattr(module, "load_generic_table", load_feed)
-    ant_xds = xr.Dataset(
-        coords={
-            "antenna_name": ["A0", "A1"],
-            "antenna_id": ("antenna_name", np.arange(n_ant)),
-        }
-    )
-    ant_xds = module.extract_feed_info(ant_xds, "x.ms", np.arange(n_ant), [0], 0)
+    _, coords = module.extract_feed_info("x.ms", np.arange(n_ant), [0], 0)
 
-    pol_type = ant_xds.coords["polarization_type"]
+    pol_type = coords["polarization_type"]
     assert pol_type.dims == ("antenna_name", "receptor_label")
     assert pol_type.dtype == dtype
     np.testing.assert_array_equal(pol_type.values, pol_types.astype(str))
+
+
+def test_extract_feed_info_antenna_without_feed_row(monkeypatch):
+    """
+    An antenna id without a FEED row raises the KeyError of the sel of the
+    antenna ids, as before, also when the check of the row count misses it
+    (here a FEED with as many rows as antenna ids; with python -O, any FEED).
+    """
+    from xradio.measurement_set._utils._msv2 import create_antenna_xds as module
+
+    def load_feed(in_file, table_name, **kwargs):
+        dims = ("SPECTRAL_WINDOW_ID", "ANTENNA_ID")
+        return xr.Dataset(
+            {
+                "RECEPTOR_ANGLE": ((*dims, "receptor"), np.zeros((1, 3, 2))),
+                "NUM_RECEPTORS": (dims, np.full((1, 3), 2.0)),
+                "POLARIZATION_TYPE": ((*dims, "receptor"), np.full((1, 3, 2), "X")),
+                "TIME": (dims, np.zeros((1, 3))),
+            },
+            coords={"ANTENNA_ID": [0, 1, 5], "SPECTRAL_WINDOW_ID": [-1]},
+            attrs={"other": {"msv2": {"ctds_attrs": {"column_descriptions": {}}}}},
+        )
+
+    monkeypatch.setattr(module, "load_generic_table", load_feed)
+    with pytest.raises(KeyError, match="not all values found in index 'ANTENNA_ID'"):
+        module.extract_feed_info("x.ms", np.arange(3), [0], 0)
 
 
 def test_create_gain_curve_xds_minimal(ms_minimal_required):

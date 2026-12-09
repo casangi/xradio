@@ -7,7 +7,10 @@ from xradio._utils.dict_helpers import make_quantity_attrs
 from xradio._utils.list_and_array import (
     unique_1d,
 )
-from xradio._utils.schema import convert_generic_xds_to_xradio_schema
+from xradio._utils.schema import (
+    convert_generic_xds_to_xradio_schema,
+    generic_xds_to_xradio_variables,
+)
 from xradio.measurement_set._utils._msv2._tables.read import (
     convert_casacore_time,
     load_generic_table,
@@ -50,39 +53,41 @@ def create_antenna_xds(
     ----------
         xr.Dataset: Xarray Dataset containing the antenna information.
     """
-    ant_xds = xr.Dataset(attrs={"type": "antenna"})
+    data_vars, coords, attrs = extract_antenna_info(in_file, antenna_id, telescope_name)
 
-    ant_xds = extract_antenna_info(ant_xds, in_file, antenna_id, telescope_name)
-
-    ant_xds = extract_feed_info(
-        ant_xds, in_file, antenna_id, feed_id, spectral_window_id
+    feed_data_vars, feed_coords = extract_feed_info(
+        in_file, antenna_id, feed_id, spectral_window_id
     )
+    data_vars.update(feed_data_vars)
+    coords.update(feed_coords)
     # Needed for special SPWs such as ALMA WVR or CHANNEL_AVERAGE data (have no feed info)
-    if "polarization_type" not in ant_xds:
+    if "polarization_type" not in coords:
         pols_chars = list(partition_polarization.values[0])
         pols_labels = [f"pol_{idx}" for idx in np.arange(0, len(pols_chars))]
-        ant_xds = ant_xds.assign_coords(receptor_label=pols_labels)
-        pol_type_values = [pols_chars] * len(ant_xds.antenna_name)
-        ant_xds = ant_xds.assign_coords(
-            polarization_type=(
-                ["antenna_name", "receptor_label"],
-                pol_type_values,
-            )
+        coords["receptor_label"] = pols_labels
+        pol_type_values = [pols_chars] * len(coords["antenna_name"])
+        coords["polarization_type"] = (
+            ["antenna_name", "receptor_label"],
+            pol_type_values,
         )
 
+    # (made at once; cartesian_pos_label, a coordinate as it is named as its
+    # dimension, first for the order of the dimensions: cartesian_pos_label,
+    # antenna_name, receptor_label)
+    ant_xds = xr.Dataset(
+        {"cartesian_pos_label": ["x", "y", "z"]} | data_vars, coords, attrs
+    )
     ant_xds.attrs["overall_telescope_name"] = telescope_name
     return ant_xds
 
 
 def extract_antenna_info(
-    ant_xds: xr.Dataset, in_file: str, antenna_id: np.ndarray, telescope_name: str
-) -> xr.Dataset:
+    in_file: str, antenna_id: np.ndarray, telescope_name: str
+) -> tuple[dict, dict, dict]:
     """Reformats MSv2 Antenna table content to MSv4 schema.
 
     Parameters
     ----------
-    ant_xds : xr.Dataset
-        The dataset that will be updated with antenna information.
     in_file : str
         Path to the input MSv2.
     antenna_id : np.array
@@ -92,8 +97,8 @@ def extract_antenna_info(
 
     Returns
     -------
-    xr.Dataset
-        Dataset updated to contain the antenna information.
+    tuple[dict, dict, dict]
+        The data variables, coordinates and attrs of the antenna information.
     """
     to_new_data_variables = {
         "POSITION": ["ANTENNA_POSITION", ["antenna_name", "cartesian_pos_label"]],
@@ -120,21 +125,26 @@ def extract_antenna_info(
         taql_where=f" where (ROWID() IN [{','.join(map(str, unique_antenna_id))}])",  # order is not guaranteed
     )
     generic_ant_xds = generic_ant_xds.assign_coords({"antenna_id": unique_antenna_id})
-    generic_ant_xds = generic_ant_xds.sel(
-        antenna_id=antenna_id, drop=False
-    )  # Make sure the antenna_id order is correct.
 
     # ['OFFSET', 'POSITION', 'DISH_DIAMETER', 'FLAG_ROW', 'MOUNT', 'NAME', 'STATION']
-    ant_xds = ant_xds.assign_coords({"cartesian_pos_label": ["x", "y", "z"]})
-
-    ant_xds = convert_generic_xds_to_xradio_schema(
-        generic_ant_xds, ant_xds, to_new_data_variables, to_new_coords
+    data_vars, coords = generic_xds_to_xradio_variables(
+        generic_ant_xds,
+        to_new_data_variables,
+        to_new_coords,
+        # Make sure the antenna_id order is correct.
+        isel={"antenna_id": np.searchsorted(unique_antenna_id, antenna_id)},
     )
+    if "ANTENNA_DISH_DIAMETER" not in data_vars:
+        # (no rows for antenna_id: the KeyError of the dataset of the antenna
+        # information, as before)
+        xr.Dataset({"cartesian_pos_label": ["x", "y", "z"]} | data_vars, coords)[
+            "ANTENNA_DISH_DIAMETER"
+        ]
 
-    ant_xds["ANTENNA_DISH_DIAMETER"].attrs.update(make_quantity_attrs(["m"]))
+    data_vars["ANTENNA_DISH_DIAMETER"].attrs.update(make_quantity_attrs(["m"]))
 
-    ant_xds["ANTENNA_POSITION"].attrs["coordinate_system"] = "geocentric"
-    ant_xds["ANTENNA_POSITION"].attrs["origin_object_name"] = "earth"
+    data_vars["ANTENNA_POSITION"].attrs["coordinate_system"] = "geocentric"
+    data_vars["ANTENNA_POSITION"].attrs["origin_object_name"] = "earth"
 
     if telescope_name in ["ALMA", "VLA", "NOEMA", "EVLA"]:
         # antenna_name = ant_xds["antenna_name"].values + "_" + ant_xds["station"].values
@@ -150,43 +160,37 @@ def extract_antenna_info(
         # )
 
         # None of the native numpy functions work on the github test runner.
-        antenna_name = ant_xds["antenna_name"].values
-        station_name = ant_xds["station_name"].values
+        antenna_name = coords["antenna_name"].values
+        station_name = coords["station_name"].values
         antenna_name = np.array(
             list(map(lambda x, y: x + "_" + y, antenna_name, station_name))
         )
 
-        ant_xds["antenna_name"] = xr.DataArray(antenna_name, dims=["antenna_name"])
-        ant_xds.attrs["relocatable_antennas"] = True
+        coords["antenna_name"] = xr.Variable(["antenna_name"], antenna_name)
+        relocatable_antennas = True
     else:
-        ant_xds.attrs["relocatable_antennas"] = False
+        relocatable_antennas = False
 
-    ant_xds = ant_xds.assign_coords(
-        {
-            "telescope_name": (
-                "antenna_name",
-                np.array([telescope_name] * ant_xds.sizes["antenna_name"]),
-            )
-        }
+    coords["telescope_name"] = (
+        "antenna_name",
+        np.array([telescope_name] * len(coords["antenna_name"])),
     )
 
-    return ant_xds
+    attrs = {"type": "antenna", "relocatable_antennas": relocatable_antennas}
+    return data_vars, coords, attrs
 
 
 def extract_feed_info(
-    ant_xds: xr.Dataset,
     in_file: str,
     antenna_id: list,
     feed_id: int,
     spectral_window_id: int,
-) -> xr.Dataset:
+) -> tuple[dict, dict]:
     """
     Reformats MSv2 Feed table content to MSv4 schema.
 
     Parameters
     ----------
-    ant_xds : xr.Dataset
-        Xarray Dataset containing antenna information.
     in_file : str
         Path to the input MSv2.
     antenna_id : list
@@ -198,8 +202,10 @@ def extract_feed_info(
 
     Returns
     -------
-    xr.Dataset
-        Dataset updated to contain the feed information.
+    tuple[dict, dict]
+        The data variables and coordinates of the feed information (none if
+        the FEED table has no rows for the antenna and feed ids, or none for
+        the spectral window).
     """
 
     # Extract feed information
@@ -207,33 +213,39 @@ def extract_feed_info(
         in_file,
         "FEED",
         rename_ids=subt_rename_ids["FEED"],
-        taql_where=f" where (ANTENNA_ID IN [{','.join(map(str, ant_xds.antenna_id.values))}]) AND (FEED_ID IN [{','.join(map(str, feed_id))}])",
+        taql_where=f" where (ANTENNA_ID IN [{','.join(map(str, antenna_id))}]) AND (FEED_ID IN [{','.join(map(str, feed_id))}])",
     )  # Some Lofar and MeerKAT data have the spw column set to -1 so we can't use '(SPECTRAL_WINDOW_ID = {spectral_window_id})'
 
     if not generic_feed_xds:
         # Some MSv2 have a FEED table that does not cover all antenna_id (and feed_id)
-        return ant_xds
+        return {}, {}
 
     feed_spw = np.unique(generic_feed_xds.SPECTRAL_WINDOW_ID)
     if len(feed_spw) == 1 and feed_spw[0] == -1:
-        generic_feed_xds = generic_feed_xds.isel(SPECTRAL_WINDOW_ID=0, drop=True)
+        isel = {"SPECTRAL_WINDOW_ID": 0}
     else:
         if spectral_window_id not in feed_spw:
             # For some spw the feed table is empty (this is the case with ALMA spw WVR#NOMINAL).
-            return ant_xds
+            return {}, {}
         else:
-            generic_feed_xds = generic_feed_xds.sel(
-                SPECTRAL_WINDOW_ID=spectral_window_id, drop=True
-            )
+            isel = {
+                "SPECTRAL_WINDOW_ID": generic_feed_xds.indexes[
+                    "SPECTRAL_WINDOW_ID"
+                ].get_loc(spectral_window_id)
+            }
 
-    assert len(generic_feed_xds.TIME) == len(antenna_id), (
+    assert len(generic_feed_xds.TIME.variable.isel(isel)) == len(antenna_id), (
         "Can only process feed table with a single time entry for an feed, antenna and spectral_window_id."
     )
-    generic_feed_xds = generic_feed_xds.sel(
-        ANTENNA_ID=antenna_id, drop=False
-    )  # Make sure the antenna_id is in the same order as the xds.
+    # Make sure the antenna_id is in the same order as the xds (one row per
+    # antenna_id, as checked; a missing one raises as the sel of the antenna ids
+    # did, also with assertions off).
+    antenna_positions = generic_feed_xds.indexes["ANTENNA_ID"].get_indexer(antenna_id)
+    if (antenna_positions < 0).any():
+        raise KeyError("not all values found in index 'ANTENNA_ID'")
+    isel["ANTENNA_ID"] = antenna_positions
 
-    num_receptors = np.ravel(generic_feed_xds.NUM_RECEPTORS)
+    num_receptors = np.ravel(generic_feed_xds.NUM_RECEPTORS.variable.isel(isel))
     num_receptors = unique_1d(num_receptors[~np.isnan(num_receptors)])
 
     assert len(num_receptors) == 1, (
@@ -255,39 +267,34 @@ def extract_feed_info(
         "POLARIZATION_TYPE": ["polarization_type", ["antenna_name", "receptor_label"]]
     }
 
-    ant_xds = convert_generic_xds_to_xradio_schema(
+    data_vars, coords = generic_xds_to_xradio_variables(
         generic_feed_xds,
-        ant_xds,
         to_new_data_variables,
         to_new_coords=to_new_coords,
+        isel=isel,
     )
-
-    # coords["receptor_label"] = "pol_" + np.arange(ant_xds.sizes["receptor_label"]).astype(str) #Works on laptop but fails in github test runner.
-    coords = {
-        "receptor_label": np.array(
-            list(
-                map(
-                    lambda x, y: x + "_" + y,
-                    ["pol"] * ant_xds.sizes["receptor_label"],
-                    np.arange(ant_xds.sizes["receptor_label"]).astype(str),
-                )
-            ),
-            dtype=str,
-        )
-    }
-
-    ant_xds = ant_xds.assign_coords(coords)
 
     # Correct to expected types. Some ALMA-SD (at least) leave receptor_label, polarization_type columns
     # in the MS empty, causing a type mismatch (strings, "<U1" != str, are kept)
-    if (
-        "polarization_type" in ant_xds.coords
-        and ant_xds.coords["polarization_type"].dtype.kind != "U"
-    ):
-        ant_xds.coords["polarization_type"] = ant_xds.coords[
-            "polarization_type"
-        ].astype(str)
-    return ant_xds
+    if "polarization_type" in coords and coords["polarization_type"].dtype.kind != "U":
+        coords["polarization_type"] = coords["polarization_type"].astype(str)
+
+    sizes = {}
+    for var in [*data_vars.values(), *coords.values()]:
+        sizes.update(var.sizes)
+    # coords["receptor_label"] = "pol_" + np.arange(sizes["receptor_label"]).astype(str) #Works on laptop but fails in github test runner.
+    coords["receptor_label"] = np.array(
+        list(
+            map(
+                lambda x, y: x + "_" + y,
+                ["pol"] * sizes["receptor_label"],
+                np.arange(sizes["receptor_label"]).astype(str),
+            )
+        ),
+        dtype=str,
+    )
+
+    return data_vars, coords
 
 
 def create_gain_curve_xds(

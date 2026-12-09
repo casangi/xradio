@@ -1,6 +1,7 @@
 import functools
 from typing import Union
 
+import numpy as np
 import xarray as xr
 
 from xradio._utils.dict_helpers import ensure_units_are_consistent
@@ -71,6 +72,7 @@ def generic_xds_to_xradio_variables(
     to_new_data_variables: dict[str, list],
     to_new_coords: dict[str, list],
     ref_code: int | None = None,
+    isel: dict[str, int | np.ndarray] | None = None,
 ) -> tuple[dict[str, xr.Variable], dict[str, xr.Variable]]:
     """The data variables and coordinates of convert_generic_xds_to_xradio_schema(),
     as Variables with the measure attrs of their columns, in the order of the
@@ -80,6 +82,9 @@ def generic_xds_to_xradio_variables(
     ----------
     generic_xds, to_new_data_variables, to_new_coords, ref_code
         As for convert_generic_xds_to_xradio_schema().
+    isel : dict, optional
+        Positions along generic dimensions to take from the converted columns
+        (as generic_xds.isel(isel) would).
 
     Returns
     -------
@@ -100,17 +105,17 @@ def generic_xds_to_xradio_variables(
         else:
             msv4_measure = None
 
+        var = variables[key]
+        if isel and (key in to_new_data_variables or key in to_new_coords):
+            var = var.isel(isel, missing_dims="ignore")
+
         if key in to_new_data_variables:
             name, dims = to_new_data_variables[key]
-            data_vars[name] = xr.Variable(
-                dims, variables[key].data, attrs=msv4_measure or None
-            )
+            data_vars[name] = xr.Variable(dims, var.data, attrs=msv4_measure or None)
 
         if key in to_new_coords:
             name, dims = to_new_coords[key]
-            coords[name] = xr.Variable(
-                dims, variables[key].data, attrs=msv4_measure or None
-            )
+            coords[name] = xr.Variable(dims, var.data, attrs=msv4_measure or None)
 
     return data_vars, coords
 

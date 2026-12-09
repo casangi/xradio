@@ -21,12 +21,12 @@ import time
 import traceback
 import warnings
 from collections.abc import Callable, Iterable
-from contextlib import nullcontext
+from contextlib import ExitStack, nullcontext
 from typing import Any
 
 import xarray as xr
 
-from xradio._utils._casacore.tables import casatools_serialized
+from xradio._utils._casacore.tables import casatools_serialized, uses_casatools
 from xradio._utils.list_and_array import NonMonotonicAxisError
 from xradio._utils.logging import xradio_logger
 from xradio._utils.xarray_helpers import datatree_from_datasets
@@ -519,6 +519,12 @@ def _build_tree(
     failed: list[tuple[str, BaseException]] = []
     # (attached at once: setting a node in a tree copies its subtree)
     nodes: dict[str, xr.DataTree] = {}
+    # (MAIN opened once, with the first partition: failing to open it fails
+    # that partition, as when each opened it; casatools tables are used
+    # under the lock of one read: opened by every partition)
+    share_main = not uses_casatools()
+    main_table = None
+    stack = ExitStack()
     try:
         for ms_v4_id, idx in selected:
             partition = result.partitions[idx]
@@ -527,6 +533,8 @@ def _build_tree(
                 f"Opening partition {idx} ({_describe(partition)}) as {name}"
             )
             try:
+                if share_main and main_table is None:
+                    main_table = stack.enter_context(open_table_ro(path))
                 node = open_partition(
                     path,
                     partition,
@@ -535,6 +543,7 @@ def _build_tree(
                     drop_variables=drop_variables,
                     subtable_cache=subtable_cache,
                     verify=verify,
+                    main_table=main_table,
                     **build_options,
                 )
             except (StalePartitionsError, NonMonotonicAxisError):
@@ -557,6 +566,7 @@ def _build_tree(
             if node is not None:
                 nodes[name] = node
     finally:
+        stack.close()
         # also after a failure: a kept traceback must not keep the cache alive
         if subtable_cache is not None:
             subtable_cache.clear()

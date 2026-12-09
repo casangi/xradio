@@ -32,6 +32,7 @@ from xradio.measurement_set import (
 from xradio.measurement_set._utils._msv2 import (
     backend_arrays,
     backend_open,
+    conversion,
     partition_cache,
 )
 from xradio.measurement_set._utils._msv2._tables import read_rows
@@ -637,6 +638,44 @@ def test_tree_attaches_the_opened_partitions(backend_ms, monkeypatch):
         attached is node
         for attached, node in zip(tree.children.values(), nodes, strict=True)
     )
+
+
+def test_partitions_read_one_main_table(backend_ms, monkeypatch):
+    """The partitions of an open are built from one MAIN table, opened for
+    all of them (casatools: one each)."""
+    tables_read = []
+    open_main = conversion.open_partition_main_table
+
+    def spy(in_file, partition_info, main_row_runs=None, main_table=None):
+        tables_read.append(main_table)
+        return open_main(in_file, partition_info, main_row_runs, main_table)
+
+    monkeypatch.setattr(conversion, "open_partition_main_table", spy)
+    tree = backend_open.open_msv2_tree(backend_ms("rich"))
+    assert len(tables_read) >= len(tree.children) > 1
+    if BACKEND == "casatools":
+        assert tables_read == [None] * len(tables_read)
+    else:
+        assert tables_read[0] is not None
+        assert all(table is tables_read[0] for table in tables_read)
+
+
+@pytest.mark.skipif(BACKEND == "casatools", reason="every partition opens MAIN")
+def test_main_table_failure_fails_the_partitions(backend_ms, monkeypatch):
+    """A MAIN table that cannot be opened for the partitions of an open
+    fails them as on_partition_error says, as when each opened it."""
+
+    def failing_open(path, *args, **kwargs):
+        raise OSError("simulated failure to open MAIN")
+
+    monkeypatch.setattr(backend_open, "_check_main_is_current", lambda *args: False)
+    monkeypatch.setattr(backend_open, "open_table_ro", failing_open)
+    msname = backend_ms("dense")
+    with pytest.raises(RuntimeError, match=r"Partition 0 \(dense_0\) of .* could not"):
+        xr.open_datatree(msname, engine=ENGINE, on_partition_error="raise")
+    with pytest.raises(RuntimeError, match="None of the 4 selected partitions"):
+        with pytest.warns(RuntimeWarning, match="simulated failure to open MAIN"):
+            xr.open_datatree(msname, engine=ENGINE)
 
 
 @pytest.mark.skipif(not os.path.isdir("/proc/self/fd"), reason="needs /proc")

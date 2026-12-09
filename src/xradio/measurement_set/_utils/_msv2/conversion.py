@@ -10,13 +10,14 @@ import traceback
 import warnings
 from collections import deque
 from collections.abc import Callable, Generator
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 
 import dask.array as da
 import numpy as np
 import xarray as xr
 import zarr.codecs
 
+from xradio._utils._casacore.backend import tables
 from xradio._utils.dict_helpers import make_quantity, make_spectral_coord_reference_dict
 from xradio._utils.list_and_array import (
     check_if_consistent,
@@ -103,11 +104,12 @@ def open_partition_main_table(
     in_file: str,
     partition_info: dict,
     main_row_runs: PartitionMainRows | None = None,
+    main_table: tables.table | None = None,
 ) -> Generator[MainTableRows, None, None]:
     """
     Opens the MAIN rows of a partition for reading (no TaQL selection of the
-    MAIN table): the base MAIN table, opened here and closed on exit, and the
-    partition's row numbers.
+    MAIN table): the base MAIN table, opened here and closed on exit (or
+    ``main_table``, left open), and the partition's row numbers.
 
     Parameters
     ----------
@@ -118,13 +120,18 @@ def open_partition_main_table(
     main_row_runs : PartitionMainRows | None, optional
         The partition's MAIN rows from create_partitions_with_main_rows, used
         if they belong to ``partition_info`` (see partition_main_rows).
+    main_table : tables.table | None, optional
+        The MAIN table of ``in_file``, opened by the caller (e.g. once for
+        the partitions of an open): read instead of a table opened here.
 
     Yields
     ------
     MainTableRows
         The partition rows.
     """
-    with open_table_ro(in_file) as main_tb:
+    with (
+        nullcontext(main_table) if main_table is not None else open_table_ro(in_file)
+    ) as main_tb:
         main_rows = MainTableRows(
             main_tb, partition_main_rows(main_tb, partition_info, main_row_runs)
         )
@@ -1843,6 +1850,7 @@ def build_partition(
     defer_main_columns: bool = False,
     pointing_generic_loader: Callable | None = None,
     sort_frequency: bool = False,
+    main_table: tables.table | None = None,
 ) -> Generator[BuiltPartition | None, None, None]:
     """
     Builds the MSv4 of one partition of an MSv2 (main xds, attributes and all
@@ -1850,7 +1858,8 @@ def build_partition(
     None for a partition without rows. Shared by the converter
     (_convert_and_write_partition, which writes it) and the MSv2 xarray
     backend. The MAIN table is closed when the context exits, also when an
-    exception is raised in it (the exception propagates unchanged).
+    exception is raised in it (the exception propagates unchanged); a
+    ``main_table`` of the caller is left open.
 
     Parameters
     ----------
@@ -1868,6 +1877,8 @@ def build_partition(
         True: the channels of a non-monotonic frequency axis are sorted.
         False (default): such an axis raises NonMonotonicAxisError. Repeated
         frequencies raise it either way.
+    main_table : tables.table | None, optional
+        The MAIN table, opened by the caller (see open_partition_main_table).
     in_file, partition_info, main_chunksize, with_pointing, pointing_chunksize,
     pointing_interpolate, ephemeris_interpolate, phase_cal_interpolate,
     sys_cal_interpolate, compressor, add_reshaping_indices, parallel_mode,
@@ -1890,7 +1901,9 @@ def build_partition(
     start = time.time()
     with (
         activate_subtable_cache(resolve_subtable_cache(subtable_cache)),
-        open_partition_main_table(in_file, partition_info, main_row_runs) as tb_tool,
+        open_partition_main_table(
+            in_file, partition_info, main_row_runs, main_table
+        ) as tb_tool,
     ):
         if tb_tool.nrows() == 0:
             yield None

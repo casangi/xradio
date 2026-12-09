@@ -23,6 +23,7 @@ from collections.abc import Iterable, Sequence
 import numpy as np
 import xarray as xr
 
+from xradio._utils._casacore.backend import tables
 from xradio._utils._casacore.tables import casatools_serialized
 from xradio._utils.xarray_helpers import (
     datatree_from_datasets,
@@ -157,6 +158,7 @@ def open_partition(
     keys_token: str | None = None,
     partition_scheme: Sequence[str] = (),
     pointing_cache_mode: str | None = None,
+    main_table: tables.table | None = None,
 ) -> xr.DataTree | None:
     """
     The MSv4 of one partition of an MSv2, with lazy main data variables (and
@@ -209,6 +211,9 @@ def open_partition(
         The ``partition_cache`` mode of the open, for the cell shapes of the
         POINTING table stored in the MS (``backend_pointing.open_pointing_index``;
         None: neither used nor stored).
+    main_table : tables.table | None, optional
+        The MAIN table of ``in_file``, opened by the caller for the partitions
+        of an open (None: opened here).
 
     Returns
     -------
@@ -254,6 +259,7 @@ def open_partition(
             unreadable_columns=frozenset(unreadable_columns),
             defer_main_columns=True,
             pointing_generic_loader=pointing_loader,
+            main_table=main_table,
         ) as built,
     ):
         if built is None:

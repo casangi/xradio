@@ -279,10 +279,10 @@ def extract_feed_info(
     ant_xds = ant_xds.assign_coords(coords)
 
     # Correct to expected types. Some ALMA-SD (at least) leave receptor_label, polarization_type columns
-    # in the MS empty, causing a type mismatch
+    # in the MS empty, causing a type mismatch (strings, "<U1" != str, are kept)
     if (
         "polarization_type" in ant_xds.coords
-        and ant_xds.coords["polarization_type"].dtype != str
+        and ant_xds.coords["polarization_type"].dtype.kind != "U"
     ):
         ant_xds.coords["polarization_type"] = ant_xds.coords[
             "polarization_type"

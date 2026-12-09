@@ -273,7 +273,9 @@ def open_partition(
             partition_grouping(partition_info, tuple(partition_scheme)),
             tuple(partition_scheme),
         )
-        ms_xdt, deferred = built.ms_xdt, built.deferred
+        # (the node is made from the datasets of the build, not from its tree:
+        # only the pointing_xds of _rebuilt_pointing needs the tree)
+        datasets, deferred = dict(built.datasets), built.deferred
         reverse_frequency = built.reverse_frequency
         # how the columns are stored (their channel tiling, for the lazy
         # arrays; the data manager info is read once for all columns)
@@ -284,7 +286,7 @@ def open_partition(
         }
     # The MAIN table is closed here: nothing below refers to it.
 
-    xds = ms_xdt.to_dataset(inherit=False)
+    xds = datasets["/"]
     lazy_variables = {}
     for name, spec in deferred.items():
         if name not in xds.data_vars:  # e.g. UVW, dropped for single dish
@@ -320,9 +322,6 @@ def open_partition(
     xds = xds.assign(lazy_variables)
     _check_no_placeholder_left(xds)
     _set_preferred_chunks(xds)
-    # (the node is made again from the datasets of the nodes of the build:
-    # setting the dataset of a node of a tree attaches its children again)
-    datasets = {node.path: node.to_dataset(inherit=False) for node in ms_xdt.subtree}
     datasets["/"] = xds
     if "/pointing_xds" in datasets:
         pointing_xds = datasets["/pointing_xds"]
@@ -337,7 +336,7 @@ def open_partition(
             # POINTING rows, whose cells of other shapes the converter pads):
             # built again by the converter's code when read
             pointing_xds = _rebuilt_pointing(
-                in_file, ms_xdt, pointing_xds, pointing_context, node_name, index
+                in_file, built.ms_xdt, pointing_xds, pointing_context, node_name, index
             )
         _check_no_placeholder_left(pointing_xds)
         _set_preferred_chunks(pointing_xds)

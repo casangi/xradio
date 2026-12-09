@@ -204,6 +204,25 @@ def test_every_main_data_variable_is_lazy_and_nothing_is_read(backend_ms, monkey
     assert reads == ["DATA"]
 
 
+def test_open_makes_no_tree_of_the_build(backend_ms, monkeypatch):
+    """
+    The node of a partition is made from the datasets of its build: the tree
+    of the build (BuiltPartition.ms_xdt, which the converter writes) is not
+    made.
+    """
+    made = []
+    make = conversion.datatree_from_datasets
+
+    def spy(datasets, *args, **kwargs):
+        made.append(list(datasets))
+        return make(datasets, *args, **kwargs)
+
+    monkeypatch.setattr(conversion, "datatree_from_datasets", spy)
+    node = _open(backend_ms("rich"), idx=5)
+    assert made == []
+    assert "antenna_xds" in node.children
+
+
 # The python-casacore table methods that read values
 VALUE_READ_METHODS = (
     "getcell",

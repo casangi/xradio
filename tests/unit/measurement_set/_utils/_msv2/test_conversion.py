@@ -2802,6 +2802,35 @@ def test_build_partition_tree_is_what_the_writer_writes(
     assert_stores_identical(written, built_store)
 
 
+def test_build_partition_makes_its_tree_when_used(ms_main_layouts, monkeypatch):
+    """
+    The tree of a build (``ms_xdt``) is made from its datasets when first
+    used, once.
+    """
+    from xradio.measurement_set._utils._msv2.partition_queries import (
+        create_partitions_with_main_rows,
+    )
+
+    made = []
+    make = conversion.datatree_from_datasets
+
+    def spy(datasets, *args, **kwargs):
+        made.append(list(datasets))
+        return make(datasets, *args, **kwargs)
+
+    monkeypatch.setattr(conversion, "datatree_from_datasets", spy)
+    msname = ms_main_layouts["dense"]
+    partitions, runs = create_partitions_with_main_rows(msname, [])
+    with conversion.build_partition(
+        msname, partitions[0], main_row_runs=runs[0], defer_main_columns=True
+    ) as built:
+        assert made == []
+        tree = built.ms_xdt
+        assert built.ms_xdt is tree
+        assert made == [list(built.datasets)]
+        assert tree.identical(xr.DataTree.from_dict(built.datasets))
+
+
 def test_build_partition_exceptions_propagate(ms_main_layouts, monkeypatch):
     """
     An exception raised in the context (as the writer's, which carries

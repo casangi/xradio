@@ -1791,9 +1791,10 @@ class BuiltPartition:
 
     Attributes
     ----------
-    ms_xdt : xr.DataTree
-        The MSv4: main xds (with the placeholders of ``deferred``) and its
-        sub-datasets, as the converter writes it.
+    datasets : dict[str, xr.Dataset]
+        The datasets of the nodes of the MSv4 by path, as
+        datatree_from_datasets takes them: the main xds ("/", with the
+        placeholders of ``deferred``) and its sub-datasets.
     deferred : dict[str, DeferredVariable] | None
         The data variables of the main xds that are placeholders, by name, or
         None if they were read (see ``defer_main_columns``).
@@ -1812,7 +1813,7 @@ class BuiltPartition:
         ANTENNA1 and ANTENNA2 of every baseline (calc_indx_for_row_split).
     """
 
-    ms_xdt: xr.DataTree
+    datasets: dict[str, xr.Dataset]
     deferred: dict[str, DeferredVariable] | None
     main_rows: MainTableRows
     tidxs: np.ndarray
@@ -1822,6 +1823,11 @@ class BuiltPartition:
     utime: np.ndarray
     baseline_ant1: np.ndarray
     baseline_ant2: np.ndarray
+
+    @functools.cached_property
+    def ms_xdt(self) -> xr.DataTree:
+        """The MSv4 (the tree of ``datasets``), as the converter writes it."""
+        return datatree_from_datasets(self.datasets)
 
 
 @contextmanager
@@ -2310,10 +2316,9 @@ def build_partition(
 
         if phased_array_xds:
             datasets["/phased_array_xds"] = phased_array_xds
-        ms_xdt = datatree_from_datasets(datasets)
 
         yield BuiltPartition(
-            ms_xdt=ms_xdt,
+            datasets=datasets,
             deferred=deferred,
             main_rows=tb_tool,
             tidxs=tidxs,

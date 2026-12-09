@@ -709,22 +709,28 @@ def create_coordinates(
           the frequency coord but is required to create other secondary xdss (antenna,
           gain_curve, phase_calibration, system_calibration, field_and_source).
     """
-    ddi_xds = load_generic_table(in_file, "DATA_DESCRIPTION").sel(row=ddi)
-    pol_setup_id = ddi_xds.POLARIZATION_ID.values
-    spectral_window_id = int(ddi_xds.SPECTRAL_WINDOW_ID.values)
+    # (the rows of the sub-tables taken by position, from the values: the row
+    # dimensions have no index)
+    ddi_vars = load_generic_table(in_file, "DATA_DESCRIPTION").variables
+    pol_setup_id = ddi_vars["POLARIZATION_ID"].values[ddi]
+    spectral_window_id = int(ddi_vars["SPECTRAL_WINDOW_ID"].values[ddi])
 
     spectral_window_xds = load_generic_table(
         in_file,
         "SPECTRAL_WINDOW",
         rename_ids=subt_rename_ids["SPECTRAL_WINDOW"],
-    ).sel(spectral_window_id=spectral_window_id)
+    )
+    spw_vars = spectral_window_xds.variables
+    chan_freq = spw_vars["CHAN_FREQ"].values[spectral_window_id]
+    chan_width = spw_vars["CHAN_WIDTH"].values[spectral_window_id]
+    meas_freq_ref = spw_vars["MEAS_FREQ_REF"].values[spectral_window_id]
 
-    pol_xds = load_generic_table(
+    pol_vars = load_generic_table(
         in_file,
         "POLARIZATION",
         rename_ids=subt_rename_ids["POLARIZATION"],
-    )
-    num_corr = int(pol_xds["NUM_CORR"][pol_setup_id].values)
+    ).variables
+    num_corr = int(pol_vars["NUM_CORR"].values[pol_setup_id])
 
     ###### Create Frequency Coordinate ######
     freq_column_description = spectral_window_xds.attrs["other"]["msv2"]["ctds_attrs"][
@@ -733,24 +739,24 @@ def create_coordinates(
 
     frequency_attrs = column_description_casacore_to_msv4_measure(
         freq_column_description["CHAN_FREQ"],
-        ref_code=spectral_window_xds["MEAS_FREQ_REF"].data,
+        ref_code=meas_freq_ref,
     )
 
-    spw_name = spectral_window_xds.NAME.values.item()
+    spw_name = spw_vars["NAME"].values.item(spectral_window_id)
     if (spw_name is None) or (spw_name == "none") or (spw_name == ""):
         spw_name = "spw_" + str(spectral_window_id)
     else:
-        # spw_name = spectral_window_xds.NAME.values.item()
+        # spw_name = spw_vars["NAME"].values.item(spectral_window_id)
         spw_name = spw_name + "_" + str(spectral_window_id)
 
     frequency_attrs["spectral_window_name"] = spw_name
     frequency_attrs["spectral_window_intents"] = ["UNSPECIFIED"]
     msv4_measure = column_description_casacore_to_msv4_measure(
         freq_column_description["REF_FREQUENCY"],
-        ref_code=spectral_window_xds["MEAS_FREQ_REF"].data,
+        ref_code=meas_freq_ref,
     )
     frequency_attrs["reference_frequency"] = make_spectral_coord_reference_dict(
-        float(spectral_window_xds.REF_FREQUENCY.values),
+        float(spw_vars["REF_FREQUENCY"].values[spectral_window_id]),
         msv4_measure["units"],
         msv4_measure["observer"],
     )
@@ -759,18 +765,14 @@ def create_coordinates(
     # frequency_attrs["doppler_velocity"] =
     # frequency_attrs["doppler_type"] =
 
-    unique_chan_width = unique_1d(
-        spectral_window_xds["CHAN_WIDTH"].data[
-            np.logical_not(np.isnan(spectral_window_xds["CHAN_WIDTH"].data))
-        ]
-    )
+    unique_chan_width = unique_1d(chan_width[np.logical_not(np.isnan(chan_width))])
     # assert len(unique_chan_width) == 1, "Channel width varies for spectral_window."
     # frequency_attrs["channel_width"] = spectral_window_xds.chan_width.data[
     #    ~(np.isnan(spectral_window_xds.chan_width.data))
     # ]  # unique_chan_width[0]
     msv4_measure = column_description_casacore_to_msv4_measure(
         freq_column_description["CHAN_WIDTH"],
-        ref_code=spectral_window_xds["MEAS_FREQ_REF"].data,
+        ref_code=meas_freq_ref,
     )
     frequency_attrs["channel_width"] = make_quantity(
         np.abs(unique_chan_width[0]), msv4_measure["units"] if msv4_measure else "Hz"
@@ -795,15 +797,9 @@ def create_coordinates(
         "baseline_id": np.arange(len(baseline_ant1_id)),
         "scan_name": ("time", scan_id.astype(str), {"scan_intents": scan_intents}),
         "uvw_label": ["u", "v", "w"],
-        "frequency": (
-            "frequency",
-            spectral_window_xds["CHAN_FREQ"].data[
-                ~(np.isnan(spectral_window_xds["CHAN_FREQ"].data))
-            ],
-            frequency_attrs,
-        ),
+        "frequency": ("frequency", chan_freq[~(np.isnan(chan_freq))], frequency_attrs),
         "polarization": np.vectorize(CASACORE_STOKES_TYPES.get)(
-            pol_xds["CORR_TYPE"][pol_setup_id, :num_corr].values
+            pol_vars["CORR_TYPE"].values[pol_setup_id, :num_corr]
         ),
     }
     return coords, spectral_window_id

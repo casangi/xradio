@@ -89,6 +89,50 @@ def test_create_weather_xds_ms_without_opt_subtables(
     assert weather_xds is None
 
 
+def test_finalize_station_position_asdm(ant_xds_station_name_ids):
+    """With NS_WX_STATION_POSITION: at the time nearest 0 (not the first), with the
+    antenna position attrs"""
+    from xradio.measurement_set._utils._msv2.msv4_sub_xdss import (
+        finalize_station_position,
+    )
+
+    position = np.arange(2 * 3 * 3, dtype=float).reshape(2, 3, 3)
+    data_vars = {
+        "STATION_POSITION": xr.Variable(
+            ["station_name", "time_weather", "cartesian_pos_label"], position
+        )
+    }
+    coords = {"time_weather": xr.Variable(["time_weather"], [-4.0, -1.0, 7.0])}
+    station_position = finalize_station_position(
+        data_vars, coords, ant_xds_station_name_ids, True
+    )
+
+    assert station_position.dims == ("station_name", "cartesian_pos_label")
+    np.testing.assert_array_equal(station_position.values, position[:, 1])
+    assert station_position.attrs == ant_xds_station_name_ids.attrs
+    assert station_position.attrs is not ant_xds_station_name_ids.attrs
+
+
+def test_finalize_station_position_from_antennas(ant_xds_station_name_ids):
+    """Without NS_WX_STATION_POSITION: the antenna positions, without their coordinates"""
+    from xradio.measurement_set._utils._msv2.msv4_sub_xdss import (
+        finalize_station_position,
+    )
+
+    coords = {"time_weather": xr.Variable(["time_weather"], [4.0, 5.0, 7.0])}
+    station_position = finalize_station_position(
+        {}, coords, ant_xds_station_name_ids, False
+    )
+
+    assert type(station_position) is xr.Variable
+    assert station_position.dims == ("station_name", "cartesian_pos_label")
+    np.testing.assert_array_equal(
+        station_position.values, ant_xds_station_name_ids.values
+    )
+    assert station_position.attrs == ant_xds_station_name_ids.attrs
+    assert station_position.attrs is not ant_xds_station_name_ids.attrs
+
+
 def test_create_pointing_xds_empty_ant_ids(ms_empty_required):
     from xradio.measurement_set._utils._msv2.msv4_sub_xdss import create_pointing_xds
 

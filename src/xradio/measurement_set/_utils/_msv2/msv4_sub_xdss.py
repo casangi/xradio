@@ -3,6 +3,7 @@ import time
 from collections.abc import Callable, Sequence
 
 import numpy as np
+import pandas as pd
 import xarray as xr
 from numpy.typing import ArrayLike, NDArray
 
@@ -12,6 +13,7 @@ from xradio._utils.logging import xradio_logger
 from xradio._utils.schema import (
     column_description_casacore_to_msv4_measure,
     convert_generic_xds_to_xradio_schema,
+    generic_xds_to_xradio_variables,
 )
 from xradio.measurement_set._utils._msv2._tables.read import (
     load_generic_table,
@@ -140,16 +142,22 @@ def prepare_generic_weather_xds_and_station_name(
 
 
 def finalize_station_position(
-    weather_xds: xr.Dataset, ant_position_with_ids, has_asdm_station_position: bool
-) -> xr.Dataset:
+    data_vars: dict[str, xr.Variable],
+    coords: dict[str, xr.Variable],
+    ant_position_with_ids,
+    has_asdm_station_position: bool,
+) -> xr.Variable:
     """
     For a STATION_POSITION data var being added to a weather_xds, make sure coordinates and dimensions
     are conforming to the schema.
 
     Parameters
     ----------
-    weather_xds : xr.Dataset
-        weather_xds where we still need to ensure the right coordinates and attributes
+    data_vars : dict[str, xr.Variable]
+        Data variables of the weather_xds (with the STATION_POSITION converted from
+        NS_WX_STATION_POSITION if has_asdm_station_position)
+    coords : dict[str, xr.Variable]
+        Coordinates of the weather_xds
     ant_position_with_ids : xr.DataArray
         antenna_position data var from the antenna_xds (expected to still include the initial ANTENNA_ID
         coordinate as well as other coordinates from the antenna_xds)
@@ -159,30 +167,28 @@ def finalize_station_position(
 
     Returns
     -------
-    weather_xds: xarray.Dataset
-        Weather Xarray Dataset with all coordinates and attributes in STATION_POSITION
+    xr.Variable
+        STATION_POSITION, with all its dimensions and attributes
     """
     if has_asdm_station_position:
         # STATION_POSITION has been created but needs prooper dimensions and attrs
-        # Drop the time dim
-        weather_xds["STATION_POSITION"] = weather_xds["STATION_POSITION"].sel(
-            time_weather=0, drop=True, method="nearest"
+        # Drop the time dim (taking the time nearest 0, as
+        # sel(time_weather=0, method="nearest") would)
+        time_weather = pd.Index(coords["time_weather"].values)
+        station_position = data_vars["STATION_POSITION"].isel(
+            time_weather=time_weather.get_indexer([0], method="nearest")[0]
         )
         # borrow location frame attributes from antenna position
-        weather_xds["STATION_POSITION"].attrs = ant_position_with_ids.attrs
+        station_position.attrs = ant_position_with_ids.attrs
     else:
         # borrow from ant_position_with_ids but without carrying over other coords
-        weather_xds = weather_xds.assign(
-            {
-                "STATION_POSITION": (
-                    ["station_name", "cartesian_pos_label"],
-                    ant_position_with_ids.values,
-                    ant_position_with_ids.attrs,
-                )
-            }
+        station_position = xr.Variable(
+            ["station_name", "cartesian_pos_label"],
+            ant_position_with_ids.values,
+            ant_position_with_ids.attrs,
         )
 
-    return weather_xds
+    return station_position
 
 
 def create_weather_xds(in_file: str, ant_position_with_ids: xr.DataArray):
@@ -222,13 +228,6 @@ def create_weather_xds(in_file: str, ant_position_with_ids: xr.DataArray):
     if not generic_weather_xds:
         return None
 
-    weather_xds = xr.Dataset(attrs={"type": "weather"})
-    coords = {
-        "station_name": station_name,
-        "cartesian_pos_label": ["x", "y", "z"],
-    }
-    weather_xds = weather_xds.assign_coords(coords)
-
     dims_station_time = ["station_name", "time_weather"]
     dims_station_time_position = dims_station_time + ["cartesian_pos_label"]
     to_new_data_variables = {
@@ -255,11 +254,20 @@ def create_weather_xds(in_file: str, ant_position_with_ids: xr.DataArray):
         "TIME": ["time_weather", ["time_weather"]],
     }
 
-    weather_xds = convert_generic_xds_to_xradio_schema(
-        generic_weather_xds, weather_xds, to_new_data_variables, to_new_coords
+    data_vars, coords = generic_xds_to_xradio_variables(
+        generic_weather_xds, to_new_data_variables, to_new_coords
     )
-    weather_xds = finalize_station_position(
-        weather_xds, ant_position_with_ids, has_asdm_station_position
+    data_vars["STATION_POSITION"] = finalize_station_position(
+        data_vars, coords, ant_position_with_ids, has_asdm_station_position
+    )
+
+    # (made at once; station_name and cartesian_pos_label, coordinates as they
+    # are named as their dimensions, first for the order of the dimensions)
+    weather_xds = xr.Dataset(
+        {"station_name": station_name, "cartesian_pos_label": ["x", "y", "z"]}
+        | data_vars,
+        coords,
+        attrs={"type": "weather"},
     )
 
     # TODO: option to interpolate to main time

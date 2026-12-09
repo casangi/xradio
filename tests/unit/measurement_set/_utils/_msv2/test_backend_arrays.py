@@ -1249,23 +1249,23 @@ def test_spare_fds(backend_ms, monkeypatch):
 
 def test_kept_main_options(monkeypatch):
     """A kept MAIN is opened read-only without locks, with
-    XRADIO_ARCAE_NINSTANCES instances (default 4) and tile caches of
+    XRADIO_ARCAE_NINSTANCES instances (default 2) and tile caches of
     XRADIO_ARCAE_CACHE_MIB MiB (default 256)."""
     calls = []
     monkeypatch.setattr(tables, "table", lambda path, **kw: calls.append(kw))
     monkeypatch.delenv("XRADIO_ARCAE_NINSTANCES", raising=False)
     monkeypatch.delenv("XRADIO_ARCAE_CACHE_MIB", raising=False)
     backend_arrays._open_kept_main("a.ms")
-    monkeypatch.setenv("XRADIO_ARCAE_NINSTANCES", "2")
+    monkeypatch.setenv("XRADIO_ARCAE_NINSTANCES", "3")
     monkeypatch.setenv("XRADIO_ARCAE_CACHE_MIB", "0")
     backend_arrays._open_kept_main("a.ms")
     monkeypatch.setenv("XRADIO_ARCAE_NINSTANCES", "many")
     monkeypatch.setenv("XRADIO_ARCAE_CACHE_MIB", "lots")
     backend_arrays._open_kept_main("a.ms")
     assert [(c.pop("ninstances"), c.pop("cache_size")) for c in calls] == [
-        (4, 256),
-        (2, 0),
-        (4, 256),
+        (2, 256),
+        (3, 0),
+        (2, 256),
     ]
     assert calls == 3 * [
         {"readonly": True, "lockoptions": {"option": "usernoread"}, "ack": False}

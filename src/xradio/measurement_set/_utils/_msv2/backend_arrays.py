@@ -844,8 +844,10 @@ TILE_CACHE_BOUNDS = _TileCacheBounds()
 # used is closed
 KEPT_MAIN_MAX_TABLES = 8
 # arcae instances of a kept MAIN (reads of an MS in parallel) when
-# XRADIO_ARCAE_NINSTANCES is not set
-KEPT_MAIN_NINSTANCES = 4
+# XRADIO_ARCAE_NINSTANCES is not set. Each instance has its own tile caches,
+# and opening each takes about 5 ms in a new process: 2 read about as fast as
+# 4 under 4 dask threads, with less memory, and open in half the time.
+KEPT_MAIN_NINSTANCES = 2
 # The bound (MiB) of the tile cache of every instance and storage manager of
 # a kept MAIN when XRADIO_ARCAE_CACHE_MIB is not set (arcae's default, 128,
 # holds too few tiles of all the channels of a band of rows to serve the

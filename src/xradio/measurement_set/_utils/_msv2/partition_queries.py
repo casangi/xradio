@@ -267,6 +267,27 @@ def _describe(frame: pd.DataFrame, axis_names: Sequence[str]) -> dict[str, list]
     return part
 
 
+def sorted_unique(values: Any) -> np.ndarray:
+    """
+    ``np.unique`` of the values: their distinct values, sorted, with their
+    dtype. Those of a 1-D integer array whose range is at most 4 times its
+    length (and fits its dtype) are those of a mask of the range (no sort:
+    several times faster for the key columns of MAIN rows).
+    """
+    values = np.asarray(values)
+    if values.ndim != 1 or values.dtype.kind not in "iu" or values.size == 0:
+        return np.unique(values)
+    low, high = values.min(), values.max()
+    span = int(high) - int(low)
+    if span > 4 * values.size or span > np.iinfo(values.dtype).max:
+        return np.unique(values)
+    present = np.zeros(span + 1, dtype=bool)
+    present[values - low] = True
+    unique = np.flatnonzero(present).astype(values.dtype)
+    unique += low
+    return unique
+
+
 def describe_partition_rows(
     key_columns: Mapping[str, np.ndarray],
     maps: PartitionKeyMaps,
@@ -295,7 +316,7 @@ def describe_partition_rows(
     # (_add_derived_columns): the values that the unique MAIN keys map to
     # (no frame of every row)
     uniques = {
-        name: np.unique(np.asarray(key_columns[name]))
+        name: sorted_unique(key_columns[name])
         for name in PARTITION_MAIN_KEY_COLUMNS
         if name in key_columns
     }

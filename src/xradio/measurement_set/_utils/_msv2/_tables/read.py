@@ -391,7 +391,9 @@ def project_min_max_sorted(
     return (projected_min, projected_max)
 
 
-def extract_table_attributes(infile: str) -> dict[str, dict]:
+def extract_table_attributes(
+    infile: str, table: tables.table | None = None
+) -> dict[str, dict]:
     """
     Return a dictionary of table attributes created from MS keywords and column descriptions
 
@@ -399,23 +401,31 @@ def extract_table_attributes(infile: str) -> dict[str, dict]:
     ----------
     infile : str
         table file path
+    table : tables.table | None, optional
+        The table of ``infile``, opened by the caller: read instead of a table
+        opened here.
 
     Returns
     -------
     Dict[str, Dict]
         table attributes as a dictionary
     """
+
+    def read() -> dict[str, dict]:
+        if table is None:
+            return _extract_table_attributes(infile)
+        return _table_attributes(table, infile)
+
     subtable_cache = active_subtable_cache()
     if subtable_cache is not None:
         # Partitions ask for the same tables (MAIN, POINTING): read once per
         # conversion (the MS does not change meanwhile), a copy for every caller
         attrs = subtable_cache.get_or_build(
-            ("extract_table_attributes", str(Path(infile).expanduser())),
-            lambda: _extract_table_attributes(infile),
+            ("extract_table_attributes", str(Path(infile).expanduser())), read
         )
         if attrs is not None:  # (None: not kept)
             return copy.deepcopy(attrs)
-    return _extract_table_attributes(infile)
+    return read()
 
 
 def _extract_table_attributes(infile: str) -> dict[str, dict]:

@@ -1995,7 +1995,7 @@ def build_partition(
 
         # (a copy of the cached descriptions, for the coordinates and the data
         # variables)
-        main_column_descriptions = extract_table_attributes(in_file)[
+        main_column_descriptions = extract_table_attributes(in_file, tb_tool.table)[
             "column_descriptions"
         ]
         coords, spectral_window_id = create_coordinates(

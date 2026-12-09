@@ -166,6 +166,22 @@ def test_extract_table_attributes_main(ms_minimal_required):
     assert all([col in res["column_descriptions"] for col in columns])
 
 
+def test_extract_table_attributes_of_an_open_table(ms_minimal_required):
+    """The attributes of the table passed, opened by the caller, are those of
+    the table opened by name."""
+    from xradio.measurement_set._utils._msv2._tables.read import (
+        extract_table_attributes,
+    )
+    from xradio.measurement_set._utils._msv2._tables.table_query import open_table_ro
+
+    msname = ms_minimal_required.fname
+    with open_table_ro(msname) as main_table:
+        np.testing.assert_equal(
+            extract_table_attributes(msname, main_table),
+            extract_table_attributes(msname),
+        )
+
+
 # Tolerances used in min/max TaQL queries
 tol_eps = np.finfo(np.float64).eps * 4
 tol_interval = 0.1e9 / 4

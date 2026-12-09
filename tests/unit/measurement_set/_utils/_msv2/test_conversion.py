@@ -2749,6 +2749,33 @@ def test_build_partition_builds_the_antenna_and_weather_xds_once(
             )
 
 
+def test_build_partition_reads_the_main_attributes_from_its_main_table(
+    ms_minimal_required, monkeypatch
+):
+    """The attributes of MAIN are read from the MAIN table of the build, not
+    from MAIN opened again by name."""
+    from xradio.measurement_set._utils._msv2._tables import read as read_module
+    from xradio.measurement_set._utils._msv2.partition_queries import (
+        create_partitions,
+    )
+
+    msname = ms_minimal_required.fname
+    read_by_name = []
+    extract_table_attributes = read_module._extract_table_attributes
+
+    def spy(infile):
+        read_by_name.append(os.path.realpath(infile))
+        return extract_table_attributes(infile)
+
+    monkeypatch.setattr(read_module, "_extract_table_attributes", spy)
+    partition = create_partitions(msname, ["FIELD_ID"])[0]
+    with conversion.build_partition(
+        msname, partition, defer_main_columns=True
+    ) as built:
+        assert built.datasets
+    assert os.path.realpath(msname) not in read_by_name
+
+
 def _calc_indx_full_scan(tb_tool):
     """calc_indx_for_row_split as it was before the light index: the first
     cell of every column read (raises IndexError if none is 2-D), ANTENNA1

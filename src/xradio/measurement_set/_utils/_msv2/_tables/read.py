@@ -12,6 +12,7 @@ import dask.array as da
 import numpy as np
 import pandas as pd
 import xarray as xr
+from xarray.indexes import PandasIndex
 
 from xradio._utils._casacore.backend import tables
 from xradio._utils._casacore.tables import CASATOOLS_LOCK, casatools_serialized
@@ -520,6 +521,77 @@ def add_units_measures(
     return mvars
 
 
+def _unstack_full_product(xds: xr.Dataset, key_dims: list[str]) -> xr.Dataset | None:
+    """
+    The dataset of redimension_ms_subtable() for a sub-table whose rows hold
+    every combination of the values of its key columns once, in any order (as
+    most sub-tables do): there is then nothing to drop or to fill, and sorting
+    the rows by key and reshaping the columns gives that dataset for a fraction
+    of the cost of set_index(), drop_duplicates() and unstack(). Its arrays are
+    C-contiguous (unstack() makes the key axes innermost for rows out of key
+    order).
+
+    Parameters
+    ----------
+    xds : xr.Dataset
+        dataset of the sub-table, with dimension row
+    key_dims : list[str]
+        key columns of the sub-table
+
+    Returns
+    -------
+    xr.Dataset | None
+        xds with its rows unstacked into key_dims, or None if they are not
+        such a product of numeric keys (or a column is not a numpy array of
+        rows)
+    """
+    n_rows = xds.sizes.get("row", 0)
+    if n_rows == 0 or xds.xindexes:
+        return None
+    variables = xds.variables
+    codes, levels = [], []
+    for name in key_dims:
+        key = variables.get(name)
+        if key is None or key.dims != ("row",) or key.dtype.kind not in "iuf":
+            return None
+        key_codes, key_levels = pd.factorize(key.values, sort=True)
+        if key_codes.min() < 0:  # NaN
+            return None
+        codes.append(key_codes)
+        levels.append(key_levels)
+    shape = tuple(len(key_levels) for key_levels in levels)
+    if math.prod(shape) != n_rows:
+        return None
+    flat_codes = np.ravel_multi_index(codes, shape)
+    if np.bincount(flat_codes, minlength=n_rows).max() > 1:
+        return None
+    order = np.argsort(flat_codes)
+
+    unstacked = {}
+    for name, key_levels in zip(key_dims, levels, strict=True):
+        # indexed as set_index() and unstack() index it: by the values as Python
+        # scalars (so of 64 bits), with coordinates of the dtype of the column
+        index = PandasIndex(
+            pd.Index(key_levels.tolist()), name, coord_dtype=variables[name].dtype
+        )
+        unstacked.update(index.create_variables({name: variables[name]}))
+    for name, var in variables.items():
+        if name in unstacked:
+            continue
+        if "row" not in var.dims:
+            unstacked[name] = var.copy(deep=False)
+        elif var.dims[0] == "row" and type(var.data) is np.ndarray:
+            data = var.data[order].reshape(shape + var.shape[1:])
+            unstacked[name] = xr.Variable(
+                tuple(key_dims) + var.dims[1:], data, var.attrs, var.encoding
+            )
+        else:
+            return None
+    rxds = xr.Dataset(unstacked, attrs=xds.attrs).set_coords(list(xds.coords))
+    rxds.encoding = xds.encoding
+    return rxds
+
+
 def redimension_ms_subtable(xds: xr.Dataset, subt_name: str) -> xr.Dataset:
     """
     Expand a MeasurementSet subtable xds from single dimension (row)
@@ -564,6 +636,9 @@ def redimension_ms_subtable(xds: xr.Dataset, subt_name: str) -> xr.Dataset:
 
     rxds = xds.copy()
     try:
+        unstacked = _unstack_full_product(xds, key_dims)
+        if unstacked is not None:
+            return unstacked
         # drop_duplicates() needed (https://github.com/casangi/xradio/issues/185). Examples:
         # - Some early ALMA datasets have bogus WEATHER tables with many/most rows with
         #   (ANTENNA_ID=0, TIME=0) and no other columns to figure out the right IDs, such

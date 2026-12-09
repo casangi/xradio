@@ -515,6 +515,111 @@ def test_redimension_ms_subtable_phase_cal(generic_phase_cal_xds_min):
     assert all([coord in res.coords for coord in src_coords])
 
 
+PHASE_CAL_KEYS = ["ANTENNA_ID", "TIME", "SPECTRAL_WINDOW_ID"]
+
+
+def phase_cal_rows_xds(key_dtype=np.int32, time_dtype=np.float64, shuffle=False):
+    """A dataset of PHASE_CAL rows, one for every antenna, time and spectral
+    window, in that order or shuffled."""
+    import xarray as xr
+
+    rng = np.random.default_rng(0)
+    keys = np.meshgrid(
+        np.array([0, 3, 7], dtype=key_dtype),
+        np.array([4.5e9, 4.6e9], dtype=time_dtype),
+        np.array([1, 2], dtype=key_dtype),
+        indexing="ij",
+    )
+    nrows = keys[0].size
+    order = rng.permutation(nrows) if shuffle else np.arange(nrows)
+    ant, time, spw = (key.ravel()[order] for key in keys)
+    xds = xr.Dataset(
+        {
+            "PHASE_CAL": (
+                ("row", "dim_1", "dim_2"),
+                rng.normal(size=(nrows, 2, 3)) + 1j,
+                {"units": "V"},
+            ),
+            "CABLE_CAL": ("row", rng.normal(size=nrows)),
+            "NUM_TONES": ("row", np.arange(nrows, dtype=np.int32)),
+            "FLAG": (("row", "dim_1"), rng.random((nrows, 2)) < 0.5),
+        },
+        coords={
+            "ANTENNA_ID": ("row", ant, {"type": "id"}),
+            "TIME": ("row", time, {"units": "s"}),
+            "SPECTRAL_WINDOW_ID": ("row", spw),
+            "INTERVAL": ("row", np.full(nrows, 10.0)),
+        },
+        attrs={"other": {"msv2": {}}},
+    )
+    xds["CABLE_CAL"].encoding = {"dtype": "float32"}
+    return xds
+
+
+@pytest.mark.parametrize("shuffle", [False, True])
+@pytest.mark.parametrize(
+    "key_dtype, time_dtype",
+    [(np.int32, np.float64), (np.uint32, np.float32), (np.int64, np.float64)],
+)
+def test_redimension_ms_subtable_full_product(key_dtype, time_dtype, shuffle):
+    """
+    Rows with every combination of the keys once are unstacked without
+    set_index() and unstack(), into the dataset these give: the same values,
+    dtypes, order, coordinates, indexes (of 64 bits), attributes and
+    encodings, in arrays of its own.
+    """
+    import xarray as xr
+
+    from xradio.measurement_set._utils._msv2._tables import read as read_module
+
+    xds = phase_cal_rows_xds(key_dtype, time_dtype, shuffle)
+    original = xds.copy(deep=True)
+    expected = (
+        xds.set_index(row=PHASE_CAL_KEYS)
+        .drop_duplicates("row")
+        .unstack("row")
+        .transpose(*PHASE_CAL_KEYS, ...)
+    )
+
+    assert read_module._unstack_full_product(xds, PHASE_CAL_KEYS) is not None
+    res = read_module.redimension_ms_subtable(xds, "PHASE_CAL")
+
+    xr.testing.assert_identical(res, expected)
+    xr.testing.assert_identical(xds, original)
+    assert list(res.variables) == list(expected.variables)
+    assert list(res.coords) == list(expected.coords)
+    assert res.encoding == expected.encoding
+    for name, var in res.variables.items():
+        assert var.dtype == expected[name].dtype, name
+        assert var.encoding == expected[name].encoding, name
+        if name in PHASE_CAL_KEYS:
+            assert res.indexes[name].dtype == expected.indexes[name].dtype
+        else:
+            assert var.values.flags.c_contiguous, name
+            assert not np.shares_memory(var.values, xds[name].values), name
+
+
+@pytest.mark.parametrize("rows", ["duplicated", "repeated", "missing", "nan_time"])
+def test_redimension_ms_subtable_not_full_product(rows):
+    """Rows with duplicated or missing combinations of the keys, or NaN keys,
+    are left to set_index(), drop_duplicates() and unstack()."""
+    from xradio.measurement_set._utils._msv2._tables import read as read_module
+
+    xds = phase_cal_rows_xds()
+    if rows == "duplicated":  # (and another missing: as many rows as combinations)
+        spw = xds.SPECTRAL_WINDOW_ID.values.copy()
+        spw[1] = spw[0]
+        xds = xds.assign_coords(SPECTRAL_WINDOW_ID=("row", spw))
+    elif rows == "repeated":  # (more rows than combinations)
+        xds = xds.isel(row=[0, *range(xds.sizes["row"])])
+    elif rows == "missing":
+        xds = xds.isel(row=slice(1, None))
+    else:
+        xds = xds.assign_coords(TIME=xds.TIME.where(xds.NUM_TONES != 4))
+
+    assert read_module._unstack_full_product(xds, PHASE_CAL_KEYS) is None
+
+
 def test_is_ephem_subtable_ms(ms_minimal_required):
     from xradio.measurement_set._utils._msv2._tables.read import is_ephem_subtable
 

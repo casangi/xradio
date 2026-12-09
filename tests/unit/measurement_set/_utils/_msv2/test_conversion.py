@@ -2527,6 +2527,64 @@ def test_build_partition_placeholders_and_index(ms_main_layouts, layout):
         _assert_closed(built.main_rows)
 
 
+def test_build_partition_main_coordinates(ms_main_layouts):
+    """
+    The coordinates of the main xds, in order, a default (pandas) index for
+    each dimension coordinate, and their attributes, which are their own:
+    not those of another build of the partition.
+    """
+    from xradio.measurement_set._utils._msv2.partition_queries import (
+        create_partitions_with_main_rows,
+    )
+
+    msname = ms_main_layouts["dense"]
+    partitions, runs = create_partitions_with_main_rows(msname, [])
+    xdss = []
+    for _ in range(2):
+        with conversion.build_partition(
+            msname, partitions[0], main_row_runs=runs[0], defer_main_columns=True
+        ) as built:
+            xdss.append(built.ms_xdt.to_dataset(inherit=False))
+    xds, other = xdss
+    assert list(xds.coords) == [
+        "time",
+        "baseline_antenna1_name",
+        "baseline_antenna2_name",
+        "baseline_id",
+        "scan_name",
+        "uvw_label",
+        "frequency",
+        "polarization",
+        "field_name",
+    ]
+    assert [(name, type(index)) for name, index in xds.xindexes.items()] == [
+        (name, xr.indexes.PandasIndex)
+        for name in ("time", "baseline_id", "uvw_label", "frequency", "polarization")
+    ]
+    assert list(xds["time"].attrs) == [
+        "type",
+        "units",
+        "scale",
+        "format",
+        "integration_time",
+    ]
+    assert list(xds["frequency"].attrs) == [
+        "type",
+        "units",
+        "observer",
+        "spectral_window_name",
+        "spectral_window_intents",
+        "reference_frequency",
+        "channel_width",
+    ]
+    assert list(xds["scan_name"].attrs) == ["scan_intents"]
+    for name in xds.coords:
+        attrs, other_attrs = xds.variables[name].attrs, other.variables[name].attrs
+        assert attrs == other_attrs and attrs is not other_attrs
+        for key, value in attrs.items():
+            assert not isinstance(value, dict) or value is not other_attrs[key]
+
+
 def test_build_partition_reads_time_and_observation_id_once(
     ms_main_layouts, monkeypatch
 ):

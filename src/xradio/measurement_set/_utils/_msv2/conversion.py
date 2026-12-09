@@ -662,7 +662,6 @@ def _row_split(
 
 
 def create_coordinates(
-    xds: xr.Dataset,
     in_file: str,
     ddi: int,
     utime: np.ndarray,
@@ -671,15 +670,13 @@ def create_coordinates(
     baseline_ant2_id: np.ndarray,
     scan_id: np.ndarray,
     scan_intents: list[str],
-) -> tuple[xr.Dataset, int]:
+) -> tuple[dict, int]:
     """
-    Creates coordinates of a VisibilityXds/SpectrumXds and assigns them to the input
-    correlated dataset.
+    Creates the coordinates of a VisibilityXds/SpectrumXds, with all their MSv4
+    schema attributes.
 
     Parameters
     ----------
-    xds :
-        dataset to add the coords to
     in_file :
         path to input MSv2
     ddi :
@@ -701,23 +698,14 @@ def create_coordinates(
 
     Returns
     -------
-    tuple[xr.Dataset, int]
+    tuple[dict, int]
         A tuple of:
-        - The input dataset with coordinates added and populated with all MSv4 schema
-          attributes.
+        - The coordinates by name, in their order (``xr.Dataset(coords=...)``
+          makes the main xds with them at once).
         - The MSv2 spectral_window_id of this DDI/MSv4, which is no longer added to
           the frequency coord but is required to create other secondary xdss (antenna,
           gain_curve, phase_calibration, system_calibration, field_and_source).
     """
-    coords = {
-        "time": utime,
-        "baseline_antenna1_id": ("baseline_id", baseline_ant1_id),
-        "baseline_antenna2_id": ("baseline_id", baseline_ant2_id),
-        "baseline_id": np.arange(len(baseline_ant1_id)),
-        "scan_name": ("time", scan_id.astype(str)),
-        "uvw_label": ["u", "v", "w"],
-    }
-
     ddi_xds = load_generic_table(in_file, "DATA_DESCRIPTION").sel(row=ddi)
     pol_setup_id = ddi_xds.POLARIZATION_ID.values
     spectral_window_id = int(ddi_xds.SPECTRAL_WINDOW_ID.values)
@@ -727,9 +715,6 @@ def create_coordinates(
         "SPECTRAL_WINDOW",
         rename_ids=subt_rename_ids["SPECTRAL_WINDOW"],
     ).sel(spectral_window_id=spectral_window_id)
-    coords["frequency"] = spectral_window_xds["CHAN_FREQ"].data[
-        ~(np.isnan(spectral_window_xds["CHAN_FREQ"].data))
-    ]
 
     pol_xds = load_generic_table(
         in_file,
@@ -737,25 +722,16 @@ def create_coordinates(
         rename_ids=subt_rename_ids["POLARIZATION"],
     )
     num_corr = int(pol_xds["NUM_CORR"][pol_setup_id].values)
-    coords["polarization"] = np.vectorize(CASACORE_STOKES_TYPES.get)(
-        pol_xds["CORR_TYPE"][pol_setup_id, :num_corr].values
-    )
-
-    xds = xds.assign_coords(coords)
-
-    ##### Add scan intents attribute to scan_name coord #####
-    xds.scan_name.attrs["scan_intents"] = scan_intents
 
     ###### Create Frequency Coordinate ######
     freq_column_description = spectral_window_xds.attrs["other"]["msv2"]["ctds_attrs"][
         "column_descriptions"
     ]
 
-    msv4_measure = column_description_casacore_to_msv4_measure(
+    frequency_attrs = column_description_casacore_to_msv4_measure(
         freq_column_description["CHAN_FREQ"],
         ref_code=spectral_window_xds["MEAS_FREQ_REF"].data,
     )
-    xds.frequency.attrs.update(msv4_measure)
 
     spw_name = spectral_window_xds.NAME.values.item()
     if (spw_name is None) or (spw_name == "none") or (spw_name == ""):
@@ -764,21 +740,21 @@ def create_coordinates(
         # spw_name = spectral_window_xds.NAME.values.item()
         spw_name = spw_name + "_" + str(spectral_window_id)
 
-    xds.frequency.attrs["spectral_window_name"] = spw_name
-    xds.frequency.attrs["spectral_window_intents"] = ["UNSPECIFIED"]
+    frequency_attrs["spectral_window_name"] = spw_name
+    frequency_attrs["spectral_window_intents"] = ["UNSPECIFIED"]
     msv4_measure = column_description_casacore_to_msv4_measure(
         freq_column_description["REF_FREQUENCY"],
         ref_code=spectral_window_xds["MEAS_FREQ_REF"].data,
     )
-    xds.frequency.attrs["reference_frequency"] = make_spectral_coord_reference_dict(
+    frequency_attrs["reference_frequency"] = make_spectral_coord_reference_dict(
         float(spectral_window_xds.REF_FREQUENCY.values),
         msv4_measure["units"],
         msv4_measure["observer"],
     )
 
     # Add if doppler table is present
-    # xds.frequency.attrs["doppler_velocity"] =
-    # xds.frequency.attrs["doppler_type"] =
+    # frequency_attrs["doppler_velocity"] =
+    # frequency_attrs["doppler_type"] =
 
     unique_chan_width = unique_1d(
         spectral_window_xds["CHAN_WIDTH"].data[
@@ -786,33 +762,50 @@ def create_coordinates(
         ]
     )
     # assert len(unique_chan_width) == 1, "Channel width varies for spectral_window."
-    # xds.frequency.attrs["channel_width"] = spectral_window_xds.chan_width.data[
+    # frequency_attrs["channel_width"] = spectral_window_xds.chan_width.data[
     #    ~(np.isnan(spectral_window_xds.chan_width.data))
     # ]  # unique_chan_width[0]
     msv4_measure = column_description_casacore_to_msv4_measure(
         freq_column_description["CHAN_WIDTH"],
         ref_code=spectral_window_xds["MEAS_FREQ_REF"].data,
     )
-    xds.frequency.attrs["channel_width"] = make_quantity(
+    frequency_attrs["channel_width"] = make_quantity(
         np.abs(unique_chan_width[0]), msv4_measure["units"] if msv4_measure else "Hz"
     )
 
     ###### Create Time Coordinate ######
     main_table_attrs = extract_table_attributes(in_file)
     main_column_descriptions = main_table_attrs["column_descriptions"]
-    msv4_measure = column_description_casacore_to_msv4_measure(
+    time_attrs = column_description_casacore_to_msv4_measure(
         main_column_descriptions["TIME"]
     )
-    xds.time.attrs.update(msv4_measure)
 
     msv4_measure = column_description_casacore_to_msv4_measure(
         main_column_descriptions["INTERVAL"]
     )
-    xds.time.attrs["integration_time"] = make_quantity(
+    time_attrs["integration_time"] = make_quantity(
         interval, msv4_measure["units"] if msv4_measure else "s"
     )
 
-    return xds, spectral_window_id
+    coords = {
+        "time": ("time", utime, time_attrs),
+        "baseline_antenna1_id": ("baseline_id", baseline_ant1_id),
+        "baseline_antenna2_id": ("baseline_id", baseline_ant2_id),
+        "baseline_id": np.arange(len(baseline_ant1_id)),
+        "scan_name": ("time", scan_id.astype(str), {"scan_intents": scan_intents}),
+        "uvw_label": ["u", "v", "w"],
+        "frequency": (
+            "frequency",
+            spectral_window_xds["CHAN_FREQ"].data[
+                ~(np.isnan(spectral_window_xds["CHAN_FREQ"].data))
+            ],
+            frequency_attrs,
+        ),
+        "polarization": np.vectorize(CASACORE_STOKES_TYPES.get)(
+            pol_xds["CORR_TYPE"][pol_setup_id, :num_corr].values
+        ),
+    }
+    return coords, spectral_window_id
 
 
 def find_min_max_times(utimes: np.ndarray, tol: float) -> tuple:
@@ -1953,17 +1946,6 @@ def build_partition(
         )
 
         start = time.time()
-        xds = xr.Dataset(
-            attrs={
-                "schema_version": MSV4_SCHEMA_VERSION,
-                "creator": {
-                    "software_name": "xradio",
-                    "version": _xradio_version(),
-                },
-                "creation_date": datetime.datetime.now(datetime.UTC).isoformat(),
-                "type": "visibility",
-            }
-        )
 
         # interval = check_if_consistent(tb_tool.getcol("INTERVAL"), "INTERVAL")
         interval = tb_tool.getcol("INTERVAL")
@@ -1981,8 +1963,7 @@ def build_partition(
         scan_id[tidxs, bidxs] = tb_tool.getcol("SCAN_NUMBER")
         scan_id = np.max(scan_id, axis=1)
 
-        xds, spectral_window_id = create_coordinates(
-            xds,
+        coords, spectral_window_id = create_coordinates(
             in_file,
             ddi,
             utime,
@@ -1991,6 +1972,20 @@ def build_partition(
             baseline_ant2_id,
             scan_id,
             scan_intents,
+        )
+        # (made with its coordinates at once: assign_coords copies and merges
+        # the dataset again)
+        xds = xr.Dataset(
+            coords=coords,
+            attrs={
+                "schema_version": MSV4_SCHEMA_VERSION,
+                "creator": {
+                    "software_name": "xradio",
+                    "version": _xradio_version(),
+                },
+                "creation_date": datetime.datetime.now(datetime.UTC).isoformat(),
+                "type": "visibility",
+            },
         )
         xradio_logger().debug("Time create coordinates " + str(time.time() - start))
 

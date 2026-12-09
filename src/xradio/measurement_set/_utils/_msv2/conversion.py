@@ -621,6 +621,18 @@ def calc_indx_for_row_split(
         If the partition has no rows, or no column has a 2-D cell in its
         first row (first_row_has_2d_cells).
     """
+    *indices, utimes, _ = _row_split(tb_tool)
+    return (*indices, convert_casacore_time(utimes, False))
+
+
+def _row_split(
+    tb_tool: MainTableRows,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, float]:
+    """
+    calc_indx_for_row_split, with the unique times as read (casacore epoch)
+    and their tolerance (utimes_tol_from_times) in place of the unique times
+    from the Unix epoch.
+    """
     if not first_row_has_2d_cells(tb_tool):
         raise IndexError(
             f"No column of {tb_tool.name()} has a 2-D cell in the first row of "
@@ -644,13 +656,7 @@ def calc_indx_for_row_split(
     baseline_ant1_id = baselines[:, 0]
     baseline_ant2_id = baselines[:, 1]
 
-    return (
-        tidxs,
-        bidxs,
-        baseline_ant1_id,
-        baseline_ant2_id,
-        convert_casacore_time(utimes, False),
-    )
+    return tidxs, bidxs, baseline_ant1_id, baseline_ant2_id, utimes, tol
 
 
 def create_coordinates(
@@ -807,7 +813,7 @@ def create_coordinates(
     return xds, spectral_window_id
 
 
-def find_min_max_times(tb_tool: MainTableRows) -> tuple:
+def find_min_max_times(utimes: np.ndarray, tol: float) -> tuple:
     """
     Find the min/max times in an MSv4, for constraining pointing.
 
@@ -818,15 +824,17 @@ def find_min_max_times(tb_tool: MainTableRows) -> tuple:
 
     Parameters
     ----------
-    tb_tool : MainTableRows
-        The rows of the partition of this MSv4
+    utimes : np.ndarray
+        The unique TIME values of the rows of the partition of this MSv4 (raw
+        time values from the MSv2 table)
+    tol : float
+        Their tolerance (utimes_tol_from_times())
 
     Returns
     -------
     tuple
         min/max times (raw time values from the Msv2 table)
     """
-    utimes, tol = utimes_tol_from_times(tb_tool.getcol("TIME"))
     time_min = utimes.min() - tol
     time_max = utimes.max() + tol
     return (time_min, time_max)
@@ -1915,8 +1923,10 @@ def build_partition(
             bidxs,
             baseline_ant1_id,
             baseline_ant2_id,
-            utime,
-        ) = calc_indx_for_row_split(tb_tool)
+            utimes,  # (as read, for the time range below)
+            time_tol,
+        ) = _row_split(tb_tool)
+        utime = convert_casacore_time(utimes, False)
         time_baseline_shape = (len(utime), len(baseline_ant1_id))
         xradio_logger().debug("Calc indx for row split " + str(time.time() - start))
 
@@ -2043,7 +2053,7 @@ def build_partition(
         xradio_logger().debug("Time create data variables " + str(time.time() - start))
 
         # To constrain the time range to load (in pointing, ephemerides, phase_cal data_vars)
-        time_min_max = find_min_max_times(tb_tool)
+        time_min_max = find_min_max_times(utimes, time_tol)
 
         # Create ant_xds
         start = time.time()

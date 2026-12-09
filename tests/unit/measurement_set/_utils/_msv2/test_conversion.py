@@ -2490,6 +2490,45 @@ def test_build_partition_placeholders_and_index(ms_main_layouts, layout):
         _assert_closed(built.main_rows)
 
 
+def test_build_partition_reads_time_once(ms_main_layouts, monkeypatch):
+    """
+    The TIME of the partition rows is read once, for the row split and the
+    time range given to the sub-dataset builders (find_min_max_times: the
+    first and last unique times, less and plus their tolerance).
+    """
+    from xradio.measurement_set._utils._msv2._tables.read_main_table import (
+        utimes_tol_from_times,
+    )
+    from xradio.measurement_set._utils._msv2._tables.read_rows import MainTableRows
+    from xradio.measurement_set._utils._msv2.partition_queries import (
+        create_partitions_with_main_rows,
+    )
+
+    read_cols, ranges = [], []
+    getcol = MainTableRows.getcol
+
+    def spy_getcol(self, col, *args, **kwargs):
+        read_cols.append(col)
+        return getcol(self, col, *args, **kwargs)
+
+    phase_cal = conversion.create_phase_calibration_xds
+
+    def spy_phase_cal(in_file, spw_id, ant_xds, time_min_max, *args, **kwargs):
+        ranges.append(time_min_max)
+        return phase_cal(in_file, spw_id, ant_xds, time_min_max, *args, **kwargs)
+
+    monkeypatch.setattr(MainTableRows, "getcol", spy_getcol)
+    monkeypatch.setattr(conversion, "create_phase_calibration_xds", spy_phase_cal)
+    msname = ms_main_layouts["dense"]
+    partitions, runs = create_partitions_with_main_rows(msname, [])
+    with conversion.build_partition(
+        msname, partitions[0], main_row_runs=runs[0], defer_main_columns=True
+    ) as built:
+        assert read_cols.count("TIME") == 1
+        utimes, tol = utimes_tol_from_times(getcol(built.main_rows, "TIME"))
+    assert ranges == [(utimes[0] - tol, utimes[-1] + tol)]
+
+
 def _calc_indx_full_scan(tb_tool):
     """calc_indx_for_row_split as it was before the light index: the first
     cell of every column read (raises IndexError if none is 2-D), ANTENNA1

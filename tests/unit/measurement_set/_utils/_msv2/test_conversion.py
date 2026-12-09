@@ -2628,6 +2628,31 @@ def test_build_partition_reads_time_and_observation_id_once(
     assert ranges == [(utimes[0] - tol, utimes[-1] + tol)]
 
 
+def test_build_partition_keeps_the_key_columns_it_reads(ms_main_layouts):
+    """
+    With ``main_columns``, the key columns of the partition rows that the
+    build reads (OBSERVATION_ID, SCAN_NUMBER, FIELD_ID) are kept in it, as
+    read (for the check of the partition, verify_partition_rows).
+    """
+    from xradio.measurement_set._utils._msv2.partition_queries import (
+        create_partitions_with_main_rows,
+    )
+
+    msname = ms_main_layouts["dense"]
+    partitions, runs = create_partitions_with_main_rows(msname, [])
+    main_columns = {}
+    with conversion.build_partition(
+        msname,
+        partitions[0],
+        main_row_runs=runs[0],
+        defer_main_columns=True,
+        main_columns=main_columns,
+    ) as built:
+        assert list(main_columns) == ["OBSERVATION_ID", "SCAN_NUMBER", "FIELD_ID"]
+        for name, values in main_columns.items():
+            assert np.array_equal(values, built.main_rows.getcol(name))
+
+
 def _calc_indx_full_scan(tb_tool):
     """calc_indx_for_row_split as it was before the light index: the first
     cell of every column read (raises IndexError if none is 2-D), ANTENNA1

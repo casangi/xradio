@@ -703,6 +703,10 @@ def test_verified_partitions_of_antenna1_schemes(ms_copy):
             )
         }
     backend_partition.verify_partition_rows(check, partitions[0], Rows(columns))
+    # columns already read (by the build) are taken, not read again
+    read = {name: columns[name] for name in ("OBSERVATION_ID", "SCAN_NUMBER")}
+    rest = {name: values for name, values in columns.items() if name not in read}
+    backend_partition.verify_partition_rows(check, partitions[0], Rows(rest), read)
     # a subset of the described values: accepted (other axes than the keys)
     wider = dict(partitions[0], SCAN_NUMBER=partitions[0]["SCAN_NUMBER"] + [999])
     backend_partition.verify_partition_rows(check, wider, Rows(columns))
@@ -723,7 +727,7 @@ def test_fresh_partitions_are_not_checked(ms_copy, monkeypatch):
     msname = ms_copy("dense", name="dense.ms")
     calls = []
 
-    def reject(check, info, rows):
+    def reject(check, info, rows, read_columns=None):
         calls.append(info)
         raise backend_partition.StalePartitionsError("rejected")
 
@@ -735,6 +739,37 @@ def test_fresh_partitions_are_not_checked(ms_copy, monkeypatch):
     with pytest.warns(PartitionCacheWarning, match="did not describe its rows"):
         tree = xr.open_datatree(msname, engine=ENGINE, partition_cache="auto")
     assert len(tree.children) == 4 and len(calls) == 1
+
+
+def test_checked_partitions_read_each_key_column_once(ms_copy, monkeypatch):
+    """The check of cache-sourced partitions takes the key columns that their
+    build read (OBSERVATION_ID, SCAN_NUMBER, FIELD_ID): every key column of a
+    partition's rows is read once."""
+    from collections import Counter
+
+    from xradio.measurement_set._utils._msv2._tables.read_rows import MainTableRows
+
+    msname = ms_copy("dense", name="dense.ms")
+    assert status_of(msname, []) == "stored"
+    reads, checked = Counter(), []
+    getcol, verify = MainTableRows.getcol, backend_partition.verify_partition_rows
+
+    def counting_getcol(self, name, *args, **kwargs):
+        reads[name] += 1
+        return getcol(self, name, *args, **kwargs)
+
+    def spy(check, info, rows, read_columns=None):
+        checked.append(sorted(read_columns))
+        return verify(check, info, rows, read_columns)
+
+    monkeypatch.setattr(MainTableRows, "getcol", counting_getcol)
+    monkeypatch.setattr(backend_partition, "verify_partition_rows", spy)
+    tree = xr.open_datatree(msname, engine=ENGINE, partition_cache="auto")
+    n = len(tree.children)
+    assert n == 4
+    assert checked == [["FIELD_ID", "OBSERVATION_ID", "SCAN_NUMBER"]] * n
+    keys = ("DATA_DESC_ID", "OBSERVATION_ID", "FIELD_ID", "SCAN_NUMBER", "STATE_ID")
+    assert {name: reads[name] for name in keys} == dict.fromkeys(keys, n)
 
 
 def test_main_held_open_in_this_process(ms_copy, tmp_path):

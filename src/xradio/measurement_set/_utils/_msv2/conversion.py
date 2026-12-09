@@ -1854,6 +1854,7 @@ def build_partition(
     pointing_generic_loader: Callable | None = None,
     sort_frequency: bool = False,
     main_table: tables.table | None = None,
+    main_columns: dict[str, np.ndarray] | None = None,
 ) -> Generator[BuiltPartition | None, None, None]:
     """
     Builds the MSv4 of one partition of an MSv2 (main xds, attributes and all
@@ -1882,6 +1883,10 @@ def build_partition(
         frequencies raise it either way.
     main_table : tables.table | None, optional
         The MAIN table, opened by the caller (see open_partition_main_table).
+    main_columns : dict[str, np.ndarray] | None, optional
+        Filled with the key columns of the partition's MAIN rows that the
+        build reads (OBSERVATION_ID, SCAN_NUMBER, FIELD_ID), by name, for the
+        caller not to read them again; None (default): not kept.
     in_file, partition_info, main_chunksize, with_pointing, pointing_chunksize,
     pointing_interpolate, ephemeris_interpolate, phase_cal_interpolate,
     sys_cal_interpolate, compressor, add_reshaping_indices, parallel_mode,
@@ -1923,8 +1928,14 @@ def build_partition(
         time_baseline_shape = (len(utime), len(baseline_ant1_id))
         xradio_logger().debug("Calc indx for row split " + str(time.time() - start))
 
+        def getcol_key(name: str) -> np.ndarray:
+            values = tb_tool.getcol(name)
+            if main_columns is not None:
+                main_columns[name] = values
+            return values
+
         observation_id = check_if_consistent(
-            tb_tool.getcol("OBSERVATION_ID"), "OBSERVATION_ID"
+            getcol_key("OBSERVATION_ID"), "OBSERVATION_ID"
         )
 
         def get_observation_info(in_file, observation_id, scan_intents):
@@ -1960,7 +1971,7 @@ def build_partition(
             interval = interval_unique[0]
 
         scan_id = np.full(time_baseline_shape, -42, dtype=int)
-        scan_id[tidxs, bidxs] = tb_tool.getcol("SCAN_NUMBER")
+        scan_id[tidxs, bidxs] = getcol_key("SCAN_NUMBER")
         scan_id = np.max(scan_id, axis=1)
 
         # (a copy of the cached descriptions, for the coordinates and the data
@@ -2217,7 +2228,7 @@ def build_partition(
         field_id = np.full(
             time_baseline_shape, -42, dtype=int
         )  # -42 used for missing baselines
-        field_id[tidxs, bidxs] = tb_tool.getcol("FIELD_ID")
+        field_id[tidxs, bidxs] = getcol_key("FIELD_ID")
         field_id = np.max(field_id, axis=1)
         field_times = xds.time.values
 

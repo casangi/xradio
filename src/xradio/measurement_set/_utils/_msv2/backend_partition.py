@@ -74,7 +74,12 @@ class RowCheck:
     partition_scheme: Sequence[str]
 
 
-def verify_partition_rows(check: RowCheck, partition_info: dict, main_rows) -> None:
+def verify_partition_rows(
+    check: RowCheck,
+    partition_info: dict,
+    main_rows,
+    read_columns: dict[str, np.ndarray] | None = None,
+) -> None:
     """
     Check that a partition description from the partition cache describes
     the MAIN rows of the partition: their key columns (DATA_DESC_ID,
@@ -101,6 +106,9 @@ def verify_partition_rows(check: RowCheck, partition_info: dict, main_rows) -> N
         The partition description.
     main_rows : MainTableRows
         The partition's rows (``BuiltPartition.main_rows``).
+    read_columns : dict[str, np.ndarray] | None, optional
+        Columns of these rows already read, by name (build_partition's
+        ``main_columns``): not read again.
 
     Raises
     ------
@@ -114,7 +122,13 @@ def verify_partition_rows(check: RowCheck, partition_info: dict, main_rows) -> N
     ]
     if antenna1:
         names.append("ANTENNA2")
-    columns = {name: np.asarray(main_rows.getcol(name)) for name in names}
+    read_columns = read_columns or {}
+    columns = {
+        name: np.asarray(
+            read_columns[name] if name in read_columns else main_rows.getcol(name)
+        )
+        for name in names
+    }
     if antenna1 and np.any(columns["ANTENNA1"] != columns["ANTENNA2"]):
         raise StalePartitionsError(
             "an ANTENNA1 partition has rows that are not autocorrelations"
@@ -239,6 +253,8 @@ def open_partition(
         if lazy_pointing
         else None
     )
+    # (the key columns that the build reads, not read again by the check)
+    main_columns = {} if verify is not None else None
     # casatools tables are used by one thread at a time (a no-op with
     # python-casacore)
     with (
@@ -260,12 +276,13 @@ def open_partition(
             defer_main_columns=True,
             pointing_generic_loader=pointing_loader,
             main_table=main_table,
+            main_columns=main_columns,
         ) as built,
     ):
         if built is None:
             return None
         if verify is not None:
-            verify_partition_rows(verify, partition_info, built.main_rows)
+            verify_partition_rows(verify, partition_info, built.main_rows, main_columns)
         index = PartitionIndex.seed(
             in_file,
             built,

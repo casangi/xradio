@@ -2429,6 +2429,43 @@ def _assert_closed(main_rows) -> None:
             main_rows.table.nrows()
 
 
+def test_antenna_ids_to_names_of_baselines():
+    """
+    The antenna ids of the baselines of an interferometer's main xds become the
+    names of those antennas in ant_xds (in any order of its antenna_id), as a
+    selection by antenna_id gives them; an id not in ant_xds raises KeyError.
+    """
+
+    def main_xds(ant1, ant2):
+        return xr.Dataset(
+            coords={
+                "baseline_id": np.arange(len(ant1)),
+                "baseline_antenna1_id": ("baseline_id", np.array(ant1, np.int32)),
+                "baseline_antenna2_id": ("baseline_id", np.array(ant2, np.int32)),
+            }
+        )
+
+    ant_xds = xr.Dataset(
+        coords={
+            "antenna_name": np.array(["C_3", "A_1", "BB_2"]),
+            "antenna_id": ("antenna_name", np.array([7, 2, 5], np.int32)),
+        }
+    )
+    selected = ant_xds.set_xindex("antenna_id")["antenna_name"]
+    ant1, ant2 = [2, 2, 5, 7], [5, 7, 7, 7]
+    xds = conversion.antenna_ids_to_names(main_xds(ant1, ant2), ant_xds, False, False)
+    for name, ids in (
+        ("baseline_antenna1_name", ant1),
+        ("baseline_antenna2_name", ant2),
+    ):
+        expected = selected.sel(antenna_id=np.array(ids, np.int32)).data
+        assert xds[name].values.dtype == expected.dtype
+        assert np.array_equal(xds[name].values, expected)
+    assert list(xds["baseline_antenna1_name"].values) == ["A_1", "A_1", "BB_2", "C_3"]
+    with pytest.raises(KeyError):
+        conversion.antenna_ids_to_names(main_xds([2], [9]), ant_xds, False, False)
+
+
 def test_build_partition_none_for_0_rows(ms_main_layouts):
     """A partition without MAIN rows yields None (the writer then writes
     nothing)."""

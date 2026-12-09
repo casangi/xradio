@@ -14,6 +14,7 @@ from contextlib import contextmanager, nullcontext
 
 import dask.array as da
 import numpy as np
+import pandas as pd
 import xarray as xr
 import zarr.codecs
 
@@ -2365,17 +2366,16 @@ def antenna_ids_to_names(
     xr.Dataset
         The main xds with antenna_id replaced with antenna_name
     """
-    ant_xds = ant_xds.set_xindex(
-        "antenna_id"
-    )  # Allows for non-dimension coordinate selection.
-
     if not is_single_dish:  # Interferometer
-        xds["baseline_antenna1_id"].data = ant_xds["antenna_name"].sel(
-            antenna_id=xds["baseline_antenna1_id"].data
-        )
-        xds["baseline_antenna2_id"].data = ant_xds["antenna_name"].sel(
-            antenna_id=xds["baseline_antenna2_id"].data
-        )
+        # (looked up as a selection by antenna_id would: KeyError if one is
+        # missing)
+        antenna_ids = pd.Index(ant_xds["antenna_id"].values)
+        antenna_names = ant_xds["antenna_name"].values
+        for name in ("baseline_antenna1_id", "baseline_antenna2_id"):
+            positions = antenna_ids.get_indexer(xds[name].values)
+            if (positions < 0).any():
+                raise KeyError("not all values found in index 'antenna_id'")
+            xds[name].data = antenna_names[positions]
         xds = xds.rename(
             {
                 "baseline_antenna1_id": "baseline_antenna1_name",
@@ -2383,6 +2383,9 @@ def antenna_ids_to_names(
             }
         )
     else:
+        ant_xds = ant_xds.set_xindex(
+            "antenna_id"
+        )  # Allows for non-dimension coordinate selection.
         if not with_antenna_partitioning:
             # baseline_antenna1_id will be removed soon below, but it is useful here to know the actual antenna_ids,
             # as opposed to the baseline_ids which can mismatch when data is missing for some antennas

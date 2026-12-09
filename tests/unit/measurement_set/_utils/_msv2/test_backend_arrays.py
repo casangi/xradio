@@ -2588,6 +2588,21 @@ def test_keys_token_is_memoised_by_the_state_of_the_tables(ms_copy, monkeypatch)
     assert backend_arrays.keys_token(msname) == touched and len(computed) == 5
 
 
+def test_keys_token_of_a_state_the_tables_are_no_longer_in(ms_copy):
+    """keys_token gives and memoises a token only for a state that the tables
+    are still in once its fingerprint is taken: asked for the state of a look
+    from before a write of a key column, it gives None and memoises nothing,
+    as the fingerprint is that of the MS after the write."""
+    msname = os.path.abspath(ms_copy("dense"))
+    before = backend_arrays.keys_state(msname)
+    _update_main(msname, "DATA_DESC_ID", lambda values: values)
+    assert backend_arrays.keys_token(msname, state=before) is None
+    assert (msname, before) not in backend_arrays.KEYS_TOKEN_MEMO
+    now = backend_arrays.keys_state(msname)
+    token = backend_arrays.keys_token(msname, state=now)
+    assert token is not None and backend_arrays.KEYS_TOKEN_MEMO[msname, now] == token
+
+
 def test_reads_share_looks_at_the_ms_that_began_after_they_started(
     ms_copy, monkeypatch
 ):

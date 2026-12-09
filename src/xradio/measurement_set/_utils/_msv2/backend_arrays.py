@@ -643,7 +643,10 @@ def keys_token(
     (``keys_state``: ``tables_state``, of tables with readable lock files; of
     MAIN, that of the data managers of its ROW_KEY_COLUMNS once they are
     memoised), taken here unless the caller took it (``state``; also if that
-    is None, not known).
+    is None, not known). None too, memoised for no state, if the tables are
+    no longer in that state once the fingerprint is taken: it may then be
+    that of a write flushed since, and a read with a look from before the
+    write must not take it for the token of its look.
     """
     if state is None:
         state = keys_state(ms_path)
@@ -666,12 +669,18 @@ def keys_token(
         text = json.dumps(fingerprint, sort_keys=True, default=str)
         token = hashlib.blake2b(text.encode(), digest_size=16).hexdigest()
     if key is not None:
-        keys = [key]
-        # (a state taken before the fingerprint memoised MAIN's data managers
-        # has all MAIN's files: the token is also that of the state of its key
-        # data managers' files that the next calls take, while they are as in it)
+        # (the tables as in ``state`` where both states have them: a state taken
+        # before the fingerprint memoised MAIN's data managers has all MAIN's
+        # files, and the token is also that of the state of its key data
+        # managers' files that the next calls take, while they are as in it)
         after = keys_state(ms_path)
-        if after is not None and after != state and tables_state_within(after, state):
+        within = after is not None and tables_state_within(after, state)
+        if after != state and not (
+            within or (after is not None and tables_state_within(state, after))
+        ):
+            return None
+        keys = [key]
+        if after != state and within:
             keys.append((ms_path, after))
         if len(KEYS_TOKEN_MEMO) + len(keys) > KEYS_TOKEN_MEMO_MAX_ENTRIES:
             KEYS_TOKEN_MEMO.clear()

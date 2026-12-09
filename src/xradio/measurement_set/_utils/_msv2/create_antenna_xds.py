@@ -165,7 +165,7 @@ def extract_antenna_info(
         {
             "telescope_name": (
                 "antenna_name",
-                np.array([telescope_name for ant in ant_xds["antenna_name"]]),
+                np.array([telescope_name] * ant_xds.sizes["antenna_name"]),
             )
         }
     )

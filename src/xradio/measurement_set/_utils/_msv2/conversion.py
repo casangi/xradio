@@ -2191,7 +2191,8 @@ def build_partition(
         if reverse_frequency:
             xds = xds.sel(frequency=slice(None, None, -1))  # and every streamed batch
 
-        if len(xds.time) > 1 and xds.time[1] - xds.time[0] < 0:
+        times = xds.time.values
+        if len(times) > 1 and times[1] - times[0] < 0:
             if deferred is not None:
                 # The times are sorted (np.unique), so this is not reached;
                 # the batches are not reversed along time.

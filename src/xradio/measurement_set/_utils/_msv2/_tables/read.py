@@ -567,11 +567,15 @@ def redimension_ms_subtable(xds: xr.Dataset, subt_name: str) -> xr.Dataset:
         )
         # unstack changes type to float when it needs to introduce NaNs, so
         # we need to reset to the original type.
-        for var in rxds.data_vars:
-            if rxds[var].dtype != xds[var].dtype:
-                # beware of gaps/empty==nan values when redimensioning
-                with np.errstate(invalid="ignore"):
-                    rxds[var] = rxds[var].astype(xds[var].dtype)
+        # (beware of gaps/empty==nan values when redimensioning)
+        with np.errstate(invalid="ignore"):
+            retyped = {
+                var: rxds[var].variable.astype(xds[var].dtype)
+                for var in rxds.data_vars
+                if rxds[var].dtype != xds[var].dtype
+            }
+        if retyped:
+            rxds.update(retyped)
     except Exception as exc:
         xradio_logger().warning(
             f"Cannot expand rows in table {subt_name} to {key_dims}, possibly duplicate values in those coordinates. "

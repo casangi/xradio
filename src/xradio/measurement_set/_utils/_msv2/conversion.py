@@ -949,6 +949,10 @@ def create_data_variables(
             f"{parallel_mode!r} with a time chunk size)"
         )
 
+    # Added to xds after the loop, in one merge (one per variable is quadratic
+    # in their number), with the size check of every assignment made here
+    data_vars = {}
+    sizes = dict(xds.sizes)
     while target_cols:
         col = target_cols.popleft()
         datavar_name = data_variable_names[col]
@@ -988,11 +992,18 @@ def create_data_variables(
                     frequency_constant=col in ("WEIGHT", "SIGMA"),
                 )
 
-            xds[datavar_name] = xr.DataArray(
+            data_var = xr.DataArray(
                 col_data,
                 dims=col_dims[col],
                 attrs=create_attribute_metadata(col, main_column_descriptions),
             )
+            if any(sizes.get(dim, n) != n for dim, n in data_var.sizes.items()):
+                raise ValueError(
+                    f"Column {col}: sizes {dict(data_var.sizes)} conflict with "
+                    f"those of the main xds {sizes}"
+                )
+            sizes.update(data_var.sizes)
+            data_vars[datavar_name] = data_var
             if deferred is not None:
                 deferred[datavar_name] = spec
             xradio_logger().debug(f"Time to read column {col} : {time.time() - start}")
@@ -1008,6 +1019,8 @@ def create_data_variables(
                     f"will attempt to use {fallback} instead"
                 )
                 target_cols.append(fallback)
+    if data_vars:
+        xds.update(data_vars)
 
     # The grid plan and time-chunk rows (8-24 bytes per row) are not needed
     # after the reads: do not keep them alive through to_zarr. The lazy

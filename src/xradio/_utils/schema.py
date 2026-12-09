@@ -61,6 +61,7 @@ def convert_generic_xds_to_xradio_schema(
     column_description = generic_xds.attrs["other"]["msv2"]["ctds_attrs"][
         "column_descriptions"
     ]
+    data_vars = {}
     coords = {}
     coord_attrs = {}
 
@@ -76,10 +77,9 @@ def convert_generic_xds_to_xradio_schema(
 
         if key in to_new_data_variables:
             new_dv = to_new_data_variables[key]
-            msv4_xds[new_dv[0]] = xr.DataArray(generic_xds[key].data, dims=new_dv[1])
-
-            if msv4_measure:
-                msv4_xds[new_dv[0]].attrs.update(msv4_measure)
+            data_vars[new_dv[0]] = xr.DataArray(
+                generic_xds[key].data, dims=new_dv[1], attrs=msv4_measure or None
+            )
 
         if key in to_new_coords:
             new_coord = to_new_coords[key]
@@ -91,6 +91,8 @@ def convert_generic_xds_to_xradio_schema(
             if msv4_measure:
                 coord_attrs[new_coord[0]] = msv4_measure
 
+    if data_vars:  # in place, as one assignment each, in one merge
+        msv4_xds.update(data_vars)
     msv4_xds = msv4_xds.assign_coords(coords)
     for coord, attrs in coord_attrs.items():
         msv4_xds.coords[coord].attrs.update(attrs)

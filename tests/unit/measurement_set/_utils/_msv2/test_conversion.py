@@ -1261,6 +1261,34 @@ def test_create_data_variables_reads_columns_in_sorted_order(
     assert "DATA" in read_cols and "WEIGHT" in read_cols
 
 
+def test_create_data_variables_skips_a_column_of_other_sizes(
+    ms_main_layouts, tmp_path, monkeypatch
+):
+    """A column whose values do not have the sizes of the main xds is left out
+    as one that fails to read (the data variables are added after the reads,
+    in one merge), and the others are kept."""
+    from xradio.measurement_set._utils._msv2.partition_queries import (
+        create_partitions,
+    )
+
+    read = conversion.read_col_conversion_numpy
+
+    def one_more_channel(main_rows, col, *args, **kwargs):
+        data = read(main_rows, col, *args, **kwargs)
+        if col == "CORRECTED_DATA":
+            data = np.concatenate([data, data[:, :, :1]], axis=2)
+        return data
+
+    monkeypatch.setattr(conversion, "read_col_conversion_numpy", one_more_channel)
+    msname = ms_main_layouts["dense"]
+    partition = create_partitions(msname, [])[0]
+    xdt = _convert_partition(
+        monkeypatch, msname, str(tmp_path / "r"), partition, stream=False
+    )
+    assert "VISIBILITY_CORRECTED" not in xdt.ds
+    assert {"VISIBILITY", "FLAG", "UVW"} <= set(xdt.ds.data_vars)
+
+
 @pytest.mark.parametrize("parallel_mode", ["none", "time"])
 def test_create_data_variables_releases_the_row_plans(
     ms_main_layouts, parallel_mode, tmp_path, monkeypatch

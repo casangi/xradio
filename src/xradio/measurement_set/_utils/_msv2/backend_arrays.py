@@ -214,6 +214,13 @@ _KEY_LOOKUP = {
 }
 
 
+# Ascending indices, read-only: those of a slice of a key are a view of them
+# (normalize_outer_key). numpy's arange releases the GIL for more than two
+# values: under threads, a hand-off of the GIL for every slice of every read.
+INDICES = np.arange(2**16, dtype=np.int64)
+INDICES.flags.writeable = False
+
+
 # --- the base class ------------------------------------------------------------
 # Adapted from the ASDM backend (_asdm/asdm_backend_arrays.py), which supports
 # basic indexing only (the bounding block of a selection is read); here outer
@@ -241,7 +248,8 @@ def normalize_outer_key(
     -------
     tuple[tuple[np.ndarray, ...], list, tuple[int, ...]]
         - selections: per dimension, the indices to read (int64, ascending,
-          unique, in range).
+          unique, in range; of a slice of step 1 or -1, a read-only view of
+          INDICES if they lie within it).
         - post: per dimension, what to apply to the read values along it:
           ``0`` (an integer key: the dimension is dropped), ``slice(None)``,
           ``slice(None, None, -1)`` (a negative-step slice) or an int64
@@ -279,16 +287,14 @@ def normalize_outer_key(
         elif isinstance(dim_key, slice):
             selected = range(dim_len)[dim_key]
             result_shape.append(len(selected))
-            if selected.step > 0:
-                selections.append(
-                    np.arange(selected.start, selected.stop, selected.step)
-                )
-                post.append(slice(None))
+            ascending = selected if selected.step > 0 else selected[::-1]
+            if ascending.step == 1 and ascending.stop <= INDICES.size:
+                selections.append(INDICES[ascending.start : ascending.stop])
             else:
                 selections.append(
-                    np.arange(selected.start, selected.stop, selected.step)[::-1].copy()
+                    np.arange(ascending.start, ascending.stop, ascending.step)
                 )
-                post.append(slice(None, None, -1))
+            post.append(slice(None) if selected.step > 0 else slice(None, None, -1))
         elif isinstance(dim_key, np.ndarray | list | tuple):
             indices = np.asarray(dim_key)
             if indices.ndim != 1 or (indices.size and indices.dtype.kind not in "iu"):

@@ -193,6 +193,26 @@ def test_normalize_outer_key(
         np.testing.assert_array_equal(apply_outer_post(read, post), expected)
 
 
+def test_normalize_outer_key_slices_of_step_one_are_views(monkeypatch):
+    """The indices of a slice of step 1 or -1 are a read-only view of
+    INDICES; of other steps, or beyond INDICES, a new array."""
+    key = (slice(1, 5), slice(6, 1, -1), slice(0, 7, 2))
+    selections, post, _ = normalize_outer_key(key, (7, 8, 7))
+    assert [s.tolist() for s in selections] == [
+        [1, 2, 3, 4],
+        [2, 3, 4, 5, 6],
+        [0, 2, 4, 6],
+    ]
+    assert post == [slice(None), slice(None, None, -1), slice(None)]
+    views = [np.shares_memory(s, backend_arrays.INDICES) for s in selections]
+    assert views == [True, True, False]
+    assert not selections[0].flags.writeable and not selections[1].flags.writeable
+    monkeypatch.setattr(backend_arrays, "INDICES", backend_arrays.INDICES[:4])
+    (selected,), _, _ = normalize_outer_key((slice(1, 5),), (7,))
+    assert selected.tolist() == [1, 2, 3, 4] and selected.dtype == np.int64
+    assert not np.shares_memory(selected, backend_arrays.INDICES)
+
+
 @pytest.mark.parametrize(
     "key, error",
     [

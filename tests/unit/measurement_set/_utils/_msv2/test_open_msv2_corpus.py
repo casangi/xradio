@@ -225,16 +225,16 @@ def grid_reads(monkeypatch):
 @pytest.fixture
 def sliced_reads(monkeypatch):
     """The columns of the channel-sliced reads of the lazy arrays
-    (backend_arrays' read_rows_to_grid calls with a channel range)."""
+    (MSv2MainColumnArray._read_cells calls: planned by read_rows_to_grid with
+    a channel range, of one run with one call, or of shared bands)."""
     reads = []
-    read_rows_to_grid = backend_arrays.read_rows_to_grid
+    read_cells = backend_arrays.MSv2MainColumnArray._read_cells
 
-    def spy(table, col, plan, *args, **kwargs):
-        if kwargs.get("chan") is not None:
-            reads.append(col)
-        return read_rows_to_grid(table, col, plan, *args, **kwargs)
+    def spy(self, *args, **kwargs):
+        reads.append(self.col)
+        return read_cells(self, *args, **kwargs)
 
-    monkeypatch.setattr(backend_arrays, "read_rows_to_grid", spy)
+    monkeypatch.setattr(backend_arrays.MSv2MainColumnArray, "_read_cells", spy)
     return reads
 
 

@@ -1442,21 +1442,28 @@ def test_channel_sliced_reads_equal_the_converter_reads(backend_ms, monkeypatch,
     reads, bit for bit, for channel ranges that straddle tiles, single
     channels and polarizations, lists and steps, also through dask chunks.
     The read channels and polarizations are the selection's ranges (of
-    one polarization, both are read from tiles of both); a selection of
-    every channel and polarization is read in whole cells.
+    one polarization, both are read from tiles of both: here by the reads
+    that are planned, of rows that are not one run with arcae, see
+    test_runs_are_read_with_one_call); a selection of every channel and
+    polarization is read in whole cells.
     """
     lazy, reference, _ = lazy_and_reference(backend_ms("narrow_tiles"), idx)
     # (bands of tiles shared between reads: test_shared_band_reads_*)
     monkeypatch.setattr(backend_arrays.SHARED_BANDS, "max_bytes", 0)
     sliced = []
     cell_pols = set()
+    read_cells = MSv2MainColumnArray._read_cells
     read_rows_to_grid = backend_arrays.read_rows_to_grid
 
+    def spy_cells(self, table, plan, grid_shape, ranges, *args):
+        sliced.append(tuple(slice(*r) for r in ranges))
+        return read_cells(self, table, plan, grid_shape, ranges, *args)
+
     def spy(table, col, plan, grid, *args, **kwargs):
-        sliced.append((kwargs.get("chan"), kwargs.get("pol")))
         cell_pols.add(kwargs.get("cell_pols"))
         return read_rows_to_grid(table, col, plan, grid, *args, **kwargs)
 
+    monkeypatch.setattr(MSv2MainColumnArray, "_read_cells", spy_cells)
     monkeypatch.setattr(backend_arrays, "read_rows_to_grid", spy)
     n_chan = lazy["VISIBILITY"].sizes["frequency"]
     tiles = {
@@ -1499,6 +1506,74 @@ def test_channel_sliced_reads_equal_the_converter_reads(backend_ms, monkeypatch,
                 reference[name].isel(frequency=slice(2, 9)).values,
                 f"{name} chunked",
             )
+
+
+@pytest.mark.skipif(BACKEND != "arcae", reason="the arcae shim reads row numbers")
+@pytest.mark.parametrize("idx", [0, 3])
+def test_runs_are_read_with_one_call(backend_ms, monkeypatch, idx):
+    """
+    A channel-sliced read of one run of rows (all the times of a partition
+    of "narrow_tiles") is one getcolrows call of the rows of its plan, its
+    channels (in the order of the MS: partition 3 has decreasing
+    frequencies) and both polarizations of tiles of both, not planned by
+    read_rows_to_grid: the values the converter reads, bit for bit (padded
+    cells too). A read of more than GETCOL_MAX_BYTES, and one of rows that
+    are not one run, are planned, with the same values; an error of the
+    call is raised as by a planned read.
+    """
+    lazy, reference, index = lazy_and_reference(backend_ms("narrow_tiles"), idx)
+    # (bands of tiles shared between reads: test_shared_band_reads_*)
+    monkeypatch.setattr(backend_arrays.SHARED_BANDS, "max_bytes", 0)
+    planned, calls = [], []
+    read_rows_to_grid = backend_arrays.read_rows_to_grid
+    getcolrows = tables.table.getcolrows
+
+    def spy_planned(table, col, *args, **kwargs):
+        planned.append(col)
+        return read_rows_to_grid(table, col, *args, **kwargs)
+
+    def spy_rows(self, col, rownrs, blc=None, trc=None):
+        calls.append((col, np.array(rownrs), blc, trc))
+        return getcolrows(self, col, rownrs, blc, trc)
+
+    monkeypatch.setattr(backend_arrays, "read_rows_to_grid", spy_planned)
+    monkeypatch.setattr(tables.table, "getcolrows", spy_rows)
+    variable = lazy["VISIBILITY"]
+    n_times, n_baselines, n_chan, _ = variable.shape
+    sel = {"frequency": slice(2, 7), "polarization": 1}
+    expected = reference["VISIBILITY"].isel(sel).values
+    assert np.isnan(expected).any()  # padded cells
+    assert_same_values(variable.isel(sel).values, expected)
+    c0, c1 = (2, 7) if idx < 2 else (n_chan - 7, n_chan - 2)
+    plan = index.read_plan(np.arange(n_times), np.arange(n_baselines), index.entry())
+    [(col, rows, blc, trc)] = calls
+    assert not planned and col == "DATA" and (blc, trc) == ([c0, 0], [c1 - 1, 1])
+    np.testing.assert_array_equal(rows, plan.grid.rows)
+    assert rows[-1] - rows[0] == rows.size - 1
+    nbytes = rows.size * (c1 - c0) * 2 * variable._data.array.grid_dtype.itemsize
+    for max_bytes, read in ((nbytes, []), (nbytes - 1, ["DATA"])):
+        monkeypatch.setattr(backend_arrays, "GETCOL_MAX_BYTES", max_bytes)
+        assert_same_values(variable.isel(sel).values, expected)
+        assert planned == read
+    sel["time"] = [5, 0, 31]
+    assert_same_values(
+        variable.isel(sel).values, reference["VISIBILITY"].isel(sel).values
+    )
+    assert planned == ["DATA"] * 2
+
+    def failing(self, *args):
+        raise TypeError("simulated arcae failure")
+
+    monkeypatch.setattr(tables.table, "getcolrows", failing)
+    monkeypatch.setattr(backend_arrays, "GETCOL_MAX_BYTES", nbytes)
+    planned.clear()
+    for times in (slice(None), [5, 0, 31]):  # (one run, planned)
+        sel["time"] = times
+        with pytest.raises(
+            MSv2ReadError, match="RuntimeError: Reading column DATA failed: simulated"
+        ):
+            variable.isel(sel).values  # noqa: B018
+    assert planned == ["DATA"]
 
 
 def test_shared_bands_are_taken_dropped_and_bounded(monkeypatch):

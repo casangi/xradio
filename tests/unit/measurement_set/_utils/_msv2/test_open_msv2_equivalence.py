@@ -507,16 +507,25 @@ def test_relative_path_and_chdir(backend_ms, tmp_path, monkeypatch):
 @pytest.fixture
 def grid_reads(monkeypatch):
     """The MAIN grid reads: (column, number of rows) of every
-    read_rows_to_grid call (of whole cells, or sliced)."""
+    read_rows_to_grid call (of whole cells, or sliced) and every read of one
+    run of rows with one call (``_read_run``, with arcae)."""
     reads = []
     read_rows_to_grid = read_rows.read_rows_to_grid
+    read_run = backend_arrays.MSv2MainColumnArray._read_run
 
     def spy(table, col, plan, *args, **kwargs):
         reads.append((col, int(plan.rows.size)))
         return read_rows_to_grid(table, col, plan, *args, **kwargs)
 
+    def spy_run(self, table, plan, *args, **kwargs):
+        done = read_run(self, table, plan, *args, **kwargs)
+        if done:
+            reads.append((self.col, int(plan.grid.rows.size)))
+        return done
+
     monkeypatch.setattr(read_rows, "read_rows_to_grid", spy)
     monkeypatch.setattr(backend_arrays, "read_rows_to_grid", spy)
+    monkeypatch.setattr(backend_arrays.MSv2MainColumnArray, "_read_run", spy_run)
     return reads
 
 

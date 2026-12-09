@@ -91,6 +91,8 @@ from xradio._utils.logging import xradio_logger
 from xradio._utils.xarray_helpers import replace_empty_slices
 from xradio.measurement_set._utils._msv2._tables.read import convert_casacore_time
 from xradio.measurement_set._utils._msv2._tables.read_rows import (
+    GETCOL_MAX_BYTES,
+    ROW_READ_METHOD,
     ColumnNotReadableError,
     ColumnStorage,
     MainTableRows,
@@ -2609,7 +2611,9 @@ class MSv2MainColumnArray(MSv2BackendArray):
         ``reverse_channels``) if given, else in the order of the MSv2. With
         ``share_key`` (the read's MS, state of MAIN and column), the bands of
         tiles that the ranges hold part of are shared with the reads of
-        their other values (``_read_shared``)."""
+        their other values (``_read_shared``); else one run of rows that the
+        table reads by their row numbers is read with one call
+        (``_read_run``)."""
         (c0, c1), (p0, p1) = ranges
         shape = tuple(grid_shape) + (c1 - c0, p1 - p0)
         grid = np.empty(shape, dtype=self.grid_dtype) if out is None else out
@@ -2627,7 +2631,7 @@ class MSv2MainColumnArray(MSv2BackendArray):
             and table.nrows() > 1
         ):
             self._read_shared(table, plan, grid, ranges, share_key, reverse)
-        elif rows.size:
+        elif rows.size and not self._read_run(table, plan, grid, ranges, reverse):
             read_rows_to_grid(
                 table,
                 self.col,
@@ -2646,6 +2650,61 @@ class MSv2MainColumnArray(MSv2BackendArray):
             if converted is not out:  # (the transform is the identity for most)
                 out[...] = converted
         return grid
+
+    def _read_run(
+        self,
+        table: Any,
+        plan: _ReadPlan,
+        grid: np.ndarray,
+        ranges: tuple[tuple[int, int], tuple[int, int]],
+        reverse: bool = False,
+    ) -> bool:
+        """
+        The read of ``_read_cells`` of one run of rows, of at most
+        GETCOL_MAX_BYTES and not the whole column (see
+        ``read_rows_to_grid``), by a table without in-place reads that reads
+        the cells of row numbers (``ROW_READ_METHOD``, the arcae shim): one
+        call, of every polarization with ``tile_all_pols``, whose values go
+        straight into their cells, as ``read_rows_to_grid`` reads them,
+        without its planning (Python, holding the GIL: a quarter of the time
+        of a read of a few hundred rows). False (nothing read) for any other
+        read. With ``reverse``, the grid holds the channels in reverse order.
+        """
+        rows = plan.grid.rows
+        first, last = int(rows[0]), int(rows[-1])
+        (c0, c1), (p0, p1) = ranges
+        q0, q1 = (0, self.cell_shape[1]) if self.tile_all_pols else (p0, p1)
+        shape = (rows.size, c1 - c0, q1 - q0)
+        if (
+            not hasattr(table, ROW_READ_METHOD)
+            or has_in_place_reads(table)
+            or last - first != rows.size - 1
+            or last >= table.nrows()
+            or rows.size == table.nrows()
+            or math.prod(shape) * column_dtype(table, self.col).itemsize
+            > GETCOL_MAX_BYTES
+        ):
+            return False
+        try:
+            values = getattr(table, ROW_READ_METHOD)(
+                self.col, rows, [c0, q0], [c1 - 1, q1 - 1]
+            )
+        except (MemoryError, RuntimeError):
+            raise
+        except Exception as exc:
+            raise RuntimeError(f"Reading column {self.col} failed: {exc}") from exc
+        if not isinstance(values, np.ndarray) or values.shape != shape:
+            got = values.shape if isinstance(values, np.ndarray) else type(values)
+            raise RuntimeError(
+                f"Column {self.col}: read cells of shape {got}, expected {shape}"
+            )
+        src = values[:, :, p0 - q0 : p1 - q0]
+        assign_cells(
+            grid.reshape((plan.grid.ncells,) + grid.shape[2:]),
+            plan.grid.gidx,
+            src[:, ::-1] if reverse else src,
+        )
+        return True
 
     def _shares_bands(self, ranges: tuple[tuple[int, int], tuple[int, int]]) -> bool:
         """Whether a read of the channel and polarization ``ranges`` shares

@@ -2159,6 +2159,7 @@ def check_partition_cells(
     col: str,
     rows: np.ndarray,
     storage: ColumnStorage | None = None,
+    first_shape: str | None = None,
 ) -> CellCheck:
     """
     Check, without reading any data, whether every cell of a column can be
@@ -2190,6 +2191,9 @@ def check_partition_cells(
         MAIN rows of the partition (strictly increasing, not empty).
     storage : ColumnStorage | None, optional
         ``column_storage(table, col)``, if already known.
+    first_shape : str | None, optional
+        Shape string of the first cell of the partition (``getcolshapestring``),
+        if already known.
 
     Returns
     -------
@@ -2206,7 +2210,11 @@ def check_partition_cells(
         return CellCheck(True, "scalar column")
     rows = np.asarray(rows, dtype=np.int64)
     try:
-        expected = table.getcolshapestring(col, int(rows[0]), 1)[0]
+        expected = (
+            table.getcolshapestring(col, int(rows[0]), 1)[0]
+            if first_shape is None
+            else first_shape
+        )
     except RuntimeError as exc:
         raise ColumnNotReadableError(
             f"Column {col}: the first cell of the partition is undefined"
@@ -2342,6 +2350,7 @@ class MainTableRows:
         self._time_chunk_rows: TimeChunkRows | None = None
         self._time_chunk_delayed: Any = None
         self._storage_info: tuple[bool, dict] | None = None
+        self._first_cell_shapes: dict[str, str] = {}
 
     @property
     def table(self) -> tables.table:
@@ -2381,6 +2390,19 @@ class MainTableRows:
     def getcell(self, col: str, rownr: int) -> Any:
         """The cell of partition row ``rownr`` (as ``tables.table.getcell``)."""
         return self._table.getcell(col, int(self._rows[rownr]))
+
+    def first_cell_shape(self, col: str) -> str:
+        """
+        Shape string of the cell of a column of arrays in the first row of the
+        partition (``getcolshapestring``), asked of the MAIN table once per
+        column. Raises as ``getcolshapestring`` if that cell is undefined
+        (then every call asks again).
+        """
+        shape = self._first_cell_shapes.get(col)
+        if shape is None:
+            shape = self._table.getcolshapestring(col, int(self._rows[0]), 1)[0]
+            self._first_cell_shapes[col] = shape
+        return shape
 
     def getcol(self, col: str, startrow: int = 0, nrow: int = -1) -> np.ndarray:
         """

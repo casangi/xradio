@@ -461,6 +461,40 @@ def test_check_partition_cells_does_not_scan_indirect_arrays(cells_table):
     assert calls == [(0, 1), (0, 1)]  # the first cell only
 
 
+def test_check_partition_cells_takes_the_first_cell_shape_given(cells_table):
+    """With the shape of the first cell given, the check is the same, with
+    one getcolshapestring call fewer: that of the first cell."""
+    with tables.table(cells_table, ack=False) as tb:
+
+        class Spy:
+            def __init__(self, calls):
+                self.calls = calls
+
+            def __getattr__(self, name):
+                return getattr(tb, name)
+
+            def getcolshapestring(self, col, startrow=0, nrow=-1, *args):
+                self.calls.append((startrow, nrow))
+                return tb.getcolshapestring(col, startrow, nrow, *args)
+
+        for col in ("TSM", "TSM_TWO_SHAPES", "TSM_UNDEF", "SSM_VAR"):
+            for rows in (np.r_[0:40], np.r_[0:NROWS:2], np.r_[260:NROWS]):
+                first = tb.getcolshapestring(col, int(rows[0]), 1)[0]
+                outcomes, counts = [], []
+                for given in (None, first):
+                    calls = []
+                    try:
+                        outcome = rr.check_partition_cells(
+                            Spy(calls), col, rows, None, given
+                        )
+                    except rr.ColumnNotReadableError:
+                        outcome = "not readable"
+                    outcomes.append(outcome)
+                    counts.append(len(calls))
+                assert outcomes[0] == outcomes[1]
+                assert counts[1] == counts[0] - 1
+
+
 @pytest.mark.skipif(
     BACKEND == "arcae",
     reason="needs python-casacore's selectrows and concatenated tables",
@@ -880,6 +914,34 @@ def test_main_table_rows_column_storage(cells_table):
             assert comparable(storage) == comparable(rr.column_storage(tb, col))
             assert storage.plain and not storage.error
         assert main_rows.column_storage("NO_SUCH_COLUMN").error
+
+
+def test_main_table_rows_first_cell_shape(cells_table):
+    """The shape of the first cell of a partition is asked of the table once
+    per column, and again at every call while that cell is undefined (which
+    raises, as getcolshapestring)."""
+    calls = []
+    with tables.table(cells_table, ack=False) as tb:
+
+        class Spy:
+            def __getattr__(self, name):
+                return getattr(tb, name)
+
+            def getcolshapestring(self, col, startrow=0, nrow=-1, *args):
+                calls.append((col, startrow, nrow))
+                return tb.getcolshapestring(col, startrow, nrow, *args)
+
+        main_rows = rr.MainTableRows(Spy(), np.arange(260, NROWS))
+        for col in ("TSM", "TSM_TWO_SHAPES", "TSM", "TSM_TWO_SHAPES"):
+            shape = main_rows.first_cell_shape(col)
+            assert shape == tb.getcolshapestring(col, 260, 1)[0]
+        assert calls == [("TSM", 260, 1), ("TSM_TWO_SHAPES", 260, 1)]
+        calls.clear()
+        undefined = rr.MainTableRows(Spy(), np.arange(45, 60))
+        for _ in range(2):
+            with pytest.raises(RuntimeError):
+                undefined.first_cell_shape("TSM_UNDEF")
+        assert calls == [("TSM_UNDEF", 45, 1)] * 2
 
 
 def test_fits_in_memory():

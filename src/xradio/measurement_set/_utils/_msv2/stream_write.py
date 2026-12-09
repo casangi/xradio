@@ -281,7 +281,8 @@ def deferred_main_column(
     stored_dtype = column_dtype(table, col)  # types the row reads cannot read raise
     start = time.perf_counter()
     storage = main_rows.column_storage(col)
-    check = check_partition_cells(table, col, main_rows.rows, storage)
+    first_shape = None if table.isscalarcol(col) else main_rows.first_cell_shape(col)
+    check = check_partition_cells(table, col, main_rows.rows, storage, first_shape)
     cell_bytes = int(np.prod(cell_shape, dtype=np.int64)) * stored_dtype.itemsize
     window_rows, window = column_row_window(
         storage, table.nrows(), cell_shape, cell_bytes

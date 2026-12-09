@@ -1978,9 +1978,10 @@ def _partition_cell_shape_and_dtype(
 ) -> tuple[tuple[int, ...], np.dtype]:
     """
     Cell shape and output dtype of a column, taken from the first row of the
-    partition (shape string of the first row, dtype of the first cell as the
-    casacore bindings return it: scalar cells come back as Python scalars, so
-    for example an int column gives int64). Raises if that cell is undefined.
+    partition (shape string of the first row, ``MainTableRows.first_cell_shape``,
+    dtype of the first cell as the casacore bindings return it: scalar cells
+    come back as Python scalars, so for example an int column gives int64).
+    Raises if that cell is undefined.
     """
     table = main_rows.table
     first_row = int(main_rows.rows[0])
@@ -1989,9 +1990,7 @@ def _partition_cell_shape_and_dtype(
         extra_dimensions = ()
     else:
         # (raises if the cell is undefined)
-        extra_dimensions = parse_shape_string(
-            table.getcolshapestring(col, first_row, 1)[0]
-        )
+        extra_dimensions = parse_shape_string(main_rows.first_cell_shape(col))
     # The dtype of the cell as the bindings return it, without reading it (a
     # cell of a tiled column reads a whole tile): arrays of the column dtype,
     # Python scalars (np.array() of them: bool, int64, float64, complex128)

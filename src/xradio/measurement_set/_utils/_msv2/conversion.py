@@ -585,15 +585,13 @@ def first_row_has_2d_cells(tb_tool: MainTableRows) -> bool:
     bool
         True if such a cell is defined.
     """
-    table, row = tb_tool.table, None
+    table = tb_tool.table
     for col in tb_tool.colnames():
         if tb_tool.isscalarcol(col) or not tb_tool.iscelldefined(col, 0):
             continue
         if table.coldatatype(col) in ("string", "record"):
             continue  # (cells read as lists or dicts, not 2-D arrays)
-        if row is None:
-            row = int(tb_tool.rows[0])
-        shape = table.getcolshapestring(col, row, 1)[0]
+        shape = tb_tool.first_cell_shape(col)
         if len(shape.strip("[]").split(",")) == 2:
             return True
     return False

@@ -1771,6 +1771,13 @@ def msv4_name(in_file: str, ms_v4_id: int | str) -> str:
     return pathlib.Path(in_file).name.replace(".ms", "") + "_" + str(ms_v4_id)
 
 
+@functools.cache
+def _xradio_version() -> str:
+    """The version of xradio for the creator of an MSv4 (read from the
+    metadata of the installed distribution, about 1 ms: once per process)."""
+    return importlib.metadata.version("xradio")
+
+
 @dataclasses.dataclass
 class BuiltPartition:
     """
@@ -1928,7 +1935,7 @@ def build_partition(
                 "schema_version": MSV4_SCHEMA_VERSION,
                 "creator": {
                     "software_name": "xradio",
-                    "version": importlib.metadata.version("xradio"),
+                    "version": _xradio_version(),
                 },
                 "creation_date": datetime.datetime.now(datetime.UTC).isoformat(),
                 "type": "visibility",

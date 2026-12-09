@@ -650,6 +650,48 @@ def test_cell_slices_read_into_an_array(tmp_path, valuetype):
                 read()
 
 
+def test_cell_slices_read_as_index_arrays(tmp_path, monkeypatch):
+    """The cell slices of a read into an array reach arcae as index arrays,
+    views of _INDICES (the rows as given); a slice that ends beyond them as a
+    slice. The values are those of the slices."""
+    desc = tables.maketabdesc([tables.makearrcoldesc("V", 0.0, ndim=2)])
+    values = np.arange(4 * 6 * 2, dtype=float).reshape(4, 6, 2)
+    with tables.table(str(tmp_path / "v.tbl"), desc, nrow=4, readonly=False) as tb:
+        tb.putcol("V", values)
+    with tables.table(str(tmp_path / "v.tbl")) as tb:
+        arcae_table, indexes, indices = tb._t, [], tables._INDICES
+
+        class Spy:
+            def __getattr__(self, name):
+                return getattr(arcae_table, name)
+
+            def getcol(self, column, index=None, result=None):
+                indexes.append(index)
+                return arcae_table.getcol(column, index=index, result=result)
+
+        tb._t = Spy()
+        try:
+            read = tb.getcolslice("V", [1, 0], [4, 1], [], 1, 3)
+            np.testing.assert_array_equal(read, values[1:4, 1:5], strict=True)
+            read = tb.getcolrows("V", [0, 2], [1, 1], [3, 1])
+            np.testing.assert_array_equal(read, values[[0, 2], 1:4, 1:], strict=True)
+            monkeypatch.setattr(tables, "_INDICES", tables._INDICES[:2])
+            read = tb.getcolslice("V", [1, 0], [4, 1], [], 1, 3)
+            np.testing.assert_array_equal(read, values[1:4, 1:5], strict=True)
+        finally:
+            tb._t = arcae_table
+    (rows, chans, pols), (row_numbers, *cells), (_, chan_slice, pol_index) = indexes
+    assert rows == slice(1, 4)
+    np.testing.assert_array_equal(row_numbers, [0, 2])
+    expected_indexes = ([1, 2, 3, 4], [0, 1], [1, 2, 3], [1], [0, 1])
+    for index, expected in zip(
+        (chans, pols, *cells, pol_index), expected_indexes, strict=True
+    ):
+        np.testing.assert_array_equal(index, expected, strict=True)
+        assert index.dtype == np.int64 and np.shares_memory(index, indices)
+    assert chan_slice == slice(1, 5, 1)
+
+
 def test_writes_of_another_shape_reshape_variable_shaped_cells(tmp_path):
     """Like python-casacore, putcell and putcol reshape the defined cells of
     a variable-shaped column (arcae writes into the cell's shape)."""

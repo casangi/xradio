@@ -160,10 +160,17 @@ _TABLEDESC_ENTRIES = frozenset(
 )
 
 # The bytes that the first value of every cell of a read into an array
-# (_getcol_into) is set to: arcae leaves them in the cells it skips (the
-# undefined ones). casacore writes 0 or 1 for a boolean; the cells of other
-# types that hold them are read again.
+# (_getcol_into) is set to (its first 8 bytes, of a larger value): arcae
+# leaves them in the cells it skips (the undefined ones). casacore writes 0
+# or 1 for a boolean; the cells of other types that hold them are read again.
 _UNREAD = 0xA5
+
+# Ascending indices, read-only: the index arrays of the cell slices of a read
+# into an array are views of them (_getcol_into). arcae copies the indices
+# of a slice into a vector without the GIL, a hand-off of the GIL under
+# threads for every axis of every read; an int64 array it takes as it is.
+_INDICES = np.arange(2**16, dtype=np.int64)
+_INDICES.flags.writeable = False
 
 # Locking options of a read-only table that never synchronizes with the
 # table's writers: user locking without read locks (the shim never locks) and
@@ -646,10 +653,11 @@ class table:
         with its start and stop) read into a new array of the column's dtype,
         as ``_getcol`` reads them: arcae does not convert them from arrow
         then (for which it reads the column description again, waiting for a
-        free instance). arcae skips undefined cells there: None if a cell
-        still starts with _UNREAD, or arcae raises an ArrowException
-        (``_getcol`` then reads the cells again, and raises as it would
-        have). None if the cells cannot be read so.
+        free instance). The slices are read as index arrays (views of
+        _INDICES, if they end within it). arcae skips undefined cells there:
+        None if a cell still starts with _UNREAD, or arcae raises an
+        ArrowException (``_getcol`` then reads the cells again, and raises as
+        it would have). None if the cells cannot be read so.
         """
         dtype = self._col_dtype(columnname)
         rows, cells = (index[0], index[1:]) if index else (None, ())
@@ -676,14 +684,21 @@ class table:
         shape = [nrows] + [c.stop - c.start for c in cells]
         if min(shape) <= 0:
             return None
+        cells = tuple(
+            _INDICES[c.start : c.stop] if c.stop <= _INDICES.size else c for c in cells
+        )
         data = np.empty(shape, dtype=dtype)
-        first = data.reshape(nrows, -1).view(np.uint8)[:, : dtype.itemsize]
-        first[...] = _UNREAD
+        # (the first value of every cell, or its first 8 bytes, as one unsigned
+        # integer: three numpy calls, each releasing the GIL for over 500 cells)
+        size = min(dtype.itemsize, 8)
+        first = data.reshape(nrows, -1).view(np.uint8)[:, :size].view(f"u{size}")
+        unread = int.from_bytes(bytes([_UNREAD]) * size, "little")
+        first[...] = unread
         try:
-            self._t.getcol(columnname, index=index, result=data)
+            self._t.getcol(columnname, index=(rows,) + cells, result=data)
         except pa.ArrowException:
             return None
-        return None if (first == _UNREAD).all(axis=1).any() else data
+        return None if (first == unread).any() else data
 
     def _empty_cells(self, columnname, startrow, nrow):
         """The ``nrow`` cells from ``startrow`` if all are defined with one

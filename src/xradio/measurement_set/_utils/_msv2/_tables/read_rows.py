@@ -40,7 +40,10 @@ are read with one ``getcolrows`` call (a getcol of an array of row numbers)
 instead of ``selectrows`` (see ``has_in_place_reads``, ``has_row_reads``).
 """
 
+import contextlib
+import contextvars
 import dataclasses
+from collections.abc import Generator
 from typing import Any
 
 import numpy as np
@@ -2304,6 +2307,93 @@ def column_row_window(
     return max(1, NOMINAL_WINDOW_BYTES // max(1, int(cell_bytes))), "nominal"
 
 
+# MAIN tables of at most this many rows share the scalar columns that the
+# partitions of an open read (``shared_columns``): 48 MiB for the ten that
+# they read (TIME and INTERVAL of 8 bytes a row, eight int columns of 4)
+SHARED_COLUMNS_MAX_ROWS = 2**20
+
+
+class SharedMainColumns:
+    """
+    Scalar columns of a MAIN table, each read once for all its rows, for the
+    partitions that an open builds with that table: while
+    ``activate_shared_columns`` makes them active, ``MainTableRows.getcol``
+    of that table takes a copy of its rows from them. One read per column
+    instead of one per partition, each a call or two whatever its rows (about
+    0.25 ms with arcae). A column that is not scalar, that cannot be read
+    into a numpy buffer (``column_dtype``) or whose read fails is read per
+    partition, as without them (a partition meets its own errors).
+
+    Parameters
+    ----------
+    table : tables.table
+        The MAIN table, owned by the caller.
+    """
+
+    def __init__(self, table: tables.table):
+        self.table = table
+        self._columns: dict[str, np.ndarray | None] = {}
+
+    def column(self, col: str) -> np.ndarray | None:
+        """
+        All rows of a scalar column (read-only), read at the first call, or
+        None: to be read per partition.
+        """
+        if col not in self._columns:
+            values = None
+            try:
+                if self.table.isscalarcol(col):
+                    values = np.empty(
+                        self.table.nrows(), dtype=column_dtype(self.table, col)
+                    )
+                    read_row_range(self.table, col, 0, values.size, values)
+                    values.flags.writeable = False
+            except Exception:
+                values = None
+            self._columns[col] = values
+        return self._columns[col]
+
+
+_ACTIVE_SHARED_COLUMNS: contextvars.ContextVar[SharedMainColumns | None] = (
+    contextvars.ContextVar("xradio_msv2_shared_main_columns", default=None)
+)
+
+
+def shared_columns(
+    table: tables.table, n_partitions: int, partition_rows: int
+) -> SharedMainColumns | None:
+    """
+    The SharedMainColumns of a MAIN table for an open that builds
+    ``n_partitions`` partitions of ``partition_rows`` rows in all, or None
+    where reading the columns per partition costs about as much: for one
+    partition, a table of more than SHARED_COLUMNS_MAX_ROWS rows, or
+    partitions of less than half of them.
+    """
+    nrows = table.nrows()
+    if (
+        n_partitions < 2
+        or nrows > SHARED_COLUMNS_MAX_ROWS
+        or 2 * partition_rows < nrows
+    ):
+        return None
+    return SharedMainColumns(table)
+
+
+@contextlib.contextmanager
+def activate_shared_columns(
+    shared: SharedMainColumns | None,
+) -> Generator[SharedMainColumns | None, None, None]:
+    """
+    Make ``shared`` the active shared MAIN columns (of this context, see
+    ``contextvars``) in the ``with`` block. None: none are active.
+    """
+    token = _ACTIVE_SHARED_COLUMNS.set(shared)
+    try:
+        yield shared
+    finally:
+        _ACTIVE_SHARED_COLUMNS.reset(token)
+
+
 class MainTableRows:
     """
     A partition of the MSv2 MAIN table: the base table plus the partition's row
@@ -2407,12 +2497,23 @@ class MainTableRows:
     def getcol(self, col: str, startrow: int = 0, nrow: int = -1) -> np.ndarray:
         """
         Column values of partition rows ``startrow .. startrow + nrow - 1``
-        (all rows from ``startrow`` if ``nrow < 0``), as ``tables.table.getcol``.
+        (all rows from ``startrow`` if ``nrow < 0``), as ``tables.table.getcol``
+        (a copy of their rows of the active ``SharedMainColumns`` of the table,
+        if it has the column).
         """
         stop = None if nrow < 0 else startrow + nrow
-        return read_column_rows(
-            self._table, col, self._rows[startrow:stop], max_elems=self._max_elems
-        )
+        rows = self._rows[startrow:stop]
+        shared = _ACTIVE_SHARED_COLUMNS.get()
+        values = None
+        if shared is not None and shared.table is self._table:
+            values = shared.column(col)
+        if values is None or (rows.size and rows[-1] >= values.size):
+            # (also rows beyond those read for all, of a table that has lost
+            # rows since: read, and failed, as without shared columns)
+            return read_column_rows(self._table, col, rows, max_elems=self._max_elems)
+        if rows.size and rows[-1] - rows[0] + 1 == rows.size:  # (one run)
+            return values[rows[0] : rows[-1] + 1].copy()
+        return values[rows]
 
     def rownumbers(self) -> list[int]:
         """MAIN row numbers of the partition (as ``tables.table.rownumbers``)."""

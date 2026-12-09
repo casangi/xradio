@@ -661,6 +661,31 @@ def test_partitions_read_one_main_table(backend_ms, monkeypatch):
 
 
 @pytest.mark.skipif(BACKEND == "casatools", reason="every partition opens MAIN")
+@pytest.mark.parametrize("variant", ["rich", "shuffled"])
+def test_partitions_share_the_scalar_columns_of_main(backend_ms, variant, monkeypatch):
+    """The scalar columns of MAIN that the partitions of an open read are read
+    once for all of them (read_rows.SharedMainColumns): the tree of an open
+    that reads them per partition."""
+    msname = backend_ms(variant)
+    shared_reads = []
+    read_row_range = read_rows.read_row_range
+
+    def spy(table, col, *args, **kwargs):
+        shared_reads.append(col)
+        return read_row_range(table, col, *args, **kwargs)
+
+    monkeypatch.setattr(read_rows, "read_row_range", spy)
+    tree = xr.open_datatree(msname, engine=ENGINE)
+    assert len(tree.children) > 1
+    assert "TIME" in shared_reads and len(set(shared_reads)) == len(shared_reads)
+    monkeypatch.setattr(read_rows, "SHARED_COLUMNS_MAX_ROWS", 0)
+    shared_reads.clear()
+    own_reads = xr.open_datatree(msname, engine=ENGINE)
+    assert shared_reads == []
+    assert_nodes_identical(tree, own_reads)
+
+
+@pytest.mark.skipif(BACKEND == "casatools", reason="every partition opens MAIN")
 def test_main_table_failure_fails_the_partitions(backend_ms, monkeypatch):
     """A MAIN table that cannot be opened for the partitions of an open
     fails them as on_partition_error says, as when each opened it."""

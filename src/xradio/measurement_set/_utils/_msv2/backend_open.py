@@ -30,6 +30,10 @@ from xradio._utils._casacore.tables import casatools_serialized, uses_casatools
 from xradio._utils.list_and_array import NonMonotonicAxisError
 from xradio._utils.logging import xradio_logger
 from xradio._utils.xarray_helpers import datatree_from_datasets
+from xradio.measurement_set._utils._msv2._tables.read_rows import (
+    activate_shared_columns,
+    shared_columns,
+)
 from xradio.measurement_set._utils._msv2._tables.subtable_cache import (
     SubtableCache,
     subtable_cache_supported,
@@ -535,6 +539,15 @@ def _build_tree(
             try:
                 if share_main and main_table is None:
                     main_table = stack.enter_context(open_table_ro(path))
+                    # (the scalar columns that every partition reads, read once)
+                    partition_rows = sum(
+                        int(result.runs[i].lengths.sum()) for _, i in selected
+                    )
+                    stack.enter_context(
+                        activate_shared_columns(
+                            shared_columns(main_table, len(selected), partition_rows)
+                        )
+                    )
                 node = open_partition(
                     path,
                     partition,

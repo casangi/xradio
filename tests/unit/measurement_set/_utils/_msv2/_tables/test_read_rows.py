@@ -1509,6 +1509,154 @@ def test_main_table_rows_plans_follow_new_index_arrays(rows_tb):
     assert part._grid_plan is None and part._time_chunk_rows is None
 
 
+# the scalar columns of the test table that SharedMainColumns reads
+SHARED_COLUMNS = ["SCALAR_INT", "SCALAR_DOUBLE"]
+
+
+def spy_column_reads(monkeypatch):
+    """
+    The columns read for all the rows of a table (``read_row_range``, which
+    only SharedMainColumns calls) and per partition (``read_column_rows``),
+    in the order of the reads.
+    """
+    reads = {"shared": [], "partition": []}
+
+    def spy_on(kind, read):
+        def spy(table, col, *args, **kwargs):
+            reads[kind].append(col)
+            return read(table, col, *args, **kwargs)
+
+        return spy
+
+    monkeypatch.setattr(rr, "read_row_range", spy_on("shared", rr.read_row_range))
+    monkeypatch.setattr(
+        rr, "read_column_rows", spy_on("partition", rr.read_column_rows)
+    )
+    return reads
+
+
+@pytest.mark.parametrize("selection", ["all", "one_row", "few_runs", "fragmented"])
+def test_main_table_rows_shared_columns(rows_tb, selection, monkeypatch):
+    """
+    While shared columns of its table are active, MainTableRows.getcol of a
+    scalar column takes a copy of the partition's rows from them (the values
+    and dtype of a read of its own), each column read once for all the
+    partitions; the other columns are read per partition.
+    """
+    tb, ref = rows_tb
+    rows = ROW_SELECTIONS[selection]
+    cols = SHARED_COLUMNS + ["NAME", "SSM_WEIGHT", "TSM_DATA"]
+    dtypes = {col: rr.MainTableRows(tb, rows).getcol(col).dtype for col in cols}
+    start, n = rows.size // 3, (rows.size + 1) // 2
+    reads = spy_column_reads(monkeypatch)
+    shared = rr.SharedMainColumns(tb)
+    with rr.activate_shared_columns(shared) as active:
+        assert active is shared
+        for part in (rr.MainTableRows(tb, rows), rr.MainTableRows(tb, rows)):
+            for col in cols:
+                values = part.getcol(col)
+                np.testing.assert_array_equal(values, ref[col][rows])
+                assert values.dtype == dtypes[col]
+                np.testing.assert_array_equal(
+                    part.getcol(col, start, n), ref[col][rows[start : start + n]]
+                )
+            for col in SHARED_COLUMNS:
+                values = part.getcol(col)
+                assert not np.shares_memory(values, shared.column(col))
+                values[...] = 0
+                np.testing.assert_array_equal(part.getcol(col), ref[col][rows])
+                empty = part.getcol(col, 0, 0)
+                assert empty.shape == (0,) and empty.dtype == dtypes[col]
+    assert reads["shared"] == SHARED_COLUMNS
+    assert reads["partition"] == 2 * [col for col in cols[2:] for _ in range(2)]
+    for col in SHARED_COLUMNS:
+        assert not shared.column(col).flags.writeable
+        np.testing.assert_array_equal(shared.column(col), ref[col])
+    assert shared.column("NAME") is None and shared.column("TSM_DATA") is None
+
+
+def test_shared_columns_serve_their_table_in_their_block(
+    rows_table, rows_tb, monkeypatch
+):
+    """
+    Shared columns serve the reads of their table (handle) only, while the
+    ``with`` block that activates them is active (not in a block within it
+    that activates None).
+    """
+    path, _ = rows_table
+    tb, _ = rows_tb
+    part = rr.MainTableRows(tb, ROW_SELECTIONS["few_runs"])
+    reads = spy_column_reads(monkeypatch)
+    other = tables.table(path, readonly=True, ack=False)
+    try:
+        part.getcol("SCALAR_INT")
+        with rr.activate_shared_columns(rr.SharedMainColumns(tb)):
+            rr.MainTableRows(other, part.rows).getcol("SCALAR_INT")
+            with rr.activate_shared_columns(None) as active:
+                assert active is None
+                part.getcol("SCALAR_INT")
+            assert reads == {"shared": [], "partition": ["SCALAR_INT"] * 3}
+            part.getcol("SCALAR_INT")
+        part.getcol("SCALAR_INT")
+    finally:
+        other.close()
+    assert reads == {"shared": ["SCALAR_INT"], "partition": ["SCALAR_INT"] * 4}
+
+
+def test_shared_columns_failed_read_falls_back(rows_tb, monkeypatch):
+    """
+    A column whose shared read fails is read per partition (that meet their
+    own errors), without another shared read.
+    """
+    tb, ref = rows_tb
+    rows = ROW_SELECTIONS["fragmented"]
+    failed = []
+
+    def failing_read(table, col, *args, **kwargs):
+        failed.append(col)
+        raise OSError("simulated read failure")
+
+    monkeypatch.setattr(rr, "read_row_range", failing_read)
+    shared = rr.SharedMainColumns(tb)
+    with rr.activate_shared_columns(shared):
+        for _ in range(2):
+            np.testing.assert_array_equal(
+                rr.MainTableRows(tb, rows).getcol("SCALAR_INT"),
+                ref["SCALAR_INT"][rows],
+            )
+    assert failed == ["SCALAR_INT"] and shared.column("SCALAR_INT") is None
+
+
+@pytest.mark.parametrize("selection", ["all", "fragmented"])
+def test_shared_columns_rows_beyond_the_shared_read(rows_tb, selection, monkeypatch):
+    """
+    Rows of a partition beyond those of a shared column (of a table that has
+    lost rows since the partition was made) are read by the partition: the
+    error of a read without shared columns, not fewer values.
+    """
+    tb, _ = rows_tb
+    part = rr.MainTableRows(tb, ROW_SELECTIONS[selection])
+    monkeypatch.setattr(tb, "nrows", lambda: NROWS // 2)
+    with rr.activate_shared_columns(rr.SharedMainColumns(tb)) as shared:
+        with pytest.raises(IndexError, match="out of range"):
+            part.getcol("SCALAR_INT")
+        assert shared.column("SCALAR_INT").size == NROWS // 2
+
+
+def test_shared_columns_conditions(rows_tb, monkeypatch):
+    """
+    The scalar columns of MAIN are shared by two partitions or more of half
+    of its rows or more, in a table of at most SHARED_COLUMNS_MAX_ROWS rows.
+    """
+    tb, _ = rows_tb
+    shared = rr.shared_columns(tb, 2, NROWS // 2)
+    assert isinstance(shared, rr.SharedMainColumns) and shared.table is tb
+    assert rr.shared_columns(tb, 1, NROWS) is None
+    assert rr.shared_columns(tb, 3, NROWS // 2 - 1) is None
+    monkeypatch.setattr(rr, "SHARED_COLUMNS_MAX_ROWS", NROWS - 1)
+    assert rr.shared_columns(tb, 2, NROWS) is None
+
+
 @pytest.mark.parametrize("time_ordered", [True, False])
 @pytest.mark.parametrize("time_chunks", [(1,) * 9, (4, 4, 1), (9,)])
 def test_time_chunk_rows_matches_per_chunk_selection(time_ordered, time_chunks):

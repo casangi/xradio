@@ -113,15 +113,15 @@ A **Processing Set** is an `xarray.DataTree` whose **root node** carries `attrs[
 ```
 ps_xdt  (root, attrs["type"]=="processing_set")          # accessor: .xr_ps
 └── <ms_v4_name>  (MS v4 node)                            # accessor: .xr_ms
-    ├── .ds  ==  the MAIN correlated dataset              # VisibilityXds | SpectrumXds
-    │            attrs["type"] in {visibility, radiometer, spectrum}
+    ├── .dataset  ==  the MAIN correlated dataset         # VisibilityXds | SpectrumXds
+    │                 attrs["type"] in {visibility, radiometer, spectrum}
     └── child DataTree nodes (sub-datasets, optional):
         antenna_xds, field_and_source_<group>_xds, pointing_xds,
         weather_xds, system_calibration_xds, gain_curve_xds,
         phase_calibration_xds, phased_array_xds
 ```
 
-- **MS v4 node = the main dataset itself** (`ms_xdt.ds` is the `VisibilityXds`/`SpectrumXds`). Sub-datasets are **child** nodes (accessed e.g. `ms_xdt.antenna_xds.ds`).
+- **MS v4 node = the main dataset itself** (`ms_xdt.dataset` is the `VisibilityXds`/`SpectrumXds`). Sub-datasets are **child** nodes (accessed e.g. `ms_xdt.antenna_xds.dataset`).
 - **`VisibilityXds`** (interferometers): main var `VISIBILITY` (complex64/128), dims `(time, baseline_id, frequency, polarization)`. `type` ∈ `{visibility, radiometer}`.
 - **`SpectrumXds`** (single dish): main var `SPECTRUM` (float16/32/64, units Jy), dims `(time, antenna_name, frequency, polarization)`. `type == spectrum`. The converter makes one from an MSv2 with `FLOAT_DATA` (as `SPECTRUM`, no `UVW`); its `CORRECTED_DATA`/`MODEL_DATA`, which CASA writes as complex columns there too, become `VISIBILITY_CORRECTED`/`VISIBILITY_MODEL` holding their real part (float32 for CASA's Complex columns, float64 for DComplex ones; CASA's single-dish tasks use only that), taken in `conversion.py::build_partition` once `add_data_groups` has decided single dish (lazily: a numpy view, dask, or the streamed placeholder with `np.real` as its transform; still read as complex, so their streamed batches take twice the memory).
 - Coords are **eager, lowercase snake_case**; data variables are **lazy, UPPER_SNAKE_CASE**.
@@ -336,10 +336,10 @@ ps.xr_ps.summary()
 ```python
 sub = ps_xdt.xr_ps.query(field_name=[...], scan_name=["17"])  # subset PS
 ms_xdt = ps_xdt.xr_ps.query(execution_block_UID="uid://...").xr_ps.get_ms_xdt()
-cor_xds = ms_xdt.ds  # the VisibilityXds / SpectrumXds
-antenna_xds = ms_xdt.antenna_xds.ds  # a sub-dataset
+cor_xds = ms_xdt.dataset  # the VisibilityXds / SpectrumXds
+antenna_xds = ms_xdt.antenna_xds.dataset  # a sub-dataset
 ms_xdt.isel(frequency=slice(1, 4))  # standard xarray still works
-ms_xdt.ds.VISIBILITY.max().compute()
+ms_xdt.dataset.VISIBILITY.max().compute()
 ```
 
 ---

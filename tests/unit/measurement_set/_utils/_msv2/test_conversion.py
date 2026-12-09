@@ -480,7 +480,7 @@ def test_convert_and_write_partition_min(ms_minimal_required):
             out_name + "/" + ms_minimal_required.fname.rsplit(".")[0] + "_" + msv4_id,
             engine="zarr",
         )
-        check_dataset(msv4_xdt.ds, VisibilityXds)
+        check_dataset(msv4_xdt.dataset, VisibilityXds)
         check_datatree(msv4_xdt)
         check_msv4_matches_descr(msv4_xdt, ms_minimal_required.descr)
     finally:
@@ -508,7 +508,7 @@ def test_convert_and_write_partition_misbehaved(ms_minimal_misbehaved):
             out_name + "/" + ms_minimal_misbehaved.fname.rsplit(".")[0] + "_" + msv4_id,
             engine="zarr",
         )
-        check_dataset(msv4_xdt.ds, VisibilityXds)
+        check_dataset(msv4_xdt.dataset, VisibilityXds)
         check_datatree(msv4_xdt).expect()
         check_msv4_matches_descr(msv4_xdt, ms_minimal_misbehaved.descr)
     finally:
@@ -551,7 +551,7 @@ def test_convert_and_write_partition_with_antenna1(ms_minimal_required):
                 engine="zarr",
             )
             check_dataset(msv4_xds, VisibilityXds)
-            check_dataset(msv4_xdt.ds, VisibilityXds)
+            check_dataset(msv4_xdt.dataset, VisibilityXds)
             check_datatree(msv4_xdt).expect()
             check_msv4_matches_descr(msv4_xdt, ms_minimal_required.descr)
     finally:
@@ -585,7 +585,7 @@ def test_convert_and_write_partition_without_opt(ms_minimal_without_opt):
             + msv4_id,
             engine="zarr",
         )
-        check_dataset(msv4_xdt.ds, VisibilityXds)
+        check_dataset(msv4_xdt.dataset, VisibilityXds)
         check_datatree(msv4_xdt).expect()
         check_msv4_matches_descr(msv4_xdt, ms_minimal_without_opt.descr)
     finally:
@@ -637,7 +637,7 @@ def test_convert_and_write_partition_custom(ms_custom_spec):
             out_name + "/" + ms_custom_spec.fname.rsplit(".")[0] + "_" + msv4_id,
             engine="zarr",
         )
-        check_dataset(msv4_xdt.ds, VisibilityXds)
+        check_dataset(msv4_xdt.dataset, VisibilityXds)
         check_datatree(msv4_xdt).expect()
         check_msv4_matches_descr(msv4_xdt, ms_custom_spec.descr)
 
@@ -708,7 +708,7 @@ def test_convert_and_write_partition_weights(
     partition = create_partitions(msname, [])[0]
     xds = _convert_partition(
         monkeypatch, msname, str(tmp_path / "out"), partition, **kw
-    ).ds
+    ).dataset
 
     corrected_weight = "WEIGHT_CORRECTED" if corrected else "WEIGHT"
     weights = {name: group["weight"] for name, group in xds.data_groups.items()}
@@ -728,7 +728,7 @@ def test_convert_and_write_partition_weights(
             ),
         )
     opened = open_msv2(msname, partition_cache="off")
-    opened_xds = opened[sorted(opened.children)[0]].ds
+    opened_xds = opened[sorted(opened.children)[0]].dataset
     assert {
         name: group["weight"] for name, group in opened_xds.data_groups.items()
     } == weights
@@ -960,11 +960,13 @@ def test_convert_and_write_partition_matches_taql_reference(
     rows = _convert_partition(monkeypatch, msname, str(tmp_path / "r"), partition, **kw)
 
     assert {"VISIBILITY", "VISIBILITY_CORRECTED", "FLAG", "WEIGHT", "UVW"} <= set(
-        rows.ds.data_vars
+        rows.dataset.data_vars
     )
-    assert rows.ds.WEIGHT.dtype == np.float32  # read from WEIGHT, not the ones fallback
+    assert (
+        rows.dataset.WEIGHT.dtype == np.float32
+    )  # read from WEIGHT, not the ones fallback
     if layout == "sparse_dup":
-        assert np.isnan(rows.ds.VISIBILITY.values).any()  # padded missing cells
+        assert np.isnan(rows.dataset.VISIBILITY.values).any()  # padded missing cells
     assert_msv4_bit_identical(taql, rows)
 
 
@@ -1521,8 +1523,8 @@ def test_stream_write_bit_identical(
         assert_stores_identical(old, new)
     assert len(stream_stats) == len(STREAM_BATCH_MB)
 
-    n_times = old_xdt.ds.sizes["time"]
-    time_chunk = old_xdt.ds.VISIBILITY.encoding["chunks"][0]
+    n_times = old_xdt.dataset.sizes["time"]
+    time_chunk = old_xdt.dataset.VISIBILITY.encoding["chunks"][0]
     expected = {
         "VISIBILITY",
         "VISIBILITY_CORRECTED",
@@ -1597,7 +1599,7 @@ def test_stream_write_fragmented_rows_bit_identical(
     old_xdt, old = _convert_streamed(
         monkeypatch, msname, str(tmp_path / "old"), partitions[2], "0", **kw
     )
-    n_chunks = -(-old_xdt.ds.sizes["time"] // 4)
+    n_chunks = -(-old_xdt.dataset.sizes["time"] // 4)
     if guard == "forced_time_batches":
         monkeypatch.setattr(stream_write, "FRAGMENTED_RUNS_RATIO", np.inf)
         monkeypatch.setattr(stream_write, "FRAGMENTED_EXTRA_READS", np.inf)
@@ -1661,7 +1663,10 @@ def test_stream_write_tiled_shape_main_bit_identical(
             assert_stores_identical(out["0"], out["1"])
             converted += 1
             if variant == "single_dish":
-                assert "antenna_name" in xdt.ds.SPECTRUM.dims and "UVW" not in xdt.ds
+                assert (
+                    "antenna_name" in xdt.dataset.SPECTRUM.dims
+                    and "UVW" not in xdt.dataset
+                )
         else:
             assert out["0"] == out["1"]
     assert converted >= 1
@@ -1867,7 +1872,7 @@ def test_stream_write_column_decisions_bit_identical(
     )
     assert_stores_identical(old, new)
     assert_msv4_bit_identical(old_xdt, new_xdt)
-    xds, stats = new_xdt.ds, stream_stats[-1]["variables"]
+    xds, stats = new_xdt.dataset, stream_stats[-1]["variables"]
     assert stats["VISIBILITY"]["batches"] > 1
     # FLAG (StandardStMan indirect arrays in the generated MSs): left to the read
     assert not stats["FLAG"]["verified"] and "read decides" in stats["FLAG"]["readable"]
@@ -1993,7 +1998,7 @@ def test_stream_write_read_failure_converts_the_partition_again(
     old_xdt, old = _convert_streamed(
         monkeypatch, msname, str(tmp_path / "old"), partitions[0], "0", **kw
     )
-    assert "VISIBILITY_CORRECTED" not in old_xdt.ds
+    assert "VISIBILITY_CORRECTED" not in old_xdt.dataset
     reads.clear()
     partition_attempts.clear()
     fail_at = 2  # the streamed write: its 2nd batch fails
@@ -2374,7 +2379,7 @@ def test_single_dish_corrected_and_model_data_real_part(
         main_row_runs=runs[2],
         parallel_mode=parallel_mode,
     )
-    xds = xdt.ds
+    xds = xdt.dataset
     assert xds.attrs["type"] == "spectrum"
     for name, factor in (("VISIBILITY_CORRECTED", 2), ("VISIBILITY_MODEL", 0.5)):
         assert xds[name].dtype == np.float32
@@ -2940,7 +2945,7 @@ def test_stream_write_encoding_that_changes_values_is_not_streamed(
     old_xdt, old = _convert_streamed(
         monkeypatch, msname, str(tmp_path / "old"), partitions[0], "0", **kw
     )
-    assert old_xdt.ds["WEIGHT"].encoding["dtype"] == np.float64
+    assert old_xdt.dataset["WEIGHT"].encoding["dtype"] == np.float64
     attempts.clear()
     stream_stats.clear()
     new_xdt, new = _convert_streamed(
@@ -3111,8 +3116,8 @@ def test_default_main_chunksize_time_chunks(
         monkeypatch, msname, str(tmp_path / "d0"), partitions[1], "1", None, **kw
     )
     assert_stores_identical(one_chunk, default)
-    n_times = one_chunk_xdt.ds.sizes["time"]
-    assert one_chunk_xdt.ds.VISIBILITY.encoding["chunks"][0] == n_times
+    n_times = one_chunk_xdt.dataset.sizes["time"]
+    assert one_chunk_xdt.dataset.VISIBILITY.encoding["chunks"][0] == n_times
 
     # 3 time steps of VISIBILITY (10 baselines x 16 channels x 2 x 8 bytes)
     monkeypatch.setattr(conversion, "DEFAULT_MAIN_CHUNK_BYTES", 3 * 2560 + 100)
@@ -3130,7 +3135,7 @@ def test_default_main_chunksize_time_chunks(
         **kw,
     )
     assert_stores_identical(default, explicit)
-    for name, var in default_xdt.ds.data_vars.items():
+    for name, var in default_xdt.dataset.data_vars.items():
         assert var.encoding["chunks"] == (3,) + var.shape[1:], name
     assert_msv4_values_identical(one_chunk_xdt, default_xdt)
 
@@ -3165,10 +3170,10 @@ def test_default_main_chunksize_beyond_the_blosc_limit(
     xdt, store = _convert_streamed(
         monkeypatch, msname, str(tmp_path / "d"), partitions[0], "1", 1e-9, **kw
     )
-    assert xdt.ds.VISIBILITY.encoding["chunks"] == (1, 10, 3, 2)
-    assert xdt.ds.FLAG.encoding["chunks"] == (1, 10, 3, 2)
-    assert xdt.ds.UVW.encoding["chunks"] == (1, 10, 3)
-    for name, var in xdt.ds.data_vars.items():
+    assert xdt.dataset.VISIBILITY.encoding["chunks"] == (1, 10, 3, 2)
+    assert xdt.dataset.FLAG.encoding["chunks"] == (1, 10, 3, 2)
+    assert xdt.dataset.UVW.encoding["chunks"] == (1, 10, 3)
+    for name, var in xdt.dataset.data_vars.items():
         chunk = np.prod(var.encoding["chunks"]) * var.dtype.itemsize
         assert chunk <= 1000, name
     assert not stream_stats[-1]["summary"]["in_memory"]
@@ -3252,9 +3257,9 @@ def test_single_dish_unsorted_frequencies(
         main_chunksize={"time": 4},
         main_row_runs=runs[1],
     )
-    assert "UVW" not in xdt.ds
+    assert "UVW" not in xdt.dataset
     assert_channels_sorted(
-        xdt.ds,
+        xdt.dataset,
         msname,
         1,
         {"SPECTRUM": "FLOAT_DATA", "FLAG": "FLAG", "WEIGHT": "WEIGHT"},

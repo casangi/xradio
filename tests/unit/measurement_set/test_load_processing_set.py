@@ -247,7 +247,7 @@ class TestProcessingSetIterator:
 
         second_item = next(iterator)
         assert isinstance(second_item, xr.DataTree)
-        assert set(first_item.ds.data_vars) == set(second_item.ds.data_vars)
+        assert set(first_item.dataset.data_vars) == set(second_item.dataset.data_vars)
         assert first_item.dims == second_item.dims
 
     def test_in_memory_true_reset_serves_from_cache(
@@ -296,7 +296,7 @@ class TestProcessingSetIterator:
         assert id(first_item) != id(second_item)
         # But the data should be equivalent
         assert first_item.dims == second_item.dims
-        assert set(first_item.ds.data_vars) == set(second_item.ds.data_vars)
+        assert set(first_item.dataset.data_vars) == set(second_item.dataset.data_vars)
 
 
 def _write_small_processing_set(ps_store):

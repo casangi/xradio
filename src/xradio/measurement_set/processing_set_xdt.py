@@ -804,7 +804,7 @@ class ProcessingSetXdt:
 
         combined_antenna_xds = xr.Dataset()
         for ms_xdt in self._ms_values():
-            antenna_xds = ms_xdt.antenna_xds.ds
+            antenna_xds = ms_xdt.antenna_xds.dataset
 
             if len(combined_antenna_xds.data_vars) == 0:
                 combined_antenna_xds = antenna_xds

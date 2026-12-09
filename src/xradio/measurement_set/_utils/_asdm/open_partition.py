@@ -146,7 +146,7 @@ def open_partition(
         correlated_xds = correlated_xds.assign(uvw_data_var)
 
     msv4_xdt = xr.DataTree()
-    msv4_xdt.ds = correlated_xds
+    msv4_xdt.dataset = correlated_xds
     msv4_xdt["/antenna_xds"] = antenna_xds
     msv4_xdt["/field_and_source_base_xds"] = field_and_source_xds
     if weather_xds is not None:

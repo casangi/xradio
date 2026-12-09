@@ -93,7 +93,7 @@ def check_expected_datasets_presence(ps_xdt, expected_secondary_xds: set[str]):
     def check_xds_in_datatree(xds, msv4_xdt):
         assert xds in msv4_xdt
         assert isinstance(msv4_xdt[xds], xr.DataTree)
-        assert isinstance(msv4_xdt[xds].ds, xr.Dataset)
+        assert isinstance(msv4_xdt[xds].dataset, xr.Dataset)
 
     if not expected_secondary_xds:
         return
@@ -107,7 +107,7 @@ def check_expected_datasets_presence(ps_xdt, expected_secondary_xds: set[str]):
             if xds != "system_calibration_xds":
                 check_xds_in_datatree(xds, msv4_xdt)
             else:
-                if msv4_xdt.ds.processor_info["type"] == "CORRELATOR":
+                if msv4_xdt.dataset.processor_info["type"] == "CORRELATOR":
                     check_xds_in_datatree(xds, msv4_xdt)
 
 
@@ -218,7 +218,7 @@ def base_check_ps_accessor(ps_lazy_xdt: xr.DataTree, ps_xdt: xr.DataTree):
 
 def base_check_ms_accessor(ps_xdt: xr.DataTree):
     """
-    Basic checks on the children of ps_xdt (ms_xdt trees) and their `.ds` and `.ms` accessor
+    Basic checks on the children of ps_xdt (ms_xdt trees) and their `.dataset` and `.ms` accessor
     """
     for ms_xds_name in ps_xdt.keys():
         ms_xdt = ps_xdt[ms_xds_name]
@@ -229,7 +229,7 @@ def base_check_ms_accessor(ps_xdt: xr.DataTree):
         ]
 
         # dt produces a DatasetView
-        assert hasattr(ms_xdt, "ds") and isinstance(ms_xdt.ds, xr.Dataset)
+        assert hasattr(ms_xdt, "dataset") and isinstance(ms_xdt.dataset, xr.Dataset)
         assert ms_xdt["antenna_xds"]
         assert ms_xdt["field_and_source_base_xds"]
         # Should check depending on availability of metadata in input MSv2:
@@ -238,7 +238,7 @@ def base_check_ms_accessor(ps_xdt: xr.DataTree):
         # assert ms_xdt["pointing_xds"]
         # assert ms_xdt["system_calibration_xds"]
         # assert ms_xdt["weather_xds"]
-        # assert ms_xdt.ds  # DatasetView
+        # assert ms_xdt.dataset  # DatasetView
 
         assert hasattr(ms_xdt, "xr_ms") and isinstance(ms_xdt.xr_ms, MeasurementSetXdt)
         assert (
@@ -374,7 +374,7 @@ def base_test(
             ps_lazy_xdt.to_zarr(ps_copy_name, zarr_format=ZARR_FORMAT)
 
             ms_xdt_name = list(ps_lazy_xdt.keys())[0]
-            ms_xds = ps_lazy_xdt[ms_xdt_name].ds
+            ms_xds = ps_lazy_xdt[ms_xdt_name].dataset
             assert type(ms_xds.WEIGHT) is xr.DataArray, (
                 "open_processing_set did not create Dask array."
             )

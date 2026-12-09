@@ -27,6 +27,7 @@ from xradio._utils.list_and_array import (
 )
 from xradio._utils.logging import xradio_logger
 from xradio._utils.schema import column_description_casacore_to_msv4_measure
+from xradio._utils.xarray_helpers import datatree_from_datasets
 from xradio.measurement_set._utils._msv2 import stream_write
 from xradio.measurement_set._utils._msv2._tables.read import (
     convert_casacore_time,
@@ -1901,8 +1902,6 @@ def build_partition(
         None if the partition has no MAIN rows.
     """
 
-    ms_xdt = xr.DataTree()  # MSv4 as a Data Tree
-
     taql_where = create_taql_query_where(partition_info)
     ddi = partition_info["DATA_DESC_ID"][0]
     scan_intents = str(partition_info["OBS_MODE"][0]).split(",")
@@ -2288,29 +2287,29 @@ def build_partition(
             xds["row_id"] = tb_tool.rownumbers()  # tb_tool.getcol("row_id")
 
         start = time.time()
-        ms_xdt.ds = xds
-
-        ms_xdt["/antenna_xds"] = ant_xds
+        # (the nodes made and attached at once)
+        datasets = {"/": xds, "/antenna_xds": ant_xds}
         for group_name in xds.attrs["data_groups"]:
-            ms_xdt["/" + f"field_and_source_{group_name}_xds"] = field_and_source_xds
+            datasets["/" + f"field_and_source_{group_name}_xds"] = field_and_source_xds
 
         if with_pointing and len(pointing_xds.data_vars) > 0:
-            ms_xdt["/pointing_xds"] = pointing_xds
+            datasets["/pointing_xds"] = pointing_xds
 
         if system_calibration_xds:
-            ms_xdt["/system_calibration_xds"] = system_calibration_xds
+            datasets["/system_calibration_xds"] = system_calibration_xds
 
         if gain_curve_xds:
-            ms_xdt["/gain_curve_xds"] = gain_curve_xds
+            datasets["/gain_curve_xds"] = gain_curve_xds
 
         if phase_calibration_xds:
-            ms_xdt["/phase_calibration_xds"] = phase_calibration_xds
+            datasets["/phase_calibration_xds"] = phase_calibration_xds
 
         if weather_xds:
-            ms_xdt["/weather_xds"] = weather_xds
+            datasets["/weather_xds"] = weather_xds
 
         if phased_array_xds:
-            ms_xdt["/phased_array_xds"] = phased_array_xds
+            datasets["/phased_array_xds"] = phased_array_xds
+        ms_xdt = datatree_from_datasets(datasets)
 
         yield BuiltPartition(
             ms_xdt=ms_xdt,

@@ -1009,9 +1009,9 @@ def create_data_variables(
                     frequency_constant=col in ("WEIGHT", "SIGMA"),
                 )
 
-            data_var = xr.DataArray(
+            data_var = xr.Variable(
+                col_dims[col],
                 col_data,
-                dims=col_dims[col],
                 attrs=create_attribute_metadata(col, main_column_descriptions),
             )
             if any(sizes.get(dim, n) != n for dim, n in data_var.sizes.items()):

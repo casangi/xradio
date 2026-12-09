@@ -2307,6 +2307,29 @@ def column_row_window(
     return max(1, NOMINAL_WINDOW_BYTES // max(1, int(cell_bytes))), "nominal"
 
 
+def read_scalar_column(table: tables.table, col: str) -> np.ndarray:
+    """
+    All rows of a scalar column, in an array of its dtype (``column_dtype``):
+    ``read_row_range``, or one getcol of the whole column from a table
+    without in-place reads (the arcae shim: arcae reads it in about half the
+    time of a range of its rows). That call is safe, unlike the call over
+    the whole column that ``_read_run`` avoids: scalar cells are never
+    undefined, and arcae raises on undefined cells.
+    """
+    dtype = column_dtype(table, col)
+    if has_in_place_reads(table):
+        values = np.empty(table.nrows(), dtype=dtype)
+        read_row_range(table, col, 0, values.size, values)
+        return values
+    values = table.getcol(col)
+    if values.dtype != dtype or values.ndim != 1:
+        raise TypeError(
+            f"Column {col} read as {values.dtype} values of shape {values.shape}, "
+            f"expected a vector of {dtype}"
+        )
+    return values
+
+
 # MAIN tables of at most this many rows share the scalar columns that the
 # partitions of an open read (``shared_columns``): 48 MiB for the ten that
 # they read (TIME and INTERVAL of 8 bytes a row, eight int columns of 4)
@@ -2319,10 +2342,10 @@ class SharedMainColumns:
     partitions that an open builds with that table: while
     ``activate_shared_columns`` makes them active, ``MainTableRows.getcol``
     of that table takes a copy of its rows from them. One read per column
-    instead of one per partition, each a call or two whatever its rows (about
-    0.25 ms with arcae). A column that is not scalar, that cannot be read
-    into a numpy buffer (``column_dtype``) or whose read fails is read per
-    partition, as without them (a partition meets its own errors).
+    (``read_scalar_column``) instead of one per partition. A column that is
+    not scalar, that cannot be read into a numpy buffer (``column_dtype``) or
+    whose read fails is read per partition, as without them (a partition
+    meets its own errors).
 
     Parameters
     ----------
@@ -2343,10 +2366,7 @@ class SharedMainColumns:
             values = None
             try:
                 if self.table.isscalarcol(col):
-                    values = np.empty(
-                        self.table.nrows(), dtype=column_dtype(self.table, col)
-                    )
-                    read_row_range(self.table, col, 0, values.size, values)
+                    values = read_scalar_column(self.table, col)
                     values.flags.writeable = False
             except Exception:
                 values = None

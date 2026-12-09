@@ -1513,22 +1513,71 @@ def test_main_table_rows_plans_follow_new_index_arrays(rows_tb):
 SHARED_COLUMNS = ["SCALAR_INT", "SCALAR_DOUBLE"]
 
 
+class GetcolTable:
+    """
+    ``tb`` without in-place reads (as the arcae shim), its getcol calls
+    recorded; ``returned`` changes what they return.
+    """
+
+    def __init__(self, tb):
+        self._tb = tb
+        self.calls = []
+        self.returned = lambda values: values
+
+    def __getattr__(self, name):
+        if name in rr.IN_PLACE_READ_METHODS:
+            raise AttributeError(name)
+        return getattr(self._tb, name)
+
+    def getcol(self, col, startrow=0, nrow=-1, rowincr=1):
+        self.calls.append((col, startrow, nrow))
+        return self.returned(self._tb.getcol(col, startrow, nrow, rowincr))
+
+
+def test_read_scalar_column(rows_tb):
+    """
+    All rows of a scalar column in an array of its dtype: read in place
+    (read_row_range), or with one getcol of the whole column from a table
+    without in-place reads, which raises for values of another dtype or shape.
+    """
+    tb, ref = rows_tb
+    table = GetcolTable(tb)
+    for read_from in (tb, table):
+        for col in SHARED_COLUMNS:
+            values = rr.read_scalar_column(read_from, col)
+            assert values.dtype == rr.column_dtype(tb, col)
+            np.testing.assert_array_equal(values, ref[col])
+        with pytest.raises(TypeError, match="NAME"):
+            rr.read_scalar_column(read_from, "NAME")
+    assert table.calls == [(col, 0, -1) for col in SHARED_COLUMNS]
+    for returned in (
+        lambda values: values.astype(np.int64),
+        lambda values: values[:, None],
+    ):
+        table.returned = returned
+        with pytest.raises(TypeError, match="Column SCALAR_INT read as"):
+            rr.read_scalar_column(table, "SCALAR_INT")
+
+
 def spy_column_reads(monkeypatch):
     """
-    The columns read for all the rows of a table (``read_row_range``, which
-    only SharedMainColumns calls) and per partition (``read_column_rows``),
-    in the order of the reads.
+    The columns read for all the rows of a table (``read_scalar_column``,
+    which only SharedMainColumns calls) and per partition
+    (``read_column_rows``), in the order of the reads (that return).
     """
     reads = {"shared": [], "partition": []}
 
     def spy_on(kind, read):
         def spy(table, col, *args, **kwargs):
+            values = read(table, col, *args, **kwargs)
             reads[kind].append(col)
-            return read(table, col, *args, **kwargs)
+            return values
 
         return spy
 
-    monkeypatch.setattr(rr, "read_row_range", spy_on("shared", rr.read_row_range))
+    monkeypatch.setattr(
+        rr, "read_scalar_column", spy_on("shared", rr.read_scalar_column)
+    )
     monkeypatch.setattr(
         rr, "read_column_rows", spy_on("partition", rr.read_column_rows)
     )
@@ -1616,7 +1665,7 @@ def test_shared_columns_failed_read_falls_back(rows_tb, monkeypatch):
         failed.append(col)
         raise OSError("simulated read failure")
 
-    monkeypatch.setattr(rr, "read_row_range", failing_read)
+    monkeypatch.setattr(rr, "read_scalar_column", failing_read)
     shared = rr.SharedMainColumns(tb)
     with rr.activate_shared_columns(shared):
         for _ in range(2):
@@ -1637,6 +1686,10 @@ def test_shared_columns_rows_beyond_the_shared_read(rows_tb, selection, monkeypa
     tb, _ = rows_tb
     part = rr.MainTableRows(tb, ROW_SELECTIONS[selection])
     monkeypatch.setattr(tb, "nrows", lambda: NROWS // 2)
+    read = rr.read_scalar_column  # (a whole getcol does not ask for nrows)
+    monkeypatch.setattr(
+        rr, "read_scalar_column", lambda table, col: read(table, col)[: NROWS // 2]
+    )
     with rr.activate_shared_columns(rr.SharedMainColumns(tb)) as shared:
         with pytest.raises(IndexError, match="out of range"):
             part.getcol("SCALAR_INT")

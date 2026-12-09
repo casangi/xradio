@@ -464,10 +464,11 @@ def _set_preferred_chunks(xds: xr.Dataset) -> None:
       that every variable of the dataset has the same chunks along time
       (``Dataset.chunks`` is defined).
     """
+    indexes = xds.indexes  # (made on every access)
     time_chunk = None
     for name, var in xds.variables.items():
         chunks = var.encoding.get("chunks")
-        if chunks is None or name in xds.indexes:
+        if chunks is None or name in indexes:
             continue
         var.encoding["preferred_chunks"] = dict(zip(var.dims, chunks, strict=True))
         if "time" in var.dims and time_chunk is None:
@@ -476,7 +477,7 @@ def _set_preferred_chunks(xds: xr.Dataset) -> None:
         return
     for name, var in xds.variables.items():
         if (
-            name not in xds.indexes
+            name not in indexes
             and "time" in var.dims
             and "preferred_chunks" not in var.encoding
         ):

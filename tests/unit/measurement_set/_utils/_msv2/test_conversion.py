@@ -1287,8 +1287,8 @@ def test_create_data_variables_skips_a_column_of_other_sizes(
     xdt = _convert_partition(
         monkeypatch, msname, str(tmp_path / "r"), partition, stream=False
     )
-    assert "VISIBILITY_CORRECTED" not in xdt.ds
-    assert {"VISIBILITY", "FLAG", "UVW"} <= set(xdt.ds.data_vars)
+    assert "VISIBILITY_CORRECTED" not in xdt.dataset
+    assert {"VISIBILITY", "FLAG", "UVW"} <= set(xdt.dataset.data_vars)
 
 
 @pytest.mark.parametrize("parallel_mode", ["none", "time"])

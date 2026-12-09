@@ -162,7 +162,7 @@ def test_create_system_calibration_xds_empty(ms_empty_required, msv4_xdt_min):
     )
 
     # Need to make the antenna_id coord as in the middle of conversion, before it is removed
-    ant_xds = msv4_xdt_min["antenna_xds"].ds.copy()
+    ant_xds = msv4_xdt_min["antenna_xds"].dataset.copy()
     nants = len(ant_xds.antenna_name)
     ant_xds_with_ids = ant_xds.assign_coords(
         {"antenna_id": ("antenna_name", np.arange(0, nants))}
@@ -180,7 +180,7 @@ def test_create_system_calibration_xds_min(ms_minimal_required, msv4_xdt_min):
     )
 
     # Need to make the antenna_id coord as in the middle of conversion, before it is removed
-    ant_xds = msv4_xdt_min["antenna_xds"].ds.copy()
+    ant_xds = msv4_xdt_min["antenna_xds"].dataset.copy()
     nants = len(ant_xds.antenna_name)
     ant_xds_with_ids = ant_xds.assign_coords(
         {"antenna_id": ("antenna_name", np.arange(0, nants))}
@@ -219,7 +219,7 @@ def test_create_system_calibration_xds_channel_order(
             np.broadcast_to(np.arange(10.0)[:, np.newaxis], shape).copy(),
         )
 
-    ant_xds = msv4_xdt_min["antenna_xds"].ds.copy()
+    ant_xds = msv4_xdt_min["antenna_xds"].dataset.copy()
     nants = len(ant_xds.antenna_name)
     ant_xds_with_ids = ant_xds.assign_coords(
         {"antenna_id": ("antenna_name", np.arange(0, nants))}
@@ -269,7 +269,7 @@ def test_create_system_calibration_xds_some_antennas(
         )
         syscal.removerows(np.flatnonzero(~np.isin(ant_ids, kept_ids)).tolist())
 
-    ant_xds = msv4_xdt_min["antenna_xds"].ds.copy()
+    ant_xds = msv4_xdt_min["antenna_xds"].dataset.copy()
     nants = len(ant_xds.antenna_name)
     ant_xds_with_ids = ant_xds.assign_coords(
         {"antenna_id": ("antenna_name", np.arange(0, nants))}
@@ -303,7 +303,7 @@ def test_create_system_calibration_xds_without_opt(
     )
 
     # Need to make the antenna_id coord as in the middle of conversion, before it is removed
-    ant_xds = msv4_xdt_min["antenna_xds"].ds.copy()
+    ant_xds = msv4_xdt_min["antenna_xds"].dataset.copy()
     nants = len(ant_xds.antenna_name)
     ant_xds_with_ids = ant_xds.assign_coords(
         {"antenna_id": ("antenna_name", np.arange(0, nants))}

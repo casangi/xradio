@@ -2242,7 +2242,7 @@ def build_partition(
             xds["row_id"] = tb_tool.rownumbers()  # tb_tool.getcol("row_id")
 
         start = time.time()
-        ms_xdt.ds = xds
+        ms_xdt.dataset = xds
 
         ms_xdt["/antenna_xds"] = ant_xds
         for group_name in xds.attrs["data_groups"]:

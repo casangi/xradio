@@ -393,7 +393,7 @@ def test_no_table_left_open(backend_ms, tmp_path, monkeypatch):
     shutil.copytree(backend_ms("rich"), msname)
     node = _open(msname, idx=1)
     assert _ms_fds(msname) == []
-    node.ds.FLAG.values  # noqa: B018
+    node.dataset.FLAG.values  # noqa: B018
     assert _ms_fds(msname) == []
 
     def failing(*args, **kwargs):
@@ -409,5 +409,5 @@ def test_index_is_seeded(backend_ms):
     """Opening seeds the index memo: the first read needs no rebuild."""
     backend_arrays.clear_index_memo()
     node = _open(backend_ms("shuffled"), idx=1)
-    node.ds.VISIBILITY.values  # noqa: B018
+    node.dataset.VISIBILITY.values  # noqa: B018
     assert backend_arrays.INDEX_MEMO.stats["rebuilds"] == 0

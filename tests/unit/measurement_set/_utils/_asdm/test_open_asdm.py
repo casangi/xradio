@@ -144,7 +144,7 @@ def test_open_asdm_sd_with_execblock_antenna_station_feed(
     assert isinstance(ps_xdt, xr.DataTree)
     assert ps_xdt.type == "processing_set"
     for msv4_name in ps_xdt:
-        msv4_xds = ps_xdt[msv4_name].ds
+        msv4_xds = ps_xdt[msv4_name].dataset
         assert msv4_xds.attrs["type"] == "spectrum"
         assert msv4_xds.attrs["data_groups"]["base"]["correlated_data"] == "SPECTRUM"
         for variable_name in ["TIME_CENTROID", "EFFECTIVE_INTEGRATION_TIME"]:

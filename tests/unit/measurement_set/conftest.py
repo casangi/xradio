@@ -217,7 +217,7 @@ def msv4_xdt_min(ms_minimal_required, tmp_path_factory):
 def msv4_xds_min(msv4_xdt_min):
     """An MSv4 main xds (correlated data, one partition) xds"""
 
-    msv4_xds = msv4_xdt_min.ds
+    msv4_xds = msv4_xdt_min.dataset
     yield msv4_xds
 
 
@@ -225,7 +225,7 @@ def msv4_xds_min(msv4_xdt_min):
 def antenna_xds_min(msv4_xdt_min):
     """An MSv4 secondary antenna dataset ('antenna_xds')"""
 
-    antenna_xds = msv4_xdt_min["antenna_xds"].ds
+    antenna_xds = msv4_xdt_min["antenna_xds"].dataset
 
     yield antenna_xds
 

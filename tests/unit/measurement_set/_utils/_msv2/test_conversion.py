@@ -2527,11 +2527,14 @@ def test_build_partition_placeholders_and_index(ms_main_layouts, layout):
         _assert_closed(built.main_rows)
 
 
-def test_build_partition_reads_time_once(ms_main_layouts, monkeypatch):
+def test_build_partition_reads_time_and_observation_id_once(
+    ms_main_layouts, monkeypatch
+):
     """
     The TIME of the partition rows is read once, for the row split and the
     time range given to the sub-dataset builders (find_min_max_times: the
-    first and last unique times, less and plus their tolerance).
+    first and last unique times, less and plus their tolerance), and so is
+    their OBSERVATION_ID (for the info dicts too).
     """
     from xradio.measurement_set._utils._msv2._tables.read_main_table import (
         utimes_tol_from_times,
@@ -2562,6 +2565,7 @@ def test_build_partition_reads_time_once(ms_main_layouts, monkeypatch):
         msname, partitions[0], main_row_runs=runs[0], defer_main_columns=True
     ) as built:
         assert read_cols.count("TIME") == 1
+        assert read_cols.count("OBSERVATION_ID") == 1
         utimes, tol = utimes_tol_from_times(getcol(built.main_rows, "TIME"))
     assert ranges == [(utimes[0] - tol, utimes[-1] + tol)]
 

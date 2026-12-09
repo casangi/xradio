@@ -2250,7 +2250,12 @@ def build_partition(
                 "antenna_name"
             ].data[0]
         info_dicts = create_info_dicts(
-            in_file, xds, field_and_source_xds, partition_info_misc_fields, tb_tool
+            in_file,
+            xds,
+            field_and_source_xds,
+            partition_info_misc_fields,
+            tb_tool,
+            observation_id=observation_id,
         )
         xds.attrs.update(info_dicts)
 

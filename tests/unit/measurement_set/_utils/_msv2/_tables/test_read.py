@@ -1478,10 +1478,10 @@ def test_read_subtable_rows_bounds(
     from xradio.measurement_set._utils._msv2._tables import read as read_module
     from xradio.measurement_set._utils._msv2._tables.table_query import open_table_ro
 
-    stack, stacked = read_module.getcol_as_tablerow_stack, []
+    stack, stacked = read_module._subtable_column, []
     monkeypatch.setattr(
         read_module,
-        "getcol_as_tablerow_stack",
+        "_subtable_column",
         lambda tb_tool, col, *args: stacked.append(col) or stack(tb_tool, col, *args),
     )
     table_rows = read_module.read_subtable_rows(generic_cols_table, [])
@@ -1513,7 +1513,7 @@ def test_read_subtable_rows_bounds(
         # a column read row by row although its cells are of one shape
         patch.setattr(
             read_module,
-            "getcol_as_tablerow_stack",
+            "_subtable_column",
             lambda tb_tool, col, *args: (
                 None if col == "A_FIXED" else stack(tb_tool, col, *args)
             ),
@@ -1544,6 +1544,95 @@ def test_read_subtable_rows_bounds(
     assert empty.cc_attrs == read_module.extract_table_attributes(
         os.path.join(fname, "FLAG_CMD")
     )
+
+
+def test_read_subtable_rows_reads_columns_whole(generic_cols_table, monkeypatch):
+    """
+    A table read whole for selections is read without TaQL, every column
+    not read row by row with one getcol() of the whole column: the values
+    of the bounded reads of getcol_as_tablerow_stack() (of a scalar string
+    column, as a list).
+    """
+    import contextlib
+
+    from xradio.measurement_set._utils._msv2._tables import read as read_module
+    from xradio.measurement_set._utils._msv2._tables.table_query import open_table_ro
+
+    spies = []
+
+    @contextlib.contextmanager
+    def open_spied(infile):
+        with open_table_ro(infile) as tb_tool:
+            spies.append(_ReadCallSpy(tb_tool))
+            yield spies[-1]
+
+    monkeypatch.setattr(read_module, "open_table_ro", open_spied)
+    monkeypatch.setattr(read_module, "open_query", None)
+    table_rows = read_module.read_subtable_rows(generic_cols_table, ["S_SHORT"])
+    stacked = {
+        "ANTENNA_ID",
+        "TIME",
+        "S_FLOAT",
+        "S_UCHAR",
+        "S_BOOL",
+        "S_COMPLEX",
+        "S_STRING",
+        "A_FIXED",
+        "A_ISM",
+    }
+    assert {col for col, data in table_rows.columns.items() if data is not None} == (
+        stacked
+    )
+    assert sorted((kind, col, args) for kind, col, args, _ in spies[0].calls) == (
+        sorted(("getcol", col, ()) for col in stacked)
+    )
+    with open_table_ro(generic_cols_table) as tb_tool:
+        for col in stacked:
+            expected = read_module.getcol_as_tablerow_stack(
+                tb_tool, col, table_rows.col_types[col], "StandardStMan"
+            )
+            actual = np.stack(table_rows.columns[col])
+            assert actual.dtype == expected.dtype, col
+            np.testing.assert_array_equal(actual, expected)
+
+
+def test_read_subtable_rows_record_column(tmp_path, monkeypatch):
+    """
+    A table with a record column but SOURCE_MODEL is not read whole: the TaQL
+    selections of load_generic_table() fail on it, with a sub-table cache too.
+    """
+    from xradio._utils._casacore.backend import tables
+    from xradio.measurement_set._utils._msv2._tables import read as read_module
+
+    def record_coldesc(name):
+        desc = {"valueType": "record", "option": 0, "maxlen": 0, "comment": ""}
+        return {"name": name, "desc": {**desc, "keywords": {}}}
+
+    for tname, records in [
+        ("WITH_SOURCE_MODEL", ["SOURCE_MODEL"]),
+        ("WITH_RECORD", ["SOURCE_MODEL", "OTHER_RECORD"]),
+    ]:
+        desc = tables.maketabdesc(
+            [tables.makescacoldesc("ANTENNA_ID", 0)]
+            + list(map(record_coldesc, records))
+        )
+        with tables.table(
+            str(tmp_path / tname), desc, nrow=3, readonly=False, ack=False
+        ) as tb:
+            tb.putcol("ANTENNA_ID", np.arange(3, dtype=np.int32))
+
+    taql_where = " where (ANTENNA_ID IN [1])"
+    (actual, selected), expected = _load_selected_and_with_taql(
+        monkeypatch, str(tmp_path), "WITH_SOURCE_MODEL", taql_where=taql_where
+    )
+    assert selected == 1
+    _assert_xds_bit_identical(expected, actual)
+    assert read_module.read_subtable_rows(str(tmp_path / "WITH_RECORD"), []) is None
+    (actual, selected), expected = _load_selected_and_with_taql(
+        monkeypatch, str(tmp_path), "WITH_RECORD", taql_where=taql_where
+    )
+    assert selected == 0
+    assert actual == expected and "OTHER_RECORD is an unknown column" in expected
 
 
 def test_selected_rows_of_a_cache(generic_cols_table, monkeypatch):

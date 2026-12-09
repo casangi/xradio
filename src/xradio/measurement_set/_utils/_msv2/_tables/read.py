@@ -911,7 +911,8 @@ def read_subtable_rows(infile: str, ignore: list[str]) -> SubtableRows | None:
         _MAX_ROW_CELLS / _MAX_BYTES (known before any value is read, see
         _subtable_row_cols, but for some bytes), a table that looks like a
         MeasurementSet, a POINTING table with rows (load_generic_table() may
-        read it by column), and a table that cannot be read whole.
+        read it by column), a table with a record column but SOURCE_MODEL
+        (its TaQL selections fail) and a table that cannot be read whole.
     """
     try:
         with open_table_ro(infile) as gtable:
@@ -923,38 +924,38 @@ def read_subtable_rows(infile: str, ignore: list[str]) -> SubtableRows | None:
                 return SubtableRows(cc_attrs, nrows)
             if nrows > SUBTABLE_SELECT_MAX_ROWS or infile.endswith("POINTING"):
                 return None
-            with open_query(
-                gtable, "select *, !~p/SOURCE_MODEL/ from $gtable"
-            ) as tb_tool:
-                colnames = tb_tool.colnames()
-                col_types = find_loadable_cols(tb_tool, ignore)
-                storage_managers = {
-                    col: dm_info["TYPE"]
-                    for dm_info in tb_tool.getdminfo().values()
-                    for col in dm_info["COLUMNS"]
-                }
-                row_cols = _subtable_row_cols(
-                    tb_tool, col_types, storage_managers, nrows
-                )
-                if row_cols is None:
-                    return None
-                columns = {}
-                for col, col_type in col_types.items():
-                    if col in row_cols:
-                        columns[col] = None
-                    elif col_type == "string" and tb_tool.isscalarcol(col):
-                        columns[col] = getcol_string_values(
-                            tb_tool, col, np.arange(nrows)
-                        )
-                    else:
-                        columns[col] = getcol_as_tablerow_stack(
-                            tb_tool, col, col_type, storage_managers.get(col)
-                        )
-                        if columns[col] is None:
-                            row_cols.append(col)
-                            if nrows * len(row_cols) > SUBTABLE_SELECT_MAX_ROW_CELLS:
-                                return None
-                trows = tb_tool.row(row_cols)[:] if row_cols else None
+            # the columns of the TaQL selections of _load_generic_table(), which
+            # fail on a record column
+            colnames = [col for col in gtable.colnames() if col != "SOURCE_MODEL"]
+            col_descs = cc_attrs["column_descriptions"]
+            if any(col_descs[col]["valueType"] == "record" for col in colnames):
+                return None
+            col_types = {
+                col: col_descs[col]["valueType"]
+                for col in colnames
+                if col not in ignore
+            }
+            storage_managers = {
+                col: dm_info["TYPE"]
+                for dm_info in gtable.getdminfo().values()
+                for col in dm_info["COLUMNS"]
+            }
+            row_cols = _subtable_row_cols(
+                gtable, col_types, col_descs, storage_managers, nrows
+            )
+            if row_cols is None:
+                return None
+            columns = {}
+            for col, col_type in col_types.items():
+                if col in row_cols:
+                    columns[col] = None
+                else:
+                    columns[col] = _subtable_column(gtable, col, col_type)
+                    if columns[col] is None:
+                        row_cols.append(col)
+                        if nrows * len(row_cols) > SUBTABLE_SELECT_MAX_ROW_CELLS:
+                            return None
+            trows = gtable.row(row_cols)[:] if row_cols else None
     except Exception:
         # read with TaQL (which meets the errors of the rows it selects)
         return None
@@ -965,6 +966,7 @@ def read_subtable_rows(infile: str, ignore: list[str]) -> SubtableRows | None:
 def _subtable_row_cols(
     tb_tool: tables.table,
     col_types: dict[str, str],
+    col_descs: dict[str, dict],
     storage_managers: dict[str, str],
     nrows: int,
 ) -> list[str] | None:
@@ -972,17 +974,16 @@ def _subtable_row_cols(
     The loadable columns of a table that read_subtable_rows() reads row by row
     (tables.row()), or None for a table of more cells read so or bytes than
     SUBTABLE_SELECT_MAX_ROW_CELLS / _MAX_BYTES, known without reading values:
-    from the column descriptions, then (if the table is within the limits)
-    from the shapes of the cells of the arrays of variable shape.
+    from the column descriptions ``col_descs``, then (if the table is within
+    the limits) from the shapes of the cells of the arrays of variable shape.
 
-    Cells are read row by row where getcol_as_tablerow_stack() does not stack
-    them: arrays of strings, of other storage managers than StandardStMan
+    Cells are read row by row where _subtable_column() does not read them
+    whole: arrays of strings, of other storage managers than StandardStMan
     and IncrementalStMan, of cells of different shapes or undefined cells,
     and scalars of other value types. The bytes counted here leave out those
     of strings, of undefined cells and of other storage managers: those are
     counted once read.
     """
-    table_desc = tb_tool.getdesc()
     row_cols, var_shape_cols, nbytes = [], [], 0
 
     def over_limits() -> bool:
@@ -993,7 +994,7 @@ def _subtable_row_cols(
 
     for col, col_type in col_types.items():
         dtype = _TABLEROW_SCALAR_STACK_DTYPES.get(col_type)
-        desc = table_desc[col]
+        desc = col_descs[col]
         if tb_tool.isscalarcol(col):
             if dtype is not None:
                 nbytes += nrows * dtype.itemsize
@@ -1030,6 +1031,35 @@ def _subtable_row_cols(
         if over_limits():
             return None
     return row_cols
+
+
+def _subtable_column(
+    tb_tool: tables.table, col: str, col_type: str
+) -> np.ndarray | list | None:
+    """
+    A column of read_subtable_rows() that _subtable_row_cols() does not leave
+    to tables.row(), read as getcol_as_tablerow_stack() reads it (the values
+    of a scalar string column as a list), but with one getcol() of the whole
+    column: its cells are defined (scalars, or arrays of a StandardStMan /
+    IncrementalStMan of one shape, see read_rows._read_run) and hold at most
+    SUBTABLE_SELECT_MAX_BYTES (python-casacore #130). None if it is read row
+    by row.
+    """
+    is_scalar = tb_tool.isscalarcol(col)
+    if is_scalar and col_type == "string":
+        return list(tb_tool.getcol(col))
+    try:
+        values = tb_tool.getcol(col)
+    except MemoryError:
+        raise
+    except Exception:
+        # left to tables.row(), as by getcol_as_tablerow_stack()
+        return None
+    if not isinstance(values, np.ndarray):
+        return None
+    if is_scalar:
+        return values.astype(_TABLEROW_SCALAR_STACK_DTYPES[col_type])
+    return values if values.ndim >= 2 else None
 
 
 def _load_selected_rows(

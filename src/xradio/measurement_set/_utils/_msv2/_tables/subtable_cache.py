@@ -25,7 +25,8 @@ conversion.
 Backends: the cache is used with python-casacore and with the arcae shim
 (``subtable_cache_supported``). Its loaders reproduce the values and dtypes of
 python-casacore's ``tables.row()`` / ``getcol()`` with bounded column reads (in
-place with python-casacore, getcol calls with the arcae shim).
+place with python-casacore, getcol calls with the arcae shim; one getcol per
+column of a sub-table read whole).
 
 Whole-table values (POINTING, sorted columns) only pay off when several
 partitions use them: a cache that only one partition of this process is known

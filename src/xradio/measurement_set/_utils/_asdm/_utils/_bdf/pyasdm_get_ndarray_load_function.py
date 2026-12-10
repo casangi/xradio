@@ -16,6 +16,7 @@ import pyasdm
 
 from xradio.measurement_set._utils._asdm._utils._bdf.array_indexing import (
     calc_auto_cross_baseline_slices,
+    is_empty_selection,
     min_max_from_dimension_slice,
 )
 from xradio.measurement_set._utils._asdm._utils._bdf.basebands_spws import (
@@ -60,9 +61,17 @@ def load_visibilities_one_spw_to_ndarray(
     cross_baseline_slice, auto_baseline_slice = calc_auto_cross_baseline_slices(
         array_slice[1], cross_baseline_len, nantennas, cross_data_present
     )
+    if is_empty_selection(cross_baseline_slice, cross_baseline_len):
+        cross_baseline_slice = None
+    if is_empty_selection(auto_baseline_slice, nantennas):
+        auto_baseline_slice = None
 
     vis_one_spw = None
-    if component_name == "autoData" and "autoData" in components_to_load:
+    if (
+        component_name == "autoData"
+        and "autoData" in components_to_load
+        and auto_baseline_slice is not None
+    ):
         auto_array_slice = (array_slice[0], auto_baseline_slice, *array_slice[2:])
         vis_one_spw = _load_vis_one_spw_auto_data_from_tree(
             bdf_file,
@@ -81,7 +90,11 @@ def load_visibilities_one_spw_to_ndarray(
         if cross_data_present and vis_one_spw is not None:
             vis_one_spw = vis_one_spw.astype("complex64")
 
-    elif component_name == "crossData" and "crossData" in components_to_load:
+    elif (
+        component_name == "crossData"
+        and "crossData" in components_to_load
+        and cross_baseline_slice is not None
+    ):
         baseband_spw_idxs = find_spw_in_basebands_list(
             overall_spw_idx, bdf_descr["basebands"], bdf_file.name
         )
@@ -152,12 +165,14 @@ def _load_vis_one_spw_auto_data_from_tree(
     )
     component_offset = bdf_file.tell()
     itemsize = np.dtype(data_type).itemsize
+    auto_stride_per_time = antenna_len * auto_offset_addition_both
     vis_subset_integrations = []
-    vis_auto_strides = []
-    for _time_idx in np.arange(time_min, time_max):
+    for time_idx in np.arange(time_min, time_max):
+        vis_auto_strides = []
         for antenna_idx in np.arange(antenna_min, antenna_max):
             offset = (
-                antenna_idx * auto_offset_addition_both
+                time_idx * auto_stride_per_time
+                + antenna_idx * auto_offset_addition_both
                 + auto_offset_addition_before
                 + frequency_min * sd_polarization_len
             )
@@ -190,14 +205,10 @@ def _load_vis_one_spw_auto_data_from_tree(
 
             vis_auto_strides.append(spw_values)
 
-    vis_subset_integrations.append(np.stack(vis_auto_strides))
+        vis_subset_integrations.append(np.stack(vis_auto_strides))
 
-    if len(vis_subset_integrations) == 1:
-        vis_auto = vis_subset_integrations[0][np.newaxis, :]
-    else:
-        vis_auto = np.stack(vis_subset_integrations)
-
-    return vis_auto
+    vis_subset = np.stack(vis_subset_integrations)
+    return vis_subset
 
 
 def _load_vis_one_spw_cross_data_from_tree(
@@ -231,39 +242,56 @@ def _load_vis_one_spw_cross_data_from_tree(
     )
     component_offset = bdf_file.tell()
     itemsize = np.dtype(data_type).itemsize
-    vis_cross_strides = []
-    for baseline_idx in np.arange(baseline_min, baseline_max):
-        offset = baseline_idx * cross_offset_both + cross_offset_addition_before
-        if processor_type == pyasdm.enumerations.ProcessorType.CORRELATOR:
-            offset += frequency_min * polarization_len * 2
-            one_baseline_count = (frequency_max - frequency_min) * polarization_len * 2
-            bdf_file.seek(component_offset + offset * itemsize, os.SEEK_SET)
-            spw_vis = np.fromfile(bdf_file, dtype=data_type, count=one_baseline_count)
-            spw_vis = spw_vis.reshape((int(spw_vis.size / 2), 2))
-            spw_vis = spw_vis[:, 0] + 1j * spw_vis[:, 1]
-            spw_vis /= scale_factor
-            spw_vis = spw_vis.reshape((frequency_max - frequency_min, polarization_len))
-
-        else:
-            # radiometer / spectrometer
-            offset = offset // 2 + frequency_min * polarization_len
-            one_baseline_count = (frequency_max - frequency_min) * polarization_len
-            bdf_file.seek(component_offset + offset * itemsize, os.SEEK_SET)
-            spw_values = np.fromfile(
-                bdf_file, dtype=data_type, count=one_baseline_count
+    time_len = guessed_shape[0]
+    time_min, time_max = min_max_from_dimension_slice(array_slice[0], 0, time_len)
+    cross_stride_per_time = baseline_len * cross_offset_both
+    vis_times = []
+    for time_idx in np.arange(time_min, time_max):
+        vis_cross_strides = []
+        for baseline_idx in np.arange(baseline_min, baseline_max):
+            offset = (
+                time_idx * cross_stride_per_time
+                + baseline_idx * cross_offset_both
+                + cross_offset_addition_before
             )
-            spw_values = (
-                spw_values.reshape((frequency_max - frequency_min, polarization_len))
-                / scale_factor
-            )
-            spw_vis = spw_values
+            if processor_type == pyasdm.enumerations.ProcessorType.CORRELATOR:
+                offset += frequency_min * polarization_len * 2
+                one_baseline_count = (
+                    (frequency_max - frequency_min) * polarization_len * 2
+                )
+                bdf_file.seek(component_offset + offset * itemsize, os.SEEK_SET)
+                spw_vis = np.fromfile(
+                    bdf_file, dtype=data_type, count=one_baseline_count
+                )
+                spw_vis = spw_vis.reshape((int(spw_vis.size / 2), 2))
+                spw_vis = spw_vis[:, 0] + 1j * spw_vis[:, 1]
+                spw_vis /= scale_factor
+                spw_vis = spw_vis.reshape(
+                    (frequency_max - frequency_min, polarization_len)
+                )
 
-        if polarization_max - polarization_min != polarization_len:
-            spw_vis = spw_vis[..., polarization_min:polarization_max]
+            else:
+                # radiometer / spectrometer, real-valued data
+                offset = offset // 2 + frequency_min * polarization_len
+                one_baseline_count = (frequency_max - frequency_min) * polarization_len
+                bdf_file.seek(component_offset + offset * itemsize, os.SEEK_SET)
+                spw_values = np.fromfile(
+                    bdf_file, dtype=data_type, count=one_baseline_count
+                )
+                spw_values = (
+                    spw_values.reshape(
+                        (frequency_max - frequency_min, polarization_len)
+                    )
+                    / scale_factor
+                )
+                spw_vis = spw_values
 
-        vis_cross_strides.append(spw_vis)
+            if polarization_max - polarization_min != polarization_len:
+                spw_vis = spw_vis[..., polarization_min:polarization_max]
 
-    vis_cross = np.stack(vis_cross_strides)
-    vis_cross = vis_cross.reshape((1, *vis_cross.shape))
+            vis_cross_strides.append(spw_vis)
 
-    return vis_cross
+        vis_times.append(np.stack(vis_cross_strides))
+
+    vis_subset = np.stack(vis_times)
+    return vis_subset

@@ -254,7 +254,7 @@ dummy_bdf_descr_cross = {
         (
             (None, slice(0, 3), None, None),
             dummy_bdf_descr_cross,
-            ["autoData", "crossData"],
+            ["crossData"],
         ),
         (
             (None, 1, None, None),
@@ -318,3 +318,37 @@ def test_make_subset_time_slice(time_index, time_len, time_min, time_max, expect
     )
 
     assert make_subset_time_slice(time_index, time_len, time_min, time_max) == expected
+
+
+@pytest.mark.parametrize(
+    "selection, length, expected",
+    [
+        (slice(0, 0), 10, True),
+        (slice(0, 1), 10, False),
+        (slice(10, 20), 10, True),
+        (slice(None), 0, True),
+        (slice(None), 5, False),
+        (0, 10, False),
+        (None, 10, False),
+    ],
+)
+def test_is_empty_selection(selection, length, expected):
+    from xradio.measurement_set._utils._asdm._utils._bdf.array_indexing import (
+        is_empty_selection,
+    )
+
+    assert is_empty_selection(selection, length) == expected
+
+
+def test_find_data_components_needed_skips_empty_blocks():
+    from xradio.measurement_set._utils._asdm._utils._bdf.array_indexing import (
+        find_data_components_needed,
+    )
+
+    # With 3 antennas there are 3 cross baselines followed by 3 auto antennas.
+    assert find_data_components_needed(
+        (None, slice(0, 1), None, None), dummy_bdf_descr_cross
+    ) == ["crossData"]
+    assert find_data_components_needed(
+        (None, slice(3, 4), None, None), dummy_bdf_descr_cross
+    ) == ["autoData"]

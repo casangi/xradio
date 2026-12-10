@@ -35,6 +35,13 @@ def make_subset_time_slice(
     return slice(max(time_min - time_index, 0), stop)
 
 
+def is_empty_selection(selection: slice | int | None, length: int) -> bool:
+    """Whether a selection takes no element from an axis of the given length."""
+    if isinstance(selection, slice):
+        return len(range(*selection.indices(length))) == 0
+    return False
+
+
 def min_max_from_dimension_slice(
     dimension_slice: slice | None, default_min: int, default_max: int
 ) -> [int, int]:
@@ -315,6 +322,10 @@ def find_data_components_needed(
     cross_baseline_slice, auto_baseline_slice = calc_auto_cross_baseline_slices(
         array_slice[1], cross_baseline_len, antenna_len, cross_data_present
     )
+    if is_empty_selection(cross_baseline_slice, cross_baseline_len):
+        cross_baseline_slice = None
+    if is_empty_selection(auto_baseline_slice, antenna_len):
+        auto_baseline_slice = None
 
     components_needed = []
     if auto_baseline_slice is not None:

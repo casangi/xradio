@@ -138,7 +138,7 @@ subset_for_load_vis_all_subsets = {
         (
             subset_empty,
             (slice(1, 2), slice(0, 3), slice(900, 960), slice(0, 1)),
-            no_raises(),
+            pytest.raises(RuntimeError, match="not present"),
         ),
     ],
 )
@@ -998,8 +998,8 @@ bdf_descr_X64c6 = {
             3,
             pyasdm.enumerations.ProcessorType.CORRELATOR,
             ((slice(None), slice(None), slice(None), slice(None))),
-            160,
-            (1, 10, 8, 2),
+            480,
+            (3, 10, 8, 2),
         ),
         (
             np.zeros((15360), dtype="float64"),
@@ -1008,8 +1008,8 @@ bdf_descr_X64c6 = {
             3,
             pyasdm.enumerations.ProcessorType.CORRELATOR,
             ((slice(None), slice(None), slice(None), slice(0, 1))),
-            80,
-            (1, 10, 8, 1),
+            240,
+            (3, 10, 8, 1),
         ),
         (
             np.zeros((15360), dtype="float64"),
@@ -1128,8 +1128,8 @@ def test_load_vis_subset_cross_data_from_tree(
             [32, 5, 16, 8],
             2,
             ((slice(0, 1), slice(3, 5), slice(8, 16), slice(1, 2))),
-            32,
-            (2, 2, 8, 1),
+            16,
+            (1, 2, 8, 1),
         ),
     ],
 )
@@ -1379,9 +1379,9 @@ flags_input_guessed_shape_2times_x136e = {
             no_raises(),
         ),
         (
-            {"flags": {"present": True, "arr": np.zeros(120)}},
+            {"flags": {"present": True, "arr": np.zeros(240)}},
             flags_input_guessed_shape_2times_x136e,
-            bdf_descr_X136e,
+            {**bdf_descr_X136e, "dimensionality": 0, "num_time": 2},
             40,
             (2, 10, 2),
             no_raises(),
@@ -1429,12 +1429,12 @@ def test_load_flags_subset_from_tree(
     expected_error,
 ):
     from xradio.measurement_set._utils._asdm._utils._bdf.load_from_pyasdm_arr_trees import (
-        load_flags_subset_from_tree,
+        _load_flags_subset_from_tree,
     )
 
     with expected_error:
         empty_slice = (slice(None), slice(None), slice(None), slice(None))
-        flags = load_flags_subset_from_tree(
+        flags = _load_flags_subset_from_tree(
             input_subset, input_guessed_shape, input_bdf_descr, (0, 0), empty_slice
         )
 
@@ -1468,7 +1468,7 @@ def test_load_flags_subset_from_tree_with_pattern(
     input_baseline_slice, input_polarization_slice, expected_true
 ):
     from xradio.measurement_set._utils._asdm._utils._bdf.load_from_pyasdm_arr_trees import (
-        load_flags_subset_from_tree,
+        _load_flags_subset_from_tree,
     )
     from xradio.measurement_set._utils._asdm._utils._bdf.load_from_pyasdm_subset_array import (
         define_flag_shape,
@@ -1476,7 +1476,7 @@ def test_load_flags_subset_from_tree_with_pattern(
 
     bdf_descr = _two_spw_bdf_descr()
     FLAGGED = [(1, 1, 0, 16), (5, 1, 1, 2**30), (1, 0, 1, 1), (3, 0, 0, 1)]
-    flags = load_flags_subset_from_tree(
+    flags = _load_flags_subset_from_tree(
         _flags_subset(FLAGGED),
         define_flag_shape(bdf_descr, (0, 1)),
         bdf_descr,
@@ -1528,7 +1528,7 @@ def test_load_flags_subset_from_tree_auto_only_values(
     input_polarization_slice, expected_true
 ):
     from xradio.measurement_set._utils._asdm._utils._bdf.load_from_pyasdm_arr_trees import (
-        load_flags_subset_from_tree,
+        _load_flags_subset_from_tree,
     )
     from xradio.measurement_set._utils._asdm._utils._bdf.load_from_pyasdm_subset_array import (
         define_flag_shape,
@@ -1541,7 +1541,7 @@ def test_load_flags_subset_from_tree_auto_only_values(
     # rows: antennas 0-2; per row: spw 0, 1; per spw: 2 pols
     flag_words = np.zeros(12, dtype="int32")
     flag_words[[1 * 4 + 2 + 0, 2 * 4 + 2 + 1, 0 * 4 + 0 + 1]] = [16, 2**30, 1]
-    flags = load_flags_subset_from_tree(
+    flags = _load_flags_subset_from_tree(
         {"flags": {"present": True, "arr": flag_words}},
         define_flag_shape(bdf_descr, (0, 1)),
         bdf_descr,
@@ -1553,3 +1553,23 @@ def test_load_flags_subset_from_tree_auto_only_values(
     for row, pol in expected_true:
         expected[0, row, pol] = True
     np.testing.assert_array_equal(flags, expected)
+
+
+def test_load_vis_subset_auto_data_from_tree_packed_multiple_times():
+    from xradio.measurement_set._utils._asdm._utils._bdf.load_from_pyasdm_arr_trees import (
+        load_vis_subset_auto_data_from_tree,
+    )
+
+    # Packed subset: TIM ANT SPP, two times, two antennas, one spectral point.
+    auto_data = np.array([1.0, 2.0, 3.0, 4.0])
+    guessed_shape = (2, 1, 2, 1, 1, 1, 1, 2)
+    array_slice = (slice(None), slice(None), slice(None), slice(None))
+
+    visibilities = load_vis_subset_auto_data_from_tree(
+        auto_data, guessed_shape, [1], 0, array_slice
+    )
+
+    assert visibilities.shape == (2, 2, 1, 1)
+    np.testing.assert_array_equal(
+        visibilities[..., 0, 0], np.array([[1.0, 2.0], [3.0, 4.0]])
+    )

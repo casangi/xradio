@@ -23,6 +23,9 @@ from xradio.measurement_set._utils._asdm._utils._bdf import config
 from xradio.measurement_set._utils._asdm._utils._bdf.array_indexing import (
     calc_auto_cross_baseline_slices,
     find_data_components_needed,
+    is_empty_selection,
+    make_subset_time_slice,
+    make_time_bounds_from_selection,
     min_max_from_dimension_slice,
 )
 from xradio.measurement_set._utils._asdm._utils._bdf.basebands_spws import (
@@ -35,9 +38,8 @@ from xradio.measurement_set._utils._asdm._utils._bdf.flags_offsets import (
 from xradio.measurement_set._utils._asdm._utils._bdf.pyasdm_get_ndarray_load_function import (
     load_visibilities_one_spw_to_ndarray,
 )
-from xradio.measurement_set._utils._asdm._utils._bdf.shapes import (
-    add_cross_and_auto_flag_shapes,
-    full_shape_to_output_filled_flags_shape,
+from xradio.measurement_set._utils._asdm._utils._bdf.subset_flags import (
+    make_subset_empty_flags,
 )
 
 
@@ -68,31 +70,33 @@ def load_visibilities_all_subsets_from_trees(
         overall_spw_idx = baseband_spw_to_overall_spw_idx(baseband_spw_idxs, bdf_descr)
         spw_idx = overall_spw_idx
         load_spw_function = load_visibilities_one_spw_to_ndarray
-        load_spw_function_params = (
+        load_spw_function_params_base = (
             bdf_descr,
             components_to_load,
             guessed_shape,
-            array_slice,
         )
     else:
         spw_idx = None
         load_spw_function = None
-        load_spw_function_params = None
 
     vis_per_subset = []
 
     time_len = guessed_shape[0]
-    default_max = array_slice[0].stop or time_len
-    time_min, time_max = min_max_from_dimension_slice(array_slice[0], 0, default_max)
+    time_min, time_max = make_time_bounds_from_selection(array_slice)
     time_index = 0
     while bdf_reader.hasSubset():
         # TODO: move this into a generator for the continue/break logic?
-        if time_min is not None and time_index < time_min:
+        if time_index + time_len <= time_min:
             _subset = load_subset_with_get_subset(bdf_reader, {"no_components_PR52"})
-            time_index += 1
+            time_index += time_len
             continue
         elif time_max is not None and time_index >= time_max:
             break
+
+        subset_time_slice = make_subset_time_slice(
+            time_index, time_len, time_min, time_max
+        )
+        subset_array_slice = (subset_time_slice, *array_slice[1:])
 
         if load_spw_function is None and spw_idx is None:
             subset = load_subset_with_get_subset(bdf_reader, components_to_load)
@@ -103,9 +107,13 @@ def load_visibilities_all_subsets_from_trees(
                 guessed_shape,
                 baseband_spw_idxs,
                 bdf_descr,
-                array_slice,
+                subset_array_slice,
             )
         else:
+            load_spw_function_params = (
+                *load_spw_function_params_base,
+                subset_array_slice,
+            )
             ndarrays = load_subset_with_get_ndarrays(
                 bdf_reader, spw_idx, load_spw_function, load_spw_function_params
             )
@@ -115,7 +123,7 @@ def load_visibilities_all_subsets_from_trees(
 
         if vis_subset is not None:
             vis_per_subset.append(vis_subset)
-        time_index += 1
+        time_index += time_len
 
     bdf_vis = (
         np.concatenate(vis_per_subset)
@@ -197,6 +205,10 @@ def load_vis_subset_from_tree(
     cross_baseline_slice, auto_baseline_slice = calc_auto_cross_baseline_slices(
         array_slice[1], cross_baseline_len, nantennas, cross_data_present
     )
+    if is_empty_selection(cross_baseline_slice, cross_baseline_len):
+        cross_baseline_slice = None
+    if is_empty_selection(auto_baseline_slice, nantennas):
+        auto_baseline_slice = None
     vis_subset_auto = None
     if "autoData" not in subset or not subset["autoData"]["present"]:
         # Never allowed for ALMA (BDF doc) and seems so in real life
@@ -283,46 +295,58 @@ def load_vis_subset_cross_data_from_tree(
     polarization_min, polarization_max = min_max_from_dimension_slice(
         array_slice[3], 0, polarization_len
     )
-    vis_strides = []
-    for baseline_idx in np.arange(baseline_min, baseline_max):
-        if processor_type == pyasdm.enumerations.ProcessorType.CORRELATOR:
-            offset = (
-                baseline_idx * cross_offset_addition_both + cross_offset_addition_before
-            )
-            first_frequency = offset + (frequency_min * polarization_len * 2)
-            last_frequency = offset + (frequency_max * polarization_len * 2)
-            spw_vis = cross_data_arr[first_frequency:last_frequency]
-
-            spw_vis = spw_vis.reshape((int(spw_vis.size / 2), 2))
-            spw_vis = spw_vis[:, 0] + 1j * spw_vis[:, 1]
-            spw_vis /= scale_factor
-            spw_vis = spw_vis.reshape((frequency_max - frequency_min, polarization_len))
-
-        else:
-            # radiometer / spectrometer. To clarify how this is used
-            offset = int(
-                (
-                    baseline_idx * cross_offset_addition_both
+    time_len = guessed_shape[0]
+    time_min, time_max = min_max_from_dimension_slice(array_slice[0], 0, time_len)
+    cross_stride_per_time = baseline_len * cross_offset_addition_both
+    vis_times = []
+    for time_idx in np.arange(time_min, time_max):
+        vis_strides = []
+        for baseline_idx in np.arange(baseline_min, baseline_max):
+            if processor_type == pyasdm.enumerations.ProcessorType.CORRELATOR:
+                offset = (
+                    time_idx * cross_stride_per_time
+                    + baseline_idx * cross_offset_addition_both
                     + cross_offset_addition_before
                 )
-                / 2
-            )
-            first_frequency = offset + (frequency_min * polarization_len)
-            last_frequency = offset + (frequency_max * polarization_len)
-            spw_values = cross_data_arr[first_frequency:last_frequency]
-            spw_values = (
-                spw_values.reshape((frequency_max - frequency_min, polarization_len))
-                / scale_factor
-            )
-            spw_vis = spw_values
+                first_frequency = offset + (frequency_min * polarization_len * 2)
+                last_frequency = offset + (frequency_max * polarization_len * 2)
+                spw_vis = cross_data_arr[first_frequency:last_frequency]
 
-        if polarization_max - polarization_min != polarization_len:
-            spw_vis = spw_vis[..., polarization_min:polarization_max]
-        vis_strides.append(spw_vis)
+                spw_vis = spw_vis.reshape((int(spw_vis.size / 2), 2))
+                spw_vis = spw_vis[:, 0] + 1j * spw_vis[:, 1]
+                spw_vis /= scale_factor
+                spw_vis = spw_vis.reshape(
+                    (frequency_max - frequency_min, polarization_len)
+                )
 
-    vis_subset = np.stack(vis_strides)
-    vis_subset = vis_subset.reshape((1, *vis_subset.shape))
+            else:
+                # radiometer / spectrometer, real-valued data
+                offset = int(
+                    time_idx * cross_stride_per_time / 2
+                    + (
+                        baseline_idx * cross_offset_addition_both
+                        + cross_offset_addition_before
+                    )
+                    / 2
+                )
+                first_frequency = offset + (frequency_min * polarization_len)
+                last_frequency = offset + (frequency_max * polarization_len)
+                spw_values = cross_data_arr[first_frequency:last_frequency]
+                spw_values = (
+                    spw_values.reshape(
+                        (frequency_max - frequency_min, polarization_len)
+                    )
+                    / scale_factor
+                )
+                spw_vis = spw_values
 
+            if polarization_max - polarization_min != polarization_len:
+                spw_vis = spw_vis[..., polarization_min:polarization_max]
+            vis_strides.append(spw_vis)
+
+        vis_times.append(np.stack(vis_strides))
+
+    vis_subset = np.stack(vis_times)
     return vis_subset
 
 
@@ -349,6 +373,7 @@ def load_vis_subset_auto_data_from_tree(
     spw_channel_len = spw_chan_lens[overall_spw_idx]
 
     time_len = guessed_shape[0]
+    time_min, time_max = min_max_from_dimension_slice(array_slice[0], 0, time_len)
     antenna_min, antenna_max = min_max_from_dimension_slice(
         array_slice[1], 0, antenna_len
     )
@@ -358,13 +383,15 @@ def load_vis_subset_auto_data_from_tree(
     polarization_min, polarization_max = min_max_from_dimension_slice(
         array_slice[3], 0, sd_polarization_len
     )
+    auto_stride_per_time = antenna_len * auto_offset_addition_both
     vis_subset_integrations = []
-    for time_step in np.arange(1, time_len + 1):
+    for time_idx in np.arange(time_min, time_max):
         vis_auto_strides = []
         for antenna_idx in np.arange(antenna_min, antenna_max):
             auto_floats = auto_data_arr
             offset = (
-                time_step * antenna_idx * auto_offset_addition_both
+                time_idx * auto_stride_per_time
+                + antenna_idx * auto_offset_addition_both
                 + auto_offset_addition_before
             )
             first_frequency = offset + (frequency_min * sd_polarization_len)
@@ -399,12 +426,8 @@ def load_vis_subset_auto_data_from_tree(
 
         vis_subset_integrations.append(np.stack(vis_auto_strides))
 
-    if len(vis_subset_integrations) == 1:
-        vis_auto = vis_subset_integrations[0][np.newaxis, :]
-    else:
-        vis_auto = np.stack(vis_subset_integrations)
-
-    return vis_auto
+    vis_subset = np.stack(vis_subset_integrations)
+    return vis_subset
 
 
 def load_flags_all_subsets_from_trees(
@@ -417,14 +440,14 @@ def load_flags_all_subsets_from_trees(
     # Load taking pieces from the data trees of the binary components. Needed when the number
     # of SPWs per baseband, or number of channels per SPW are not uniform.
     flag_per_subset = []
-    time_min = array_slice[0].start or 0
-    time_max = array_slice[0].stop
+    time_len = guessed_shape["auto"][0]
+    time_min, time_max = make_time_bounds_from_selection(array_slice)
     time_idx = 0
     while bdf_reader.hasSubset():
         # TODO: move this into a generator for the continue/break logic?
-        if time_min is not None and time_idx < time_min:
+        if time_idx + time_len <= time_min:
             _subset = bdf_reader.getSubset(loadOnlyComponents={"no_components_PR52"})
-            time_idx += 1
+            time_idx += time_len
             continue
         if time_max is not None and time_idx >= time_max:
             break
@@ -438,19 +461,28 @@ def load_flags_all_subsets_from_trees(
             )
             return None
 
-        flag_subset = load_flags_subset_from_tree(
-            subset, guessed_shape, bdf_descr, baseband_spw_idxs, array_slice
+        subset_time_slice = make_subset_time_slice(
+            time_idx, time_len, time_min, time_max
+        )
+        flag_subset = _load_flags_subset_from_tree(
+            subset,
+            guessed_shape,
+            bdf_descr,
+            baseband_spw_idxs,
+            (subset_time_slice, *array_slice[1:]),
         )
         flag_per_subset.append(flag_subset)
 
-        time_idx += 1
+        time_idx += time_len
 
-    bdf_flag = np.concatenate(flag_per_subset)
+    bdf_flag = (
+        np.concatenate(flag_per_subset) if flag_per_subset else np.zeros((), "bool")
+    )
 
     return bdf_flag
 
 
-def load_flags_subset_from_tree(
+def _load_flags_subset_from_tree(
     subset: dict,
     guessed_shape: dict[str, tuple[int, ...]],
     bdf_descr: dict,
@@ -484,10 +516,7 @@ def load_flags_subset_from_tree(
             array_slice,
         )
     else:
-        shape = add_cross_and_auto_flag_shapes(guessed_shape)
-        flag_subset = np.full(
-            full_shape_to_output_filled_flags_shape(shape), False, dtype="bool"
-        )[:, array_slice[1], array_slice[3]]
+        flag_subset = make_subset_empty_flags(guessed_shape, array_slice)
 
     return flag_subset
 
@@ -527,7 +556,7 @@ def load_flags_subset_cross_and_auto_blocks_from_tree(
     polarization_min, polarization_max = min_max_from_dimension_slice(
         array_slice[3], 0, polarization_len
     )
-    for time_idx in np.arange(1, time_len + 1):
+    for time_idx in np.arange(time_len):
         flag_strides = []
 
         auto_offset_addition_before = offset_additions["auto"]["before"]
@@ -548,7 +577,8 @@ def load_flags_subset_cross_and_auto_blocks_from_tree(
             )
             for baseline_idx in np.arange(baseline_min, baseline_max):
                 offset = (
-                    time_idx * baseline_idx * cross_offset_addition_both
+                    time_idx * baseline_len * cross_offset_addition_both
+                    + baseline_idx * cross_offset_addition_both
                     + cross_offset_addition_before
                 )
                 # notice: forgetting the int details (BinaryDataFlags enum)
@@ -560,7 +590,14 @@ def load_flags_subset_cross_and_auto_blocks_from_tree(
 
                 flag_strides.append(stride)
 
-        total_cross_offset = time_idx * baseline_len * cross_offset_addition_both
+        total_cross_offset = (
+            time_idx
+            * (
+                baseline_len * cross_offset_addition_both
+                + antenna_len * auto_offset_addition_both
+            )
+            + baseline_len * cross_offset_addition_both
+        )
 
         for antenna_idx in np.arange(antenna_min, antenna_max):
             offset = total_cross_offset + (

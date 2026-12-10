@@ -17,6 +17,7 @@ from xradio._utils.logging import xradio_logger
 from xradio.measurement_set._utils._asdm._utils._bdf.array_indexing import (
     calc_auto_cross_baseline_slices,
     find_data_components_needed,
+    is_empty_selection,
 )
 from xradio.measurement_set._utils._asdm._utils._bdf.shapes import (
     add_cross_and_auto_flag_shapes,
@@ -80,6 +81,10 @@ def _load_vis_subset(
     cross_baseline_slice, auto_baseline_slice = calc_auto_cross_baseline_slices(
         array_slice[1], cross_baseline_len, nantennas, cross_data_present
     )
+    if is_empty_selection(cross_baseline_slice, cross_baseline_len):
+        cross_baseline_slice = None
+    if is_empty_selection(auto_baseline_slice, nantennas):
+        auto_baseline_slice = None
 
     if auto_data_present:
         if auto_baseline_slice is not None:

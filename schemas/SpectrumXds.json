@@ -57,7 +57,7 @@
           ],
           "name": "scale",
           "default": "utc",
-          "docstring": "Astropy time scales, see :py:class:`~xradio.measurement_set.schema.TimeArray` "
+          "docstring": "Astropy time scales, see :py:class:`~xradio.schema.measures.TimeArray` "
         },
         {
           "$class": "AttrSchemaRef",
@@ -70,14 +70,14 @@
           ],
           "name": "format",
           "default": "unix",
-          "docstring": "Astropy format, see :py:class:`~xradio.measurement_set.schema.TimeArray`"
+          "docstring": "Astropy format, see :py:class:`~xradio.schema.measures.TimeArray`"
         },
         {
           "$class": "AttrSchemaRef",
           "type": "dataarray",
           "array_schema": {
             "$class": "ArraySchema",
-            "schema_name": "xradio.measurement_set.schema.QuantityInSecondsArray",
+            "schema_name": "xradio.schema.measures.QuantityInSecondsArray",
             "dimensions": [
               []
             ],
@@ -113,8 +113,8 @@
           "docstring": "The nominal sampling interval (ms v2). Units of seconds. "
         }
       ],
-      "class_docstring": "Data model of the main dataset time axis. See also :py:class:`~xradio.measurement_set.schema.TimeArray`.",
-      "data_docstring": "Time, expressed in seconds since the epoch (see ``scale`` &\n``format``), see also see :py:class:`~xradio.measurement_set.schema.TimeArray`.",
+      "class_docstring": "Data model of the main dataset time axis. See also :py:class:`~xradio.schema.measures.TimeArray`.",
+      "data_docstring": "Time, expressed in seconds since the epoch (see ``scale`` &\n``format``), see also see :py:class:`~xradio.schema.measures.TimeArray`.",
       "name": "time",
       "optional": false,
       "docstring": "The time coordinate is the mid-point of the nominal sampling interval, as\nspeciﬁed in the ``ms_v4.time.attrs['integration_time']`` (ms v2 interval)."
@@ -163,87 +163,58 @@
         {
           "$class": "AttrSchemaRef",
           "type": "str",
-          "name": "spectral_window_name",
-          "docstring": "Name associated with spectral window. "
-        },
-        {
-          "$class": "AttrSchemaRef",
-          "type": "list[str]",
-          "name": "spectral_window_intents",
-          "docstring": "An intent string that identifies the intention of the spectral window, for example\ncontinuum, spectral line, etc. See :ref:`spw intents` for possible values. "
+          "literal": [
+            "spectral_coord"
+          ],
+          "name": "type",
+          "default": "spectral_coord",
+          "docstring": "Coordinate type. Should be ``\"spectral_coord\"``. "
         },
         {
           "$class": "AttrSchemaRef",
           "type": "str",
           "optional": true,
-          "name": "frequency_group_name",
-          "docstring": "Name associated with frequency group - needed for multi-band VLBI fringe-fitting."
+          "name": "long_name",
+          "default": "Frequency",
+          "docstring": "Long-form name to use for axis"
+        },
+        {
+          "$class": "AttrSchemaRef",
+          "type": "str",
+          "literal": [
+            "Hz"
+          ],
+          "name": "units",
+          "default": "Hz",
+          "docstring": "Units to associate with axis"
+        },
+        {
+          "$class": "AttrSchemaRef",
+          "type": "str",
+          "literal": [
+            "REST",
+            "BARY",
+            "TOPO",
+            "GALACTO",
+            "LGROUP",
+            "CMB",
+            "gcrs",
+            "icrs",
+            "hcrs",
+            "lsrk",
+            "lsrd",
+            "lsr"
+          ],
+          "name": "observer",
+          "default": "icrs",
+          "docstring": "Astropy velocity reference frames (see :external:ref:`astropy-spectralcoord`).\nNote that Astropy does not use the name\n'topo' (telescope centric) velocity frame, rather it assumes if no velocity\nframe is given that this is the default."
         },
         {
           "$class": "AttrSchemaRef",
           "type": "dataarray",
           "array_schema": {
             "$class": "ArraySchema",
-            "schema_name": "xradio.measurement_set.schema.SpectralCoordArray",
-            "dimensions": [
-              []
-            ],
-            "dtypes": [
-              "<f8"
-            ],
-            "coordinates": [],
-            "attributes": [
-              {
-                "$class": "AttrSchemaRef",
-                "type": "str",
-                "literal": [
-                  "Hz"
-                ],
-                "name": "units",
-                "default": "Hz",
-                "docstring": null
-              },
-              {
-                "$class": "AttrSchemaRef",
-                "type": "str",
-                "literal": [
-                  "REST",
-                  "BARY",
-                  "TOPO",
-                  "gcrs",
-                  "icrs",
-                  "hcrs",
-                  "lsrk",
-                  "lsrd",
-                  "lsr"
-                ],
-                "name": "observer",
-                "default": "icrs",
-                "docstring": "Capitalized reference observers are from casacore. TOPO implies creating astropy earth_location.\nAstropy velocity reference frames are lowercase. Note that Astropy does not use the name 'TOPO' (telescope centric)\nrather it assumes if no velocity frame is given that this is the default.\n\nWhen converting from MSv2 and casacore frequency frames, the following translations from casacore to astropy\nframe names are applied: GEO=>gcrs, LSRK=>lsrk, LSRD=>lsrd"
-              },
-              {
-                "$class": "AttrSchemaRef",
-                "type": "str",
-                "literal": [
-                  "spectral_coord"
-                ],
-                "name": "type",
-                "default": "spectral_coord",
-                "docstring": null
-              }
-            ],
-            "class_docstring": "Measures array for data variables and attributes that are spectral coordinates.",
-            "data_docstring": null
-          },
-          "name": "reference_frequency",
-          "docstring": "A frequency representative of the spectral window, usually the sky\nfrequency corresponding to the DC edge of the baseband. Used by the calibration\nsystem if a ﬁxed scaling frequency is required or in algorithms to identify the\nobserving band. "
-        },
-        {
-          "$class": "AttrSchemaRef",
-          "type": "dataarray",
-          "array_schema": {
-            "$class": "ArraySchema",
-            "schema_name": "xradio.measurement_set.schema.QuantityInHertzArray",
+            "schema_name": "xradio.schema.measures.QuantityInHertzArray",
             "dimensions": [
               []
             ],
@@ -280,10 +251,91 @@
         },
         {
           "$class": "AttrSchemaRef",
+          "type": "str",
+          "name": "spectral_window_name",
+          "docstring": "Name associated with spectral window. "
+        },
+        {
+          "$class": "AttrSchemaRef",
+          "type": "list[str]",
+          "name": "spectral_window_intents",
+          "docstring": "An intent string that identifies the intention of the spectral window, for example\ncontinuum, spectral line, etc. See :ref:`spw intents` for possible values. "
+        },
+        {
+          "$class": "AttrSchemaRef",
+          "type": "str",
+          "optional": true,
+          "name": "frequency_group_name",
+          "docstring": "Name associated with frequency group - needed for multi-band VLBI fringe-fitting."
+        },
+        {
+          "$class": "AttrSchemaRef",
           "type": "dataarray",
           "array_schema": {
             "$class": "ArraySchema",
-            "schema_name": "xradio.measurement_set.schema.DopplerArray",
+            "schema_name": "xradio.schema.measures.SpectralCoordArray",
+            "dimensions": [
+              []
+            ],
+            "dtypes": [
+              "<f8"
+            ],
+            "coordinates": [],
+            "attributes": [
+              {
+                "$class": "AttrSchemaRef",
+                "type": "str",
+                "literal": [
+                  "Hz"
+                ],
+                "name": "units",
+                "default": "Hz",
+                "docstring": null
+              },
+              {
+                "$class": "AttrSchemaRef",
+                "type": "str",
+                "literal": [
+                  "REST",
+                  "BARY",
+                  "TOPO",
+                  "GALACTO",
+                  "LGROUP",
+                  "CMB",
+                  "gcrs",
+                  "icrs",
+                  "hcrs",
+                  "lsrk",
+                  "lsrd",
+                  "lsr"
+                ],
+                "name": "observer",
+                "default": "icrs",
+                "docstring": "Capitalized reference observers are from casacore. TOPO implies creating astropy earth_location.\nAstropy velocity reference frames are lowercase. Note that Astropy does not use the name 'TOPO' (telescope centric)\nrather it assumes if no velocity frame is given that this is the default.\n\nWhen converting from MSv2 and casacore frequency frames, the following translations from casacore to astropy\nframe names are applied: GEO=>gcrs, LSRK=>lsrk, LSRD=>lsrd. The other casacore frames (REST, BARY, TOPO,\nGALACTO, LGROUP, CMB) are not translated and keep their casacore name. The astropy frames icrs, hcrs and\nlsr are not translated to casacore frames (astropy's lsr uses a different solar motion than casacore's LSRK)."
+              },
+              {
+                "$class": "AttrSchemaRef",
+                "type": "str",
+                "literal": [
+                  "spectral_coord"
+                ],
+                "name": "type",
+                "default": "spectral_coord",
+                "docstring": null
+              }
+            ],
+            "class_docstring": "Measures array for data variables and attributes that are spectral coordinates.",
+            "data_docstring": null
+          },
+          "name": "reference_frequency",
+          "docstring": "A frequency representative of the spectral window, usually the sky\nfrequency corresponding to the DC edge of the baseband. Used by the calibration\nsystem if a ﬁxed scaling frequency is required or in algorithms to identify the\nobserving band. "
+        },
+        {
+          "$class": "AttrSchemaRef",
+          "type": "dataarray",
+          "array_schema": {
+            "$class": "ArraySchema",
+            "schema_name": "xradio.schema.measures.DopplerArray",
             "dimensions": [
               []
             ],
@@ -337,52 +389,6 @@
           "optional": true,
           "name": "doppler",
           "docstring": "Doppler tracking information "
-        },
-        {
-          "$class": "AttrSchemaRef",
-          "type": "str",
-          "literal": [
-            "spectral_coord"
-          ],
-          "name": "type",
-          "default": "spectral_coord",
-          "docstring": "Coordinate type. Should be ``\"spectral_coord\"``. "
-        },
-        {
-          "$class": "AttrSchemaRef",
-          "type": "str",
-          "optional": true,
-          "name": "long_name",
-          "default": "Frequency",
-          "docstring": "Long-form name to use for axis"
-        },
-        {
-          "$class": "AttrSchemaRef",
-          "type": "str",
-          "literal": [
-            "Hz"
-          ],
-          "name": "units",
-          "default": "Hz",
-          "docstring": "Units to associate with axis"
-        },
-        {
-          "$class": "AttrSchemaRef",
-          "type": "str",
-          "literal": [
-            "REST",
-            "BARY",
-            "TOPO",
-            "gcrs",
-            "icrs",
-            "hcrs",
-            "lsrk",
-            "lsrd",
-            "lsr"
-          ],
-          "name": "observer",
-          "default": "icrs",
-          "docstring": "Astropy velocity reference frames (see :external:ref:`astropy-spectralcoord`).\nNote that Astropy does not use the name\n'topo' (telescope centric) velocity frame, rather it assumes if no velocity\nframe is given that this is the default."
         }
       ],
       "class_docstring": "Frequency coordinate in the main dataset.",
@@ -393,7 +399,7 @@
     },
     {
       "$class": "ArraySchemaRef",
-      "schema_name": "xradio.measurement_set.schema.PolarizationArray",
+      "schema_name": "xradio.schema.measures.PolarizationArray",
       "dimensions": [
         [
           "polarization"
@@ -506,9 +512,9 @@
         ]
       ],
       "dtypes": [
-        "<f2",
+        "<f8",
         "<f4",
-        "<f8"
+        "<f2"
       ],
       "coordinates": [
         {
@@ -558,7 +564,7 @@
               ],
               "name": "scale",
               "default": "utc",
-              "docstring": "Astropy time scales, see :py:class:`~xradio.measurement_set.schema.TimeArray` "
+              "docstring": "Astropy time scales, see :py:class:`~xradio.schema.measures.TimeArray` "
             },
             {
               "$class": "AttrSchemaRef",
@@ -571,14 +577,14 @@
               ],
               "name": "format",
               "default": "unix",
-              "docstring": "Astropy format, see :py:class:`~xradio.measurement_set.schema.TimeArray`"
+              "docstring": "Astropy format, see :py:class:`~xradio.schema.measures.TimeArray`"
             },
             {
               "$class": "AttrSchemaRef",
               "type": "dataarray",
               "array_schema": {
                 "$class": "ArraySchema",
-                "schema_name": "xradio.measurement_set.schema.QuantityInSecondsArray",
+                "schema_name": "xradio.schema.measures.QuantityInSecondsArray",
                 "dimensions": [
                   []
                 ],
@@ -614,8 +620,8 @@
               "docstring": "The nominal sampling interval (ms v2). Units of seconds. "
             }
           ],
-          "class_docstring": "Data model of the main dataset time axis. See also :py:class:`~xradio.measurement_set.schema.TimeArray`.",
-          "data_docstring": "Time, expressed in seconds since the epoch (see ``scale`` &\n``format``), see also see :py:class:`~xradio.measurement_set.schema.TimeArray`.",
+          "class_docstring": "Data model of the main dataset time axis. See also :py:class:`~xradio.schema.measures.TimeArray`.",
+          "data_docstring": "Time, expressed in seconds since the epoch (see ``scale`` &\n``format``), see also see :py:class:`~xradio.schema.measures.TimeArray`.",
           "name": "time",
           "optional": false
         },
@@ -662,87 +668,58 @@
             {
               "$class": "AttrSchemaRef",
               "type": "str",
-              "name": "spectral_window_name",
-              "docstring": "Name associated with spectral window. "
-            },
-            {
-              "$class": "AttrSchemaRef",
-              "type": "list[str]",
-              "name": "spectral_window_intents",
-              "docstring": "An intent string that identifies the intention of the spectral window, for example\ncontinuum, spectral line, etc. See :ref:`spw intents` for possible values. "
+              "literal": [
+                "spectral_coord"
+              ],
+              "name": "type",
+              "default": "spectral_coord",
+              "docstring": "Coordinate type. Should be ``\"spectral_coord\"``. "
             },
             {
               "$class": "AttrSchemaRef",
               "type": "str",
               "optional": true,
-              "name": "frequency_group_name",
-              "docstring": "Name associated with frequency group - needed for multi-band VLBI fringe-fitting."
+              "name": "long_name",
+              "default": "Frequency",
+              "docstring": "Long-form name to use for axis"
+            },
+            {
+              "$class": "AttrSchemaRef",
+              "type": "str",
+              "literal": [
+                "Hz"
+              ],
+              "name": "units",
+              "default": "Hz",
+              "docstring": "Units to associate with axis"
+            },
+            {
+              "$class": "AttrSchemaRef",
+              "type": "str",
+              "literal": [
+                "REST",
+                "BARY",
+                "TOPO",
+                "GALACTO",
+                "LGROUP",
+                "CMB",
+                "gcrs",
+                "icrs",
+                "hcrs",
+                "lsrk",
+                "lsrd",
+                "lsr"
+              ],
+              "name": "observer",
+              "default": "icrs",
+              "docstring": "Astropy velocity reference frames (see :external:ref:`astropy-spectralcoord`).\nNote that Astropy does not use the name\n'topo' (telescope centric) velocity frame, rather it assumes if no velocity\nframe is given that this is the default."
             },
             {
               "$class": "AttrSchemaRef",
               "type": "dataarray",
               "array_schema": {
                 "$class": "ArraySchema",
-                "schema_name": "xradio.measurement_set.schema.SpectralCoordArray",
-                "dimensions": [
-                  []
-                ],
-                "dtypes": [
-                  "<f8"
-                ],
-                "coordinates": [],
-                "attributes": [
-                  {
-                    "$class": "AttrSchemaRef",
-                    "type": "str",
-                    "literal": [
-                      "Hz"
-                    ],
-                    "name": "units",
-                    "default": "Hz",
-                    "docstring": null
-                  },
-                  {
-                    "$class": "AttrSchemaRef",
-                    "type": "str",
-                    "literal": [
-                      "REST",
-                      "BARY",
-                      "TOPO",
-                      "gcrs",
-                      "icrs",
-                      "hcrs",
-                      "lsrk",
-                      "lsrd",
-                      "lsr"
-                    ],
-                    "name": "observer",
-                    "default": "icrs",
-                    "docstring": "Capitalized reference observers are from casacore. TOPO implies creating astropy earth_location.\nAstropy velocity reference frames are lowercase. Note that Astropy does not use the name 'TOPO' (telescope centric)\nrather it assumes if no velocity frame is given that this is the default.\n\nWhen converting from MSv2 and casacore frequency frames, the following translations from casacore to astropy\nframe names are applied: GEO=>gcrs, LSRK=>lsrk, LSRD=>lsrd"
-                  },
-                  {
-                    "$class": "AttrSchemaRef",
-                    "type": "str",
-                    "literal": [
-                      "spectral_coord"
-                    ],
-                    "name": "type",
-                    "default": "spectral_coord",
-                    "docstring": null
-                  }
-                ],
-                "class_docstring": "Measures array for data variables and attributes that are spectral coordinates.",
-                "data_docstring": null
-              },
-              "name": "reference_frequency",
-              "docstring": "A frequency representative of the spectral window, usually the sky\nfrequency corresponding to the DC edge of the baseband. Used by the calibration\nsystem if a ﬁxed scaling frequency is required or in algorithms to identify the\nobserving band. "
-            },
-            {
-              "$class": "AttrSchemaRef",
-              "type": "dataarray",
-              "array_schema": {
-                "$class": "ArraySchema",
-                "schema_name": "xradio.measurement_set.schema.QuantityInHertzArray",
+                "schema_name": "xradio.schema.measures.QuantityInHertzArray",
                 "dimensions": [
                   []
                 ],
@@ -779,10 +756,91 @@
             },
             {
               "$class": "AttrSchemaRef",
+              "type": "str",
+              "name": "spectral_window_name",
+              "docstring": "Name associated with spectral window. "
+            },
+            {
+              "$class": "AttrSchemaRef",
+              "type": "list[str]",
+              "name": "spectral_window_intents",
+              "docstring": "An intent string that identifies the intention of the spectral window, for example\ncontinuum, spectral line, etc. See :ref:`spw intents` for possible values. "
+            },
+            {
+              "$class": "AttrSchemaRef",
+              "type": "str",
+              "optional": true,
+              "name": "frequency_group_name",
+              "docstring": "Name associated with frequency group - needed for multi-band VLBI fringe-fitting."
+            },
+            {
+              "$class": "AttrSchemaRef",
               "type": "dataarray",
               "array_schema": {
                 "$class": "ArraySchema",
-                "schema_name": "xradio.measurement_set.schema.DopplerArray",
+                "schema_name": "xradio.schema.measures.SpectralCoordArray",
+                "dimensions": [
+                  []
+                ],
+                "dtypes": [
+                  "<f8"
+                ],
+                "coordinates": [],
+                "attributes": [
+                  {
+                    "$class": "AttrSchemaRef",
+                    "type": "str",
+                    "literal": [
+                      "Hz"
+                    ],
+                    "name": "units",
+                    "default": "Hz",
+                    "docstring": null
+                  },
+                  {
+                    "$class": "AttrSchemaRef",
+                    "type": "str",
+                    "literal": [
+                      "REST",
+                      "BARY",
+                      "TOPO",
+                      "GALACTO",
+                      "LGROUP",
+                      "CMB",
+                      "gcrs",
+                      "icrs",
+                      "hcrs",
+                      "lsrk",
+                      "lsrd",
+                      "lsr"
+                    ],
+                    "name": "observer",
+                    "default": "icrs",
+                    "docstring": "Capitalized reference observers are from casacore. TOPO implies creating astropy earth_location.\nAstropy velocity reference frames are lowercase. Note that Astropy does not use the name 'TOPO' (telescope centric)\nrather it assumes if no velocity frame is given that this is the default.\n\nWhen converting from MSv2 and casacore frequency frames, the following translations from casacore to astropy\nframe names are applied: GEO=>gcrs, LSRK=>lsrk, LSRD=>lsrd. The other casacore frames (REST, BARY, TOPO,\nGALACTO, LGROUP, CMB) are not translated and keep their casacore name. The astropy frames icrs, hcrs and\nlsr are not translated to casacore frames (astropy's lsr uses a different solar motion than casacore's LSRK)."
+                  },
+                  {
+                    "$class": "AttrSchemaRef",
+                    "type": "str",
+                    "literal": [
+                      "spectral_coord"
+                    ],
+                    "name": "type",
+                    "default": "spectral_coord",
+                    "docstring": null
+                  }
+                ],
+                "class_docstring": "Measures array for data variables and attributes that are spectral coordinates.",
+                "data_docstring": null
+              },
+              "name": "reference_frequency",
+              "docstring": "A frequency representative of the spectral window, usually the sky\nfrequency corresponding to the DC edge of the baseband. Used by the calibration\nsystem if a ﬁxed scaling frequency is required or in algorithms to identify the\nobserving band. "
+            },
+            {
+              "$class": "AttrSchemaRef",
+              "type": "dataarray",
+              "array_schema": {
+                "$class": "ArraySchema",
+                "schema_name": "xradio.schema.measures.DopplerArray",
                 "dimensions": [
                   []
                 ],
@@ -836,52 +894,6 @@
               "optional": true,
               "name": "doppler",
               "docstring": "Doppler tracking information "
-            },
-            {
-              "$class": "AttrSchemaRef",
-              "type": "str",
-              "literal": [
-                "spectral_coord"
-              ],
-              "name": "type",
-              "default": "spectral_coord",
-              "docstring": "Coordinate type. Should be ``\"spectral_coord\"``. "
-            },
-            {
-              "$class": "AttrSchemaRef",
-              "type": "str",
-              "optional": true,
-              "name": "long_name",
-              "default": "Frequency",
-              "docstring": "Long-form name to use for axis"
-            },
-            {
-              "$class": "AttrSchemaRef",
-              "type": "str",
-              "literal": [
-                "Hz"
-              ],
-              "name": "units",
-              "default": "Hz",
-              "docstring": "Units to associate with axis"
-            },
-            {
-              "$class": "AttrSchemaRef",
-              "type": "str",
-              "literal": [
-                "REST",
-                "BARY",
-                "TOPO",
-                "gcrs",
-                "icrs",
-                "hcrs",
-                "lsrk",
-                "lsrd",
-                "lsr"
-              ],
-              "name": "observer",
-              "default": "icrs",
-              "docstring": "Astropy velocity reference frames (see :external:ref:`astropy-spectralcoord`).\nNote that Astropy does not use the name\n'topo' (telescope centric) velocity frame, rather it assumes if no velocity\nframe is given that this is the default."
             }
           ],
           "class_docstring": "Frequency coordinate in the main dataset.",
@@ -891,7 +903,7 @@
         },
         {
           "$class": "ArraySchemaRef",
-          "schema_name": "xradio.measurement_set.schema.PolarizationArray",
+          "schema_name": "xradio.schema.measures.PolarizationArray",
           "dimensions": [
             [
               "polarization"
@@ -1006,7 +1018,7 @@
               ],
               "name": "scale",
               "default": "utc",
-              "docstring": "Astropy time scales, see :py:class:`~xradio.measurement_set.schema.TimeArray` "
+              "docstring": "Astropy time scales, see :py:class:`~xradio.schema.measures.TimeArray` "
             },
             {
               "$class": "AttrSchemaRef",
@@ -1019,14 +1031,14 @@
               ],
               "name": "format",
               "default": "unix",
-              "docstring": "Astropy format, see :py:class:`~xradio.measurement_set.schema.TimeArray`"
+              "docstring": "Astropy format, see :py:class:`~xradio.schema.measures.TimeArray`"
             },
             {
               "$class": "AttrSchemaRef",
               "type": "dataarray",
               "array_schema": {
                 "$class": "ArraySchema",
-                "schema_name": "xradio.measurement_set.schema.QuantityInSecondsArray",
+                "schema_name": "xradio.schema.measures.QuantityInSecondsArray",
                 "dimensions": [
                   []
                 ],
@@ -1062,8 +1074,8 @@
               "docstring": "The nominal sampling interval (ms v2). Units of seconds. "
             }
           ],
-          "class_docstring": "Data model of the main dataset time axis. See also :py:class:`~xradio.measurement_set.schema.TimeArray`.",
-          "data_docstring": "Time, expressed in seconds since the epoch (see ``scale`` &\n``format``), see also see :py:class:`~xradio.measurement_set.schema.TimeArray`.",
+          "class_docstring": "Data model of the main dataset time axis. See also :py:class:`~xradio.schema.measures.TimeArray`.",
+          "data_docstring": "Time, expressed in seconds since the epoch (see ``scale`` &\n``format``), see also see :py:class:`~xradio.schema.measures.TimeArray`.",
           "name": "time",
           "optional": false
         },
@@ -1138,87 +1150,58 @@
             {
               "$class": "AttrSchemaRef",
               "type": "str",
-              "name": "spectral_window_name",
-              "docstring": "Name associated with spectral window. "
-            },
-            {
-              "$class": "AttrSchemaRef",
-              "type": "list[str]",
-              "name": "spectral_window_intents",
-              "docstring": "An intent string that identifies the intention of the spectral window, for example\ncontinuum, spectral line, etc. See :ref:`spw intents` for possible values. "
+              "literal": [
+                "spectral_coord"
+              ],
+              "name": "type",
+              "default": "spectral_coord",
+              "docstring": "Coordinate type. Should be ``\"spectral_coord\"``. "
             },
             {
               "$class": "AttrSchemaRef",
               "type": "str",
               "optional": true,
-              "name": "frequency_group_name",
-              "docstring": "Name associated with frequency group - needed for multi-band VLBI fringe-fitting."
+              "name": "long_name",
+              "default": "Frequency",
+              "docstring": "Long-form name to use for axis"
+            },
+            {
+              "$class": "AttrSchemaRef",
+              "type": "str",
+              "literal": [
+                "Hz"
+              ],
+              "name": "units",
+              "default": "Hz",
+              "docstring": "Units to associate with axis"
+            },
+            {
+              "$class": "AttrSchemaRef",
+              "type": "str",
+              "literal": [
+                "REST",
+                "BARY",
+                "TOPO",
+                "GALACTO",
+                "LGROUP",
+                "CMB",
+                "gcrs",
+                "icrs",
+                "hcrs",
+                "lsrk",
+                "lsrd",
+                "lsr"
+              ],
+              "name": "observer",
+              "default": "icrs",
+              "docstring": "Astropy velocity reference frames (see :external:ref:`astropy-spectralcoord`).\nNote that Astropy does not use the name\n'topo' (telescope centric) velocity frame, rather it assumes if no velocity\nframe is given that this is the default."
             },
             {
               "$class": "AttrSchemaRef",
               "type": "dataarray",
               "array_schema": {
                 "$class": "ArraySchema",
-                "schema_name": "xradio.measurement_set.schema.SpectralCoordArray",
-                "dimensions": [
-                  []
-                ],
-                "dtypes": [
-                  "<f8"
-                ],
-                "coordinates": [],
-                "attributes": [
-                  {
-                    "$class": "AttrSchemaRef",
-                    "type": "str",
-                    "literal": [
-                      "Hz"
-                    ],
-                    "name": "units",
-                    "default": "Hz",
-                    "docstring": null
-                  },
-                  {
-                    "$class": "AttrSchemaRef",
-                    "type": "str",
-                    "literal": [
-                      "REST",
-                      "BARY",
-                      "TOPO",
-                      "gcrs",
-                      "icrs",
-                      "hcrs",
-                      "lsrk",
-                      "lsrd",
-                      "lsr"
-                    ],
-                    "name": "observer",
-                    "default": "icrs",
-                    "docstring": "Capitalized reference observers are from casacore. TOPO implies creating astropy earth_location.\nAstropy velocity reference frames are lowercase. Note that Astropy does not use the name 'TOPO' (telescope centric)\nrather it assumes if no velocity frame is given that this is the default.\n\nWhen converting from MSv2 and casacore frequency frames, the following translations from casacore to astropy\nframe names are applied: GEO=>gcrs, LSRK=>lsrk, LSRD=>lsrd"
-                  },
-                  {
-                    "$class": "AttrSchemaRef",
-                    "type": "str",
-                    "literal": [
-                      "spectral_coord"
-                    ],
-                    "name": "type",
-                    "default": "spectral_coord",
-                    "docstring": null
-                  }
-                ],
-                "class_docstring": "Measures array for data variables and attributes that are spectral coordinates.",
-                "data_docstring": null
-              },
-              "name": "reference_frequency",
-              "docstring": "A frequency representative of the spectral window, usually the sky\nfrequency corresponding to the DC edge of the baseband. Used by the calibration\nsystem if a ﬁxed scaling frequency is required or in algorithms to identify the\nobserving band. "
-            },
-            {
-              "$class": "AttrSchemaRef",
-              "type": "dataarray",
-              "array_schema": {
-                "$class": "ArraySchema",
-                "schema_name": "xradio.measurement_set.schema.QuantityInHertzArray",
+                "schema_name": "xradio.schema.measures.QuantityInHertzArray",
                 "dimensions": [
                   []
                 ],
@@ -1255,10 +1238,91 @@
             },
             {
               "$class": "AttrSchemaRef",
+              "type": "str",
+              "name": "spectral_window_name",
+              "docstring": "Name associated with spectral window. "
+            },
+            {
+              "$class": "AttrSchemaRef",
+              "type": "list[str]",
+              "name": "spectral_window_intents",
+              "docstring": "An intent string that identifies the intention of the spectral window, for example\ncontinuum, spectral line, etc. See :ref:`spw intents` for possible values. "
+            },
+            {
+              "$class": "AttrSchemaRef",
+              "type": "str",
+              "optional": true,
+              "name": "frequency_group_name",
+              "docstring": "Name associated with frequency group - needed for multi-band VLBI fringe-fitting."
+            },
+            {
+              "$class": "AttrSchemaRef",
               "type": "dataarray",
               "array_schema": {
                 "$class": "ArraySchema",
-                "schema_name": "xradio.measurement_set.schema.DopplerArray",
+                "schema_name": "xradio.schema.measures.SpectralCoordArray",
+                "dimensions": [
+                  []
+                ],
+                "dtypes": [
+                  "<f8"
+                ],
+                "coordinates": [],
+                "attributes": [
+                  {
+                    "$class": "AttrSchemaRef",
+                    "type": "str",
+                    "literal": [
+                      "Hz"
+                    ],
+                    "name": "units",
+                    "default": "Hz",
+                    "docstring": null
+                  },
+                  {
+                    "$class": "AttrSchemaRef",
+                    "type": "str",
+                    "literal": [
+                      "REST",
+                      "BARY",
+                      "TOPO",
+                      "GALACTO",
+                      "LGROUP",
+                      "CMB",
+                      "gcrs",
+                      "icrs",
+                      "hcrs",
+                      "lsrk",
+                      "lsrd",
+                      "lsr"
+                    ],
+                    "name": "observer",
+                    "default": "icrs",
+                    "docstring": "Capitalized reference observers are from casacore. TOPO implies creating astropy earth_location.\nAstropy velocity reference frames are lowercase. Note that Astropy does not use the name 'TOPO' (telescope centric)\nrather it assumes if no velocity frame is given that this is the default.\n\nWhen converting from MSv2 and casacore frequency frames, the following translations from casacore to astropy\nframe names are applied: GEO=>gcrs, LSRK=>lsrk, LSRD=>lsrd. The other casacore frames (REST, BARY, TOPO,\nGALACTO, LGROUP, CMB) are not translated and keep their casacore name. The astropy frames icrs, hcrs and\nlsr are not translated to casacore frames (astropy's lsr uses a different solar motion than casacore's LSRK)."
+                  },
+                  {
+                    "$class": "AttrSchemaRef",
+                    "type": "str",
+                    "literal": [
+                      "spectral_coord"
+                    ],
+                    "name": "type",
+                    "default": "spectral_coord",
+                    "docstring": null
+                  }
+                ],
+                "class_docstring": "Measures array for data variables and attributes that are spectral coordinates.",
+                "data_docstring": null
+              },
+              "name": "reference_frequency",
+              "docstring": "A frequency representative of the spectral window, usually the sky\nfrequency corresponding to the DC edge of the baseband. Used by the calibration\nsystem if a ﬁxed scaling frequency is required or in algorithms to identify the\nobserving band. "
+            },
+            {
+              "$class": "AttrSchemaRef",
+              "type": "dataarray",
+              "array_schema": {
+                "$class": "ArraySchema",
+                "schema_name": "xradio.schema.measures.DopplerArray",
                 "dimensions": [
                   []
                 ],
@@ -1312,52 +1376,6 @@
               "optional": true,
               "name": "doppler",
               "docstring": "Doppler tracking information "
-            },
-            {
-              "$class": "AttrSchemaRef",
-              "type": "str",
-              "literal": [
-                "spectral_coord"
-              ],
-              "name": "type",
-              "default": "spectral_coord",
-              "docstring": "Coordinate type. Should be ``\"spectral_coord\"``. "
-            },
-            {
-              "$class": "AttrSchemaRef",
-              "type": "str",
-              "optional": true,
-              "name": "long_name",
-              "default": "Frequency",
-              "docstring": "Long-form name to use for axis"
-            },
-            {
-              "$class": "AttrSchemaRef",
-              "type": "str",
-              "literal": [
-                "Hz"
-              ],
-              "name": "units",
-              "default": "Hz",
-              "docstring": "Units to associate with axis"
-            },
-            {
-              "$class": "AttrSchemaRef",
-              "type": "str",
-              "literal": [
-                "REST",
-                "BARY",
-                "TOPO",
-                "gcrs",
-                "icrs",
-                "hcrs",
-                "lsrk",
-                "lsrd",
-                "lsr"
-              ],
-              "name": "observer",
-              "default": "icrs",
-              "docstring": "Astropy velocity reference frames (see :external:ref:`astropy-spectralcoord`).\nNote that Astropy does not use the name\n'topo' (telescope centric) velocity frame, rather it assumes if no velocity\nframe is given that this is the default."
             }
           ],
           "class_docstring": "Frequency coordinate in the main dataset.",
@@ -1367,7 +1385,7 @@
         },
         {
           "$class": "ArraySchemaRef",
-          "schema_name": "xradio.measurement_set.schema.PolarizationArray",
+          "schema_name": "xradio.schema.measures.PolarizationArray",
           "dimensions": [
             [
               "polarization"
@@ -1396,6 +1414,14 @@
       "attributes": [
         {
           "$class": "AttrSchemaRef",
+          "type": "bool",
+          "optional": true,
+          "name": "allow_multiple_versions",
+          "default": true,
+          "docstring": null
+        },
+        {
+          "$class": "AttrSchemaRef",
           "type": "list[str]",
           "optional": true,
           "name": "flag_bits",
@@ -1417,14 +1443,6 @@
           "optional": true,
           "name": "long_name",
           "default": "Visibility flags",
-          "docstring": null
-        },
-        {
-          "$class": "AttrSchemaRef",
-          "type": "bool",
-          "optional": true,
-          "name": "allow_multiple_versions",
-          "default": true,
           "docstring": null
         }
       ],
@@ -1497,7 +1515,7 @@
               ],
               "name": "scale",
               "default": "utc",
-              "docstring": "Astropy time scales, see :py:class:`~xradio.measurement_set.schema.TimeArray` "
+              "docstring": "Astropy time scales, see :py:class:`~xradio.schema.measures.TimeArray` "
             },
             {
               "$class": "AttrSchemaRef",
@@ -1510,14 +1528,14 @@
               ],
               "name": "format",
               "default": "unix",
-              "docstring": "Astropy format, see :py:class:`~xradio.measurement_set.schema.TimeArray`"
+              "docstring": "Astropy format, see :py:class:`~xradio.schema.measures.TimeArray`"
             },
             {
               "$class": "AttrSchemaRef",
               "type": "dataarray",
               "array_schema": {
                 "$class": "ArraySchema",
-                "schema_name": "xradio.measurement_set.schema.QuantityInSecondsArray",
+                "schema_name": "xradio.schema.measures.QuantityInSecondsArray",
                 "dimensions": [
                   []
                 ],
@@ -1553,8 +1571,8 @@
               "docstring": "The nominal sampling interval (ms v2). Units of seconds. "
             }
           ],
-          "class_docstring": "Data model of the main dataset time axis. See also :py:class:`~xradio.measurement_set.schema.TimeArray`.",
-          "data_docstring": "Time, expressed in seconds since the epoch (see ``scale`` &\n``format``), see also see :py:class:`~xradio.measurement_set.schema.TimeArray`.",
+          "class_docstring": "Data model of the main dataset time axis. See also :py:class:`~xradio.schema.measures.TimeArray`.",
+          "data_docstring": "Time, expressed in seconds since the epoch (see ``scale`` &\n``format``), see also see :py:class:`~xradio.schema.measures.TimeArray`.",
           "name": "time",
           "optional": false
         },
@@ -1629,87 +1647,58 @@
             {
               "$class": "AttrSchemaRef",
               "type": "str",
-              "name": "spectral_window_name",
-              "docstring": "Name associated with spectral window. "
-            },
-            {
-              "$class": "AttrSchemaRef",
-              "type": "list[str]",
-              "name": "spectral_window_intents",
-              "docstring": "An intent string that identifies the intention of the spectral window, for example\ncontinuum, spectral line, etc. See :ref:`spw intents` for possible values. "
+              "literal": [
+                "spectral_coord"
+              ],
+              "name": "type",
+              "default": "spectral_coord",
+              "docstring": "Coordinate type. Should be ``\"spectral_coord\"``. "
             },
             {
               "$class": "AttrSchemaRef",
               "type": "str",
               "optional": true,
-              "name": "frequency_group_name",
-              "docstring": "Name associated with frequency group - needed for multi-band VLBI fringe-fitting."
+              "name": "long_name",
+              "default": "Frequency",
+              "docstring": "Long-form name to use for axis"
+            },
+            {
+              "$class": "AttrSchemaRef",
+              "type": "str",
+              "literal": [
+                "Hz"
+              ],
+              "name": "units",
+              "default": "Hz",
+              "docstring": "Units to associate with axis"
+            },
+            {
+              "$class": "AttrSchemaRef",
+              "type": "str",
+              "literal": [
+                "REST",
+                "BARY",
+                "TOPO",
+                "GALACTO",
+                "LGROUP",
+                "CMB",
+                "gcrs",
+                "icrs",
+                "hcrs",
+                "lsrk",
+                "lsrd",
+                "lsr"
+              ],
+              "name": "observer",
+              "default": "icrs",
+              "docstring": "Astropy velocity reference frames (see :external:ref:`astropy-spectralcoord`).\nNote that Astropy does not use the name\n'topo' (telescope centric) velocity frame, rather it assumes if no velocity\nframe is given that this is the default."
             },
             {
               "$class": "AttrSchemaRef",
               "type": "dataarray",
               "array_schema": {
                 "$class": "ArraySchema",
-                "schema_name": "xradio.measurement_set.schema.SpectralCoordArray",
-                "dimensions": [
-                  []
-                ],
-                "dtypes": [
-                  "<f8"
-                ],
-                "coordinates": [],
-                "attributes": [
-                  {
-                    "$class": "AttrSchemaRef",
-                    "type": "str",
-                    "literal": [
-                      "Hz"
-                    ],
-                    "name": "units",
-                    "default": "Hz",
-                    "docstring": null
-                  },
-                  {
-                    "$class": "AttrSchemaRef",
-                    "type": "str",
-                    "literal": [
-                      "REST",
-                      "BARY",
-                      "TOPO",
-                      "gcrs",
-                      "icrs",
-                      "hcrs",
-                      "lsrk",
-                      "lsrd",
-                      "lsr"
-                    ],
-                    "name": "observer",
-                    "default": "icrs",
-                    "docstring": "Capitalized reference observers are from casacore. TOPO implies creating astropy earth_location.\nAstropy velocity reference frames are lowercase. Note that Astropy does not use the name 'TOPO' (telescope centric)\nrather it assumes if no velocity frame is given that this is the default.\n\nWhen converting from MSv2 and casacore frequency frames, the following translations from casacore to astropy\nframe names are applied: GEO=>gcrs, LSRK=>lsrk, LSRD=>lsrd"
-                  },
-                  {
-                    "$class": "AttrSchemaRef",
-                    "type": "str",
-                    "literal": [
-                      "spectral_coord"
-                    ],
-                    "name": "type",
-                    "default": "spectral_coord",
-                    "docstring": null
-                  }
-                ],
-                "class_docstring": "Measures array for data variables and attributes that are spectral coordinates.",
-                "data_docstring": null
-              },
-              "name": "reference_frequency",
-              "docstring": "A frequency representative of the spectral window, usually the sky\nfrequency corresponding to the DC edge of the baseband. Used by the calibration\nsystem if a ﬁxed scaling frequency is required or in algorithms to identify the\nobserving band. "
-            },
-            {
-              "$class": "AttrSchemaRef",
-              "type": "dataarray",
-              "array_schema": {
-                "$class": "ArraySchema",
-                "schema_name": "xradio.measurement_set.schema.QuantityInHertzArray",
+                "schema_name": "xradio.schema.measures.QuantityInHertzArray",
                 "dimensions": [
                   []
                 ],
@@ -1746,10 +1735,91 @@
             },
             {
               "$class": "AttrSchemaRef",
+              "type": "str",
+              "name": "spectral_window_name",
+              "docstring": "Name associated with spectral window. "
+            },
+            {
+              "$class": "AttrSchemaRef",
+              "type": "list[str]",
+              "name": "spectral_window_intents",
+              "docstring": "An intent string that identifies the intention of the spectral window, for example\ncontinuum, spectral line, etc. See :ref:`spw intents` for possible values. "
+            },
+            {
+              "$class": "AttrSchemaRef",
+              "type": "str",
+              "optional": true,
+              "name": "frequency_group_name",
+              "docstring": "Name associated with frequency group - needed for multi-band VLBI fringe-fitting."
+            },
+            {
+              "$class": "AttrSchemaRef",
               "type": "dataarray",
               "array_schema": {
                 "$class": "ArraySchema",
-                "schema_name": "xradio.measurement_set.schema.DopplerArray",
+                "schema_name": "xradio.schema.measures.SpectralCoordArray",
+                "dimensions": [
+                  []
+                ],
+                "dtypes": [
+                  "<f8"
+                ],
+                "coordinates": [],
+                "attributes": [
+                  {
+                    "$class": "AttrSchemaRef",
+                    "type": "str",
+                    "literal": [
+                      "Hz"
+                    ],
+                    "name": "units",
+                    "default": "Hz",
+                    "docstring": null
+                  },
+                  {
+                    "$class": "AttrSchemaRef",
+                    "type": "str",
+                    "literal": [
+                      "REST",
+                      "BARY",
+                      "TOPO",
+                      "GALACTO",
+                      "LGROUP",
+                      "CMB",
+                      "gcrs",
+                      "icrs",
+                      "hcrs",
+                      "lsrk",
+                      "lsrd",
+                      "lsr"
+                    ],
+                    "name": "observer",
+                    "default": "icrs",
+                    "docstring": "Capitalized reference observers are from casacore. TOPO implies creating astropy earth_location.\nAstropy velocity reference frames are lowercase. Note that Astropy does not use the name 'TOPO' (telescope centric)\nrather it assumes if no velocity frame is given that this is the default.\n\nWhen converting from MSv2 and casacore frequency frames, the following translations from casacore to astropy\nframe names are applied: GEO=>gcrs, LSRK=>lsrk, LSRD=>lsrd. The other casacore frames (REST, BARY, TOPO,\nGALACTO, LGROUP, CMB) are not translated and keep their casacore name. The astropy frames icrs, hcrs and\nlsr are not translated to casacore frames (astropy's lsr uses a different solar motion than casacore's LSRK)."
+                  },
+                  {
+                    "$class": "AttrSchemaRef",
+                    "type": "str",
+                    "literal": [
+                      "spectral_coord"
+                    ],
+                    "name": "type",
+                    "default": "spectral_coord",
+                    "docstring": null
+                  }
+                ],
+                "class_docstring": "Measures array for data variables and attributes that are spectral coordinates.",
+                "data_docstring": null
+              },
+              "name": "reference_frequency",
+              "docstring": "A frequency representative of the spectral window, usually the sky\nfrequency corresponding to the DC edge of the baseband. Used by the calibration\nsystem if a ﬁxed scaling frequency is required or in algorithms to identify the\nobserving band. "
+            },
+            {
+              "$class": "AttrSchemaRef",
+              "type": "dataarray",
+              "array_schema": {
+                "$class": "ArraySchema",
+                "schema_name": "xradio.schema.measures.DopplerArray",
                 "dimensions": [
                   []
                 ],
@@ -1803,52 +1873,6 @@
               "optional": true,
               "name": "doppler",
               "docstring": "Doppler tracking information "
-            },
-            {
-              "$class": "AttrSchemaRef",
-              "type": "str",
-              "literal": [
-                "spectral_coord"
-              ],
-              "name": "type",
-              "default": "spectral_coord",
-              "docstring": "Coordinate type. Should be ``\"spectral_coord\"``. "
-            },
-            {
-              "$class": "AttrSchemaRef",
-              "type": "str",
-              "optional": true,
-              "name": "long_name",
-              "default": "Frequency",
-              "docstring": "Long-form name to use for axis"
-            },
-            {
-              "$class": "AttrSchemaRef",
-              "type": "str",
-              "literal": [
-                "Hz"
-              ],
-              "name": "units",
-              "default": "Hz",
-              "docstring": "Units to associate with axis"
-            },
-            {
-              "$class": "AttrSchemaRef",
-              "type": "str",
-              "literal": [
-                "REST",
-                "BARY",
-                "TOPO",
-                "gcrs",
-                "icrs",
-                "hcrs",
-                "lsrk",
-                "lsrd",
-                "lsr"
-              ],
-              "name": "observer",
-              "default": "icrs",
-              "docstring": "Astropy velocity reference frames (see :external:ref:`astropy-spectralcoord`).\nNote that Astropy does not use the name\n'topo' (telescope centric) velocity frame, rather it assumes if no velocity\nframe is given that this is the default."
             }
           ],
           "class_docstring": "Frequency coordinate in the main dataset.",
@@ -1858,7 +1882,7 @@
         },
         {
           "$class": "ArraySchemaRef",
-          "schema_name": "xradio.measurement_set.schema.PolarizationArray",
+          "schema_name": "xradio.schema.measures.PolarizationArray",
           "dimensions": [
             [
               "polarization"
@@ -1887,18 +1911,18 @@
       "attributes": [
         {
           "$class": "AttrSchemaRef",
-          "type": "str",
-          "optional": true,
-          "name": "long_name",
-          "default": "Visibility weights",
-          "docstring": null
-        },
-        {
-          "$class": "AttrSchemaRef",
           "type": "bool",
           "optional": true,
           "name": "allow_multiple_versions",
           "default": true,
+          "docstring": null
+        },
+        {
+          "$class": "AttrSchemaRef",
+          "type": "str",
+          "optional": true,
+          "name": "long_name",
+          "default": "Visibility weights",
           "docstring": null
         }
       ],
@@ -1909,7 +1933,7 @@
     },
     {
       "$class": "ArraySchemaRef",
-      "schema_name": "xradio.measurement_set.schema.QuantityInSecondsArray",
+      "schema_name": "xradio.schema.measures.QuantityInSecondsArray",
       "dimensions": [
         [
           "time",
@@ -1951,7 +1975,7 @@
       "data_docstring": null,
       "name": "EFFECTIVE_INTEGRATION_TIME",
       "optional": true,
-      "docstring": "The integration time, including the effects of missing data, in contrast to\n``integration_time`` attribute of the ``time`` coordinate,\nsee :py:class:`~xradio.measurement_set.schema.TimeArray`. (MS v2: ``exposure``)."
+      "docstring": "The integration time, including the effects of missing data, in contrast to\n``integration_time`` attribute of the ``time`` coordinate,\nsee :py:class:`~xradio.schema.measures.TimeArray`. (MS v2: ``exposure``)."
     },
     {
       "$class": "ArraySchemaRef",
@@ -2013,7 +2037,7 @@
               ],
               "name": "scale",
               "default": "utc",
-              "docstring": "Astropy time scales, see :py:class:`~xradio.measurement_set.schema.TimeArray` "
+              "docstring": "Astropy time scales, see :py:class:`~xradio.schema.measures.TimeArray` "
             },
             {
               "$class": "AttrSchemaRef",
@@ -2026,14 +2050,14 @@
               ],
               "name": "format",
               "default": "unix",
-              "docstring": "Astropy format, see :py:class:`~xradio.measurement_set.schema.TimeArray`"
+              "docstring": "Astropy format, see :py:class:`~xradio.schema.measures.TimeArray`"
             },
             {
               "$class": "AttrSchemaRef",
               "type": "dataarray",
               "array_schema": {
                 "$class": "ArraySchema",
-                "schema_name": "xradio.measurement_set.schema.QuantityInSecondsArray",
+                "schema_name": "xradio.schema.measures.QuantityInSecondsArray",
                 "dimensions": [
                   []
                 ],
@@ -2069,8 +2093,8 @@
               "docstring": "The nominal sampling interval (ms v2). Units of seconds. "
             }
           ],
-          "class_docstring": "Data model of the main dataset time axis. See also :py:class:`~xradio.measurement_set.schema.TimeArray`.",
-          "data_docstring": "Time, expressed in seconds since the epoch (see ``scale`` &\n``format``), see also see :py:class:`~xradio.measurement_set.schema.TimeArray`.",
+          "class_docstring": "Data model of the main dataset time axis. See also :py:class:`~xradio.schema.measures.TimeArray`.",
+          "data_docstring": "Time, expressed in seconds since the epoch (see ``scale`` &\n``format``), see also see :py:class:`~xradio.schema.measures.TimeArray`.",
           "name": "time",
           "optional": false
         },
@@ -2183,7 +2207,7 @@
       "data_docstring": null,
       "name": "TIME_CENTROID",
       "optional": true,
-      "docstring": "The time centroid of the visibility, includes the effects of missing data\nunlike the ``time`` coordinate, see :py:class:`~xradio.measurement_set.schema.TimeArray`."
+      "docstring": "The time centroid of the visibility, includes the effects of missing data\nunlike the ``time`` coordinate, see :py:class:`~xradio.schema.measures.TimeArray`."
     },
     {
       "$class": "ArraySchemaRef",
@@ -2245,7 +2269,7 @@
               ],
               "name": "scale",
               "default": "utc",
-              "docstring": "Astropy time scales, see :py:class:`~xradio.measurement_set.schema.TimeArray` "
+              "docstring": "Astropy time scales, see :py:class:`~xradio.schema.measures.TimeArray` "
             },
             {
               "$class": "AttrSchemaRef",
@@ -2258,14 +2282,14 @@
               ],
               "name": "format",
               "default": "unix",
-              "docstring": "Astropy format, see :py:class:`~xradio.measurement_set.schema.TimeArray`"
+              "docstring": "Astropy format, see :py:class:`~xradio.schema.measures.TimeArray`"
             },
             {
               "$class": "AttrSchemaRef",
               "type": "dataarray",
               "array_schema": {
                 "$class": "ArraySchema",
-                "schema_name": "xradio.measurement_set.schema.QuantityInSecondsArray",
+                "schema_name": "xradio.schema.measures.QuantityInSecondsArray",
                 "dimensions": [
                   []
                 ],
@@ -2301,8 +2325,8 @@
               "docstring": "The nominal sampling interval (ms v2). Units of seconds. "
             }
           ],
-          "class_docstring": "Data model of the main dataset time axis. See also :py:class:`~xradio.measurement_set.schema.TimeArray`.",
-          "data_docstring": "Time, expressed in seconds since the epoch (see ``scale`` &\n``format``), see also see :py:class:`~xradio.measurement_set.schema.TimeArray`.",
+          "class_docstring": "Data model of the main dataset time axis. See also :py:class:`~xradio.schema.measures.TimeArray`.",
+          "data_docstring": "Time, expressed in seconds since the epoch (see ``scale`` &\n``format``), see also see :py:class:`~xradio.schema.measures.TimeArray`.",
           "name": "time",
           "optional": false
         },
@@ -2448,87 +2472,58 @@
             {
               "$class": "AttrSchemaRef",
               "type": "str",
-              "name": "spectral_window_name",
-              "docstring": "Name associated with spectral window. "
-            },
-            {
-              "$class": "AttrSchemaRef",
-              "type": "list[str]",
-              "name": "spectral_window_intents",
-              "docstring": "An intent string that identifies the intention of the spectral window, for example\ncontinuum, spectral line, etc. See :ref:`spw intents` for possible values. "
+              "literal": [
+                "spectral_coord"
+              ],
+              "name": "type",
+              "default": "spectral_coord",
+              "docstring": "Coordinate type. Should be ``\"spectral_coord\"``. "
             },
             {
               "$class": "AttrSchemaRef",
               "type": "str",
               "optional": true,
-              "name": "frequency_group_name",
-              "docstring": "Name associated with frequency group - needed for multi-band VLBI fringe-fitting."
+              "name": "long_name",
+              "default": "Frequency",
+              "docstring": "Long-form name to use for axis"
+            },
+            {
+              "$class": "AttrSchemaRef",
+              "type": "str",
+              "literal": [
+                "Hz"
+              ],
+              "name": "units",
+              "default": "Hz",
+              "docstring": "Units to associate with axis"
+            },
+            {
+              "$class": "AttrSchemaRef",
+              "type": "str",
+              "literal": [
+                "REST",
+                "BARY",
+                "TOPO",
+                "GALACTO",
+                "LGROUP",
+                "CMB",
+                "gcrs",
+                "icrs",
+                "hcrs",
+                "lsrk",
+                "lsrd",
+                "lsr"
+              ],
+              "name": "observer",
+              "default": "icrs",
+              "docstring": "Astropy velocity reference frames (see :external:ref:`astropy-spectralcoord`).\nNote that Astropy does not use the name\n'topo' (telescope centric) velocity frame, rather it assumes if no velocity\nframe is given that this is the default."
             },
             {
               "$class": "AttrSchemaRef",
               "type": "dataarray",
               "array_schema": {
                 "$class": "ArraySchema",
-                "schema_name": "xradio.measurement_set.schema.SpectralCoordArray",
-                "dimensions": [
-                  []
-                ],
-                "dtypes": [
-                  "<f8"
-                ],
-                "coordinates": [],
-                "attributes": [
-                  {
-                    "$class": "AttrSchemaRef",
-                    "type": "str",
-                    "literal": [
-                      "Hz"
-                    ],
-                    "name": "units",
-                    "default": "Hz",
-                    "docstring": null
-                  },
-                  {
-                    "$class": "AttrSchemaRef",
-                    "type": "str",
-                    "literal": [
-                      "REST",
-                      "BARY",
-                      "TOPO",
-                      "gcrs",
-                      "icrs",
-                      "hcrs",
-                      "lsrk",
-                      "lsrd",
-                      "lsr"
-                    ],
-                    "name": "observer",
-                    "default": "icrs",
-                    "docstring": "Capitalized reference observers are from casacore. TOPO implies creating astropy earth_location.\nAstropy velocity reference frames are lowercase. Note that Astropy does not use the name 'TOPO' (telescope centric)\nrather it assumes if no velocity frame is given that this is the default.\n\nWhen converting from MSv2 and casacore frequency frames, the following translations from casacore to astropy\nframe names are applied: GEO=>gcrs, LSRK=>lsrk, LSRD=>lsrd"
-                  },
-                  {
-                    "$class": "AttrSchemaRef",
-                    "type": "str",
-                    "literal": [
-                      "spectral_coord"
-                    ],
-                    "name": "type",
-                    "default": "spectral_coord",
-                    "docstring": null
-                  }
-                ],
-                "class_docstring": "Measures array for data variables and attributes that are spectral coordinates.",
-                "data_docstring": null
-              },
-              "name": "reference_frequency",
-              "docstring": "A frequency representative of the spectral window, usually the sky\nfrequency corresponding to the DC edge of the baseband. Used by the calibration\nsystem if a ﬁxed scaling frequency is required or in algorithms to identify the\nobserving band. "
-            },
-            {
-              "$class": "AttrSchemaRef",
-              "type": "dataarray",
-              "array_schema": {
-                "$class": "ArraySchema",
-                "schema_name": "xradio.measurement_set.schema.QuantityInHertzArray",
+                "schema_name": "xradio.schema.measures.QuantityInHertzArray",
                 "dimensions": [
                   []
                 ],
@@ -2565,10 +2560,91 @@
             },
             {
               "$class": "AttrSchemaRef",
+              "type": "str",
+              "name": "spectral_window_name",
+              "docstring": "Name associated with spectral window. "
+            },
+            {
+              "$class": "AttrSchemaRef",
+              "type": "list[str]",
+              "name": "spectral_window_intents",
+              "docstring": "An intent string that identifies the intention of the spectral window, for example\ncontinuum, spectral line, etc. See :ref:`spw intents` for possible values. "
+            },
+            {
+              "$class": "AttrSchemaRef",
+              "type": "str",
+              "optional": true,
+              "name": "frequency_group_name",
+              "docstring": "Name associated with frequency group - needed for multi-band VLBI fringe-fitting."
+            },
+            {
+              "$class": "AttrSchemaRef",
               "type": "dataarray",
               "array_schema": {
                 "$class": "ArraySchema",
-                "schema_name": "xradio.measurement_set.schema.DopplerArray",
+                "schema_name": "xradio.schema.measures.SpectralCoordArray",
+                "dimensions": [
+                  []
+                ],
+                "dtypes": [
+                  "<f8"
+                ],
+                "coordinates": [],
+                "attributes": [
+                  {
+                    "$class": "AttrSchemaRef",
+                    "type": "str",
+                    "literal": [
+                      "Hz"
+                    ],
+                    "name": "units",
+                    "default": "Hz",
+                    "docstring": null
+                  },
+                  {
+                    "$class": "AttrSchemaRef",
+                    "type": "str",
+                    "literal": [
+                      "REST",
+                      "BARY",
+                      "TOPO",
+                      "GALACTO",
+                      "LGROUP",
+                      "CMB",
+                      "gcrs",
+                      "icrs",
+                      "hcrs",
+                      "lsrk",
+                      "lsrd",
+                      "lsr"
+                    ],
+                    "name": "observer",
+                    "default": "icrs",
+                    "docstring": "Capitalized reference observers are from casacore. TOPO implies creating astropy earth_location.\nAstropy velocity reference frames are lowercase. Note that Astropy does not use the name 'TOPO' (telescope centric)\nrather it assumes if no velocity frame is given that this is the default.\n\nWhen converting from MSv2 and casacore frequency frames, the following translations from casacore to astropy\nframe names are applied: GEO=>gcrs, LSRK=>lsrk, LSRD=>lsrd. The other casacore frames (REST, BARY, TOPO,\nGALACTO, LGROUP, CMB) are not translated and keep their casacore name. The astropy frames icrs, hcrs and\nlsr are not translated to casacore frames (astropy's lsr uses a different solar motion than casacore's LSRK)."
+                  },
+                  {
+                    "$class": "AttrSchemaRef",
+                    "type": "str",
+                    "literal": [
+                      "spectral_coord"
+                    ],
+                    "name": "type",
+                    "default": "spectral_coord",
+                    "docstring": null
+                  }
+                ],
+                "class_docstring": "Measures array for data variables and attributes that are spectral coordinates.",
+                "data_docstring": null
+              },
+              "name": "reference_frequency",
+              "docstring": "A frequency representative of the spectral window, usually the sky\nfrequency corresponding to the DC edge of the baseband. Used by the calibration\nsystem if a ﬁxed scaling frequency is required or in algorithms to identify the\nobserving band. "
+            },
+            {
+              "$class": "AttrSchemaRef",
+              "type": "dataarray",
+              "array_schema": {
+                "$class": "ArraySchema",
+                "schema_name": "xradio.schema.measures.DopplerArray",
                 "dimensions": [
                   []
                 ],
@@ -2622,52 +2698,6 @@
               "optional": true,
               "name": "doppler",
               "docstring": "Doppler tracking information "
-            },
-            {
-              "$class": "AttrSchemaRef",
-              "type": "str",
-              "literal": [
-                "spectral_coord"
-              ],
-              "name": "type",
-              "default": "spectral_coord",
-              "docstring": "Coordinate type. Should be ``\"spectral_coord\"``. "
-            },
-            {
-              "$class": "AttrSchemaRef",
-              "type": "str",
-              "optional": true,
-              "name": "long_name",
-              "default": "Frequency",
-              "docstring": "Long-form name to use for axis"
-            },
-            {
-              "$class": "AttrSchemaRef",
-              "type": "str",
-              "literal": [
-                "Hz"
-              ],
-              "name": "units",
-              "default": "Hz",
-              "docstring": "Units to associate with axis"
-            },
-            {
-              "$class": "AttrSchemaRef",
-              "type": "str",
-              "literal": [
-                "REST",
-                "BARY",
-                "TOPO",
-                "gcrs",
-                "icrs",
-                "hcrs",
-                "lsrk",
-                "lsrd",
-                "lsr"
-              ],
-              "name": "observer",
-              "default": "icrs",
-              "docstring": "Astropy velocity reference frames (see :external:ref:`astropy-spectralcoord`).\nNote that Astropy does not use the name\n'topo' (telescope centric) velocity frame, rather it assumes if no velocity\nframe is given that this is the default."
             }
           ],
           "class_docstring": "Frequency coordinate in the main dataset.",
@@ -2722,7 +2752,7 @@
               ],
               "name": "scale",
               "default": "utc",
-              "docstring": "Astropy time scales, see :py:class:`~xradio.measurement_set.schema.TimeArray` "
+              "docstring": "Astropy time scales, see :py:class:`~xradio.schema.measures.TimeArray` "
             },
             {
               "$class": "AttrSchemaRef",
@@ -2735,14 +2765,14 @@
               ],
               "name": "format",
               "default": "unix",
-              "docstring": "Astropy format, see :py:class:`~xradio.measurement_set.schema.TimeArray`"
+              "docstring": "Astropy format, see :py:class:`~xradio.schema.measures.TimeArray`"
             },
             {
               "$class": "AttrSchemaRef",
               "type": "dataarray",
               "array_schema": {
                 "$class": "ArraySchema",
-                "schema_name": "xradio.measurement_set.schema.QuantityInSecondsArray",
+                "schema_name": "xradio.schema.measures.QuantityInSecondsArray",
                 "dimensions": [
                   []
                 ],
@@ -2778,8 +2808,8 @@
               "docstring": "The nominal sampling interval (ms v2). Units of seconds. "
             }
           ],
-          "class_docstring": "Data model of the main dataset time axis. See also :py:class:`~xradio.measurement_set.schema.TimeArray`.",
-          "data_docstring": "Time, expressed in seconds since the epoch (see ``scale`` &\n``format``), see also see :py:class:`~xradio.measurement_set.schema.TimeArray`.",
+          "class_docstring": "Data model of the main dataset time axis. See also :py:class:`~xradio.schema.measures.TimeArray`.",
+          "data_docstring": "Time, expressed in seconds since the epoch (see ``scale`` &\n``format``), see also see :py:class:`~xradio.schema.measures.TimeArray`.",
           "name": "time",
           "optional": true
         },
@@ -2813,7 +2843,7 @@
         },
         {
           "$class": "ArraySchemaRef",
-          "schema_name": "xradio.measurement_set.schema.PolarizationArray",
+          "schema_name": "xradio.schema.measures.PolarizationArray",
           "dimensions": [
             [
               "polarization"
@@ -2865,6 +2895,9 @@
             "REST",
             "BARY",
             "TOPO",
+            "GALACTO",
+            "LGROUP",
+            "CMB",
             "gcrs",
             "icrs",
             "hcrs",
@@ -2911,87 +2944,58 @@
             {
               "$class": "AttrSchemaRef",
               "type": "str",
-              "name": "spectral_window_name",
-              "docstring": "Name associated with spectral window. "
-            },
-            {
-              "$class": "AttrSchemaRef",
-              "type": "list[str]",
-              "name": "spectral_window_intents",
-              "docstring": "An intent string that identifies the intention of the spectral window, for example\ncontinuum, spectral line, etc. See :ref:`spw intents` for possible values. "
+              "literal": [
+                "spectral_coord"
+              ],
+              "name": "type",
+              "default": "spectral_coord",
+              "docstring": "Coordinate type. Should be ``\"spectral_coord\"``. "
             },
             {
               "$class": "AttrSchemaRef",
               "type": "str",
               "optional": true,
-              "name": "frequency_group_name",
-              "docstring": "Name associated with frequency group - needed for multi-band VLBI fringe-fitting."
+              "name": "long_name",
+              "default": "Frequency",
+              "docstring": "Long-form name to use for axis"
+            },
+            {
+              "$class": "AttrSchemaRef",
+              "type": "str",
+              "literal": [
+                "Hz"
+              ],
+              "name": "units",
+              "default": "Hz",
+              "docstring": "Units to associate with axis"
+            },
+            {
+              "$class": "AttrSchemaRef",
+              "type": "str",
+              "literal": [
+                "REST",
+                "BARY",
+                "TOPO",
+                "GALACTO",
+                "LGROUP",
+                "CMB",
+                "gcrs",
+                "icrs",
+                "hcrs",
+                "lsrk",
+                "lsrd",
+                "lsr"
+              ],
+              "name": "observer",
+              "default": "icrs",
+              "docstring": "Astropy velocity reference frames (see :external:ref:`astropy-spectralcoord`).\nNote that Astropy does not use the name\n'topo' (telescope centric) velocity frame, rather it assumes if no velocity\nframe is given that this is the default."
             },
             {
               "$class": "AttrSchemaRef",
               "type": "dataarray",
               "array_schema": {
                 "$class": "ArraySchema",
-                "schema_name": "xradio.measurement_set.schema.SpectralCoordArray",
-                "dimensions": [
-                  []
-                ],
-                "dtypes": [
-                  "<f8"
-                ],
-                "coordinates": [],
-                "attributes": [
-                  {
-                    "$class": "AttrSchemaRef",
-                    "type": "str",
-                    "literal": [
-                      "Hz"
-                    ],
-                    "name": "units",
-                    "default": "Hz",
-                    "docstring": null
-                  },
-                  {
-                    "$class": "AttrSchemaRef",
-                    "type": "str",
-                    "literal": [
-                      "REST",
-                      "BARY",
-                      "TOPO",
-                      "gcrs",
-                      "icrs",
-                      "hcrs",
-                      "lsrk",
-                      "lsrd",
-                      "lsr"
-                    ],
-                    "name": "observer",
-                    "default": "icrs",
-                    "docstring": "Capitalized reference observers are from casacore. TOPO implies creating astropy earth_location.\nAstropy velocity reference frames are lowercase. Note that Astropy does not use the name 'TOPO' (telescope centric)\nrather it assumes if no velocity frame is given that this is the default.\n\nWhen converting from MSv2 and casacore frequency frames, the following translations from casacore to astropy\nframe names are applied: GEO=>gcrs, LSRK=>lsrk, LSRD=>lsrd"
-                  },
-                  {
-                    "$class": "AttrSchemaRef",
-                    "type": "str",
-                    "literal": [
-                      "spectral_coord"
-                    ],
-                    "name": "type",
-                    "default": "spectral_coord",
-                    "docstring": null
-                  }
-                ],
-                "class_docstring": "Measures array for data variables and attributes that are spectral coordinates.",
-                "data_docstring": null
-              },
-              "name": "reference_frequency",
-              "docstring": "A frequency representative of the spectral window, usually the sky\nfrequency corresponding to the DC edge of the baseband. Used by the calibration\nsystem if a ﬁxed scaling frequency is required or in algorithms to identify the\nobserving band. "
-            },
-            {
-              "$class": "AttrSchemaRef",
-              "type": "dataarray",
-              "array_schema": {
-                "$class": "ArraySchema",
-                "schema_name": "xradio.measurement_set.schema.QuantityInHertzArray",
+                "schema_name": "xradio.schema.measures.QuantityInHertzArray",
                 "dimensions": [
                   []
                 ],
@@ -3028,10 +3032,91 @@
             },
             {
               "$class": "AttrSchemaRef",
+              "type": "str",
+              "name": "spectral_window_name",
+              "docstring": "Name associated with spectral window. "
+            },
+            {
+              "$class": "AttrSchemaRef",
+              "type": "list[str]",
+              "name": "spectral_window_intents",
+              "docstring": "An intent string that identifies the intention of the spectral window, for example\ncontinuum, spectral line, etc. See :ref:`spw intents` for possible values. "
+            },
+            {
+              "$class": "AttrSchemaRef",
+              "type": "str",
+              "optional": true,
+              "name": "frequency_group_name",
+              "docstring": "Name associated with frequency group - needed for multi-band VLBI fringe-fitting."
+            },
+            {
+              "$class": "AttrSchemaRef",
               "type": "dataarray",
               "array_schema": {
                 "$class": "ArraySchema",
-                "schema_name": "xradio.measurement_set.schema.DopplerArray",
+                "schema_name": "xradio.schema.measures.SpectralCoordArray",
+                "dimensions": [
+                  []
+                ],
+                "dtypes": [
+                  "<f8"
+                ],
+                "coordinates": [],
+                "attributes": [
+                  {
+                    "$class": "AttrSchemaRef",
+                    "type": "str",
+                    "literal": [
+                      "Hz"
+                    ],
+                    "name": "units",
+                    "default": "Hz",
+                    "docstring": null
+                  },
+                  {
+                    "$class": "AttrSchemaRef",
+                    "type": "str",
+                    "literal": [
+                      "REST",
+                      "BARY",
+                      "TOPO",
+                      "GALACTO",
+                      "LGROUP",
+                      "CMB",
+                      "gcrs",
+                      "icrs",
+                      "hcrs",
+                      "lsrk",
+                      "lsrd",
+                      "lsr"
+                    ],
+                    "name": "observer",
+                    "default": "icrs",
+                    "docstring": "Capitalized reference observers are from casacore. TOPO implies creating astropy earth_location.\nAstropy velocity reference frames are lowercase. Note that Astropy does not use the name 'TOPO' (telescope centric)\nrather it assumes if no velocity frame is given that this is the default.\n\nWhen converting from MSv2 and casacore frequency frames, the following translations from casacore to astropy\nframe names are applied: GEO=>gcrs, LSRK=>lsrk, LSRD=>lsrd. The other casacore frames (REST, BARY, TOPO,\nGALACTO, LGROUP, CMB) are not translated and keep their casacore name. The astropy frames icrs, hcrs and\nlsr are not translated to casacore frames (astropy's lsr uses a different solar motion than casacore's LSRK)."
+                  },
+                  {
+                    "$class": "AttrSchemaRef",
+                    "type": "str",
+                    "literal": [
+                      "spectral_coord"
+                    ],
+                    "name": "type",
+                    "default": "spectral_coord",
+                    "docstring": null
+                  }
+                ],
+                "class_docstring": "Measures array for data variables and attributes that are spectral coordinates.",
+                "data_docstring": null
+              },
+              "name": "reference_frequency",
+              "docstring": "A frequency representative of the spectral window, usually the sky\nfrequency corresponding to the DC edge of the baseband. Used by the calibration\nsystem if a ﬁxed scaling frequency is required or in algorithms to identify the\nobserving band. "
+            },
+            {
+              "$class": "AttrSchemaRef",
+              "type": "dataarray",
+              "array_schema": {
+                "$class": "ArraySchema",
+                "schema_name": "xradio.schema.measures.DopplerArray",
                 "dimensions": [
                   []
                 ],
@@ -3085,52 +3170,6 @@
               "optional": true,
               "name": "doppler",
               "docstring": "Doppler tracking information "
-            },
-            {
-              "$class": "AttrSchemaRef",
-              "type": "str",
-              "literal": [
-                "spectral_coord"
-              ],
-              "name": "type",
-              "default": "spectral_coord",
-              "docstring": "Coordinate type. Should be ``\"spectral_coord\"``. "
-            },
-            {
-              "$class": "AttrSchemaRef",
-              "type": "str",
-              "optional": true,
-              "name": "long_name",
-              "default": "Frequency",
-              "docstring": "Long-form name to use for axis"
-            },
-            {
-              "$class": "AttrSchemaRef",
-              "type": "str",
-              "literal": [
-                "Hz"
-              ],
-              "name": "units",
-              "default": "Hz",
-              "docstring": "Units to associate with axis"
-            },
-            {
-              "$class": "AttrSchemaRef",
-              "type": "str",
-              "literal": [
-                "REST",
-                "BARY",
-                "TOPO",
-                "gcrs",
-                "icrs",
-                "hcrs",
-                "lsrk",
-                "lsrd",
-                "lsr"
-              ],
-              "name": "observer",
-              "default": "icrs",
-              "docstring": "Astropy velocity reference frames (see :external:ref:`astropy-spectralcoord`).\nNote that Astropy does not use the name\n'topo' (telescope centric) velocity frame, rather it assumes if no velocity\nframe is given that this is the default."
             }
           ],
           "class_docstring": "Frequency coordinate in the main dataset.",
@@ -3165,6 +3204,9 @@
             "REST",
             "BARY",
             "TOPO",
+            "GALACTO",
+            "LGROUP",
+            "CMB",
             "gcrs",
             "icrs",
             "hcrs",
@@ -3239,7 +3281,7 @@
             "docstring": "From ASDM: The scheduling block archive’s UID. Intended to be populated with the entityId\nstring of the sbSummaryUID attribute of the SBSummary table. "
           }
         ],
-        "class_docstring": "ObservationInfoDict(observer: 'list[str]', release_date: 'str', project_UID: 'str', execution_block_UID: 'Optional[str]', session_reference_UID: 'Optional[str]', observing_log: 'Optional[str]', scheduling_block_UID: 'Optional[str]')"
+        "class_docstring": "ObservationInfoDict(observer: 'list[str]', release_date: 'str', project_UID: 'str', execution_block_UID: 'str | None', session_reference_UID: 'str | None', observing_log: 'str | None', scheduling_block_UID: 'str | None')"
       },
       "name": "observation_info",
       "docstring": null

@@ -1,30 +1,31 @@
-import numpy as np
 import os
 import pathlib
-import pytest
+import shutil
 import time
 import warnings
+
+import numpy as np
 
 # pytest.skip(
 #     "Skipping because we are debugging another set of tests and these take a while to run.",
 #     allow_module_level=True,
 # )
-
 import pandas as pd
-import xarray as xr
-
-from toolviper.utils.data import download
+import pytest
 import toolviper.utils.logger as logger
+import xarray as xr
+from toolviper.utils.data import download
+
+from xradio._utils.zarr.config import ZARR_FORMAT
 from xradio.measurement_set import (
-    open_processing_set,
-    load_processing_set,
-    convert_msv2_to_processing_set,
-    estimate_conversion_memory_and_cores,
     MeasurementSetXdt,
     ProcessingSetXdt,
+    convert_msv2_to_processing_set,
+    estimate_conversion_memory_and_cores,
+    load_processing_set,
+    open_processing_set,
 )
 from xradio.schema.check import check_datatree
-from xradio._utils.zarr.config import ZARR_FORMAT
 
 # relative_tolerance = 10 ** (-12)
 relative_tolerance = 10 ** (-5)
@@ -39,7 +40,6 @@ def tmp_path():
 def download_and_convert_msv2_to_processing_set(
     msv2_name, folder, partition_scheme, parallel_mode: str = "partition"
 ):
-
     _logger_name = "xradio"
     if os.getenv("VIPER_LOGGER_NAME") != _logger_name:
         os.environ["VIPER_LOGGER_NAME"] = _logger_name
@@ -93,7 +93,7 @@ def check_expected_datasets_presence(ps_xdt, expected_secondary_xds: set[str]):
     def check_xds_in_datatree(xds, msv4_xdt):
         assert xds in msv4_xdt
         assert isinstance(msv4_xdt[xds], xr.DataTree)
-        assert isinstance(msv4_xdt[xds].ds, xr.Dataset)
+        assert isinstance(msv4_xdt[xds].dataset, xr.Dataset)
 
     if not expected_secondary_xds:
         return
@@ -107,7 +107,7 @@ def check_expected_datasets_presence(ps_xdt, expected_secondary_xds: set[str]):
             if xds != "system_calibration_xds":
                 check_xds_in_datatree(xds, msv4_xdt)
             else:
-                if msv4_xdt.ds.processor_info["type"] == "CORRELATOR":
+                if msv4_xdt.dataset.processor_info["type"] == "CORRELATOR":
                     check_xds_in_datatree(xds, msv4_xdt)
 
 
@@ -178,11 +178,11 @@ def base_check_ps_accessor(ps_lazy_xdt: xr.DataTree, ps_xdt: xr.DataTree):
     assert isinstance(freq_axis, xr.DataArray)
 
     combined_field_xds = ps_xdt.xr_ps.get_combined_field_and_source_xds()
-    assert type(combined_field_xds) == xr.Dataset
+    assert type(combined_field_xds) is xr.Dataset
     combined_antenna = ps_xdt.xr_ps.get_combined_antenna_xds()
-    assert type(combined_antenna) == xr.Dataset
+    assert type(combined_antenna) is xr.Dataset
     base_field_xds = ps_xdt.xr_ps.get_combined_field_and_source_xds("base")
-    assert type(base_field_xds) == xr.Dataset
+    assert type(base_field_xds) is xr.Dataset
 
     try:
         import matplotlib
@@ -218,7 +218,7 @@ def base_check_ps_accessor(ps_lazy_xdt: xr.DataTree, ps_xdt: xr.DataTree):
 
 def base_check_ms_accessor(ps_xdt: xr.DataTree):
     """
-    Basic checks on the children of ps_xdt (ms_xdt trees) and their `.ds` and `.ms` accessor
+    Basic checks on the children of ps_xdt (ms_xdt trees) and their `.dataset` and `.ms` accessor
     """
     for ms_xds_name in ps_xdt.keys():
         ms_xdt = ps_xdt[ms_xds_name]
@@ -229,7 +229,7 @@ def base_check_ms_accessor(ps_xdt: xr.DataTree):
         ]
 
         # dt produces a DatasetView
-        assert hasattr(ms_xdt, "ds") and isinstance(ms_xdt.ds, xr.Dataset)
+        assert hasattr(ms_xdt, "dataset") and isinstance(ms_xdt.dataset, xr.Dataset)
         assert ms_xdt["antenna_xds"]
         assert ms_xdt["field_and_source_base_xds"]
         # Should check depending on availability of metadata in input MSv2:
@@ -238,7 +238,7 @@ def base_check_ms_accessor(ps_xdt: xr.DataTree):
         # assert ms_xdt["pointing_xds"]
         # assert ms_xdt["system_calibration_xds"]
         # assert ms_xdt["weather_xds"]
-        # assert ms_xdt.ds  # DatasetView
+        # assert ms_xdt.dataset  # DatasetView
 
         assert hasattr(ms_xdt, "xr_ms") and isinstance(ms_xdt.xr_ms, MeasurementSetXdt)
         assert (
@@ -287,7 +287,7 @@ def base_check_time_secondary_datasets(ps_xdt: xr.DataTree):
     def get_ps_time_min_max(ps_xdt: xr.DataTree) -> tuple[np.float64, np.float64]:
         """Finds min/max of the time coord across all the MSv4 of the PS"""
         ps_time_min, ps_time_max = 1.5e308, -1.5e308
-        for ms_name, ms_xdt in ps_xdt.items():
+        for ms_xdt in ps_xdt.values():
             ms_time_min, ms_time_max = ms_xdt.time.min(), ms_xdt.time.max()
             if ms_time_min < ps_time_min:
                 ps_time_min = ms_time_min
@@ -327,25 +327,25 @@ def base_test(
     folder: pathlib.Path,
     expected_sum_value: float,
     is_s3: bool = False,
-    partition_schemes: list = [[], ["FIELD_ID"]],
+    partition_schemes: list | None = None,
     parallel_mode: str = "partition",
     preconverted: bool = False,
     do_schema_check: bool = True,
     expected_secondary_xds: set = None,
 ):
+    if partition_schemes is None:
+        partition_schemes = [[], ["FIELD_ID"]]
+
     start = time.time()
 
     from toolviper.dask.client import local_client
 
-    viper_client = local_client(
+    # keep a reference so the Dask client stays alive for the whole test
+    viper_client = local_client(  # noqa: F841
         cores=2, memory_limit="3GB"
     )  ##Do not increase size otherwise GitHub MacOS runner will hang.
 
-    viper_client
-
-    ps_list = (
-        []
-    )  # Create a list of PS for each partition scheme. This will be returned.
+    ps_list = []  # Create a list of PS for each partition scheme. This will be returned.
     for partition_scheme in partition_schemes:
         if is_s3:
             ps_name = file_name
@@ -365,69 +365,77 @@ def base_test(
         else:
             ps_copy_name = str(ps_name) + "_copy"
 
-        # Test writing to disk.
-        ps_lazy_xdt.to_zarr(ps_copy_name, zarr_format=ZARR_FORMAT)
-
-        ms_xdt_name = list(ps_lazy_xdt.keys())[0]
-        ms_xds = ps_lazy_xdt[ms_xdt_name].ds
-        assert (
-            type(ms_xds.WEIGHT) is xr.DataArray
-        ), "open_processing_set did not create Dask array."
-
-        # sel_parms = {key: {} for key in ps_lazy_xdt.keys()}
-        ps_xdt = load_processing_set(str(ps_copy_name))
-
+        # Clean up any existing zarr store from previous runs
         if os.path.isdir(ps_copy_name):
-            os.system("rm -rf " + str(ps_copy_name))  # Remove ps_xdt copy folder.
+            shutil.rmtree(ps_copy_name)
 
-        base_check_ps_accessor(ps_lazy_xdt, ps_xdt)
+        try:
+            # Test writing to disk.
+            ps_lazy_xdt.to_zarr(ps_copy_name, zarr_format=ZARR_FORMAT)
 
-        base_check_ms_accessor(ps_xdt)
+            ms_xdt_name = list(ps_lazy_xdt.keys())[0]
+            ms_xds = ps_lazy_xdt[ms_xdt_name].dataset
+            assert type(ms_xds.WEIGHT) is xr.DataArray, (
+                "open_processing_set did not create Dask array."
+            )
 
-        base_check_time_secondary_datasets(ps_xdt)
+            # sel_parms = {key: {} for key in ps_lazy_xdt.keys()}
+            ps_xdt = load_processing_set(str(ps_copy_name))
 
-        sum = 0.0
-        sum_lazy = 0.0
-        for ms_xds_name in ps_xdt.keys():
-            ms_xds = ps_xdt[ms_xds_name]
-            if "VISIBILITY" in ms_xds:
-                data_name = "VISIBILITY"
-            else:
-                data_name = "SPECTRUM"
-            sum = sum + np.nansum(np.abs(ms_xds[data_name] * ms_xds.WEIGHT))
-            sum_lazy = sum_lazy + np.nansum(
-                np.abs(
-                    ps_lazy_xdt[ms_xds_name][data_name]
-                    * ps_lazy_xdt[ms_xds_name].WEIGHT
+            base_check_ps_accessor(ps_lazy_xdt, ps_xdt)
+
+            base_check_ms_accessor(ps_xdt)
+
+            base_check_time_secondary_datasets(ps_xdt)
+
+            sum = 0.0
+            sum_lazy = 0.0
+            for ms_xds_name in ps_xdt.keys():
+                ms_xds = ps_xdt[ms_xds_name]
+                if "VISIBILITY" in ms_xds:
+                    data_name = "VISIBILITY"
+                else:
+                    data_name = "SPECTRUM"
+                sum = sum + np.nansum(np.abs(ms_xds[data_name] * ms_xds.WEIGHT))
+                sum_lazy = sum_lazy + np.nansum(
+                    np.abs(
+                        ps_lazy_xdt[ms_xds_name][data_name]
+                        * ps_lazy_xdt[ms_xds_name].WEIGHT
+                    )
                 )
+
+                base_check_time_centroid(ms_xds)
+
+            print("sum", sum, sum_lazy)
+            assert sum == sum_lazy, (
+                "open_processing_set and load_processing_set VISIBILITY and WEIGHT values differ."
+            )
+            assert sum == pytest.approx(expected_sum_value, rel=relative_tolerance), (
+                "VISIBILITY and WEIGHT values have changed."
             )
 
-            base_check_time_centroid(ms_xds)
+            if do_schema_check:
+                # print("*******************")
+                # print(ps_xdt.xr_ps.summary())
+                # #print(ps_xdt["ALMA_uid___A002_X1003af4_X75a3.split.avg_00"].field_and_source_base_xds)
+                # print("*******************")
 
-        print("sum", sum, sum_lazy)
-        assert (
-            sum == sum_lazy
-        ), "open_processing_set and load_processing_set VISIBILITY and WEIGHT values differ."
-        assert sum == pytest.approx(
-            expected_sum_value, rel=relative_tolerance
-        ), "VISIBILITY and WEIGHT values have changed."
+                start_check = time.time()
+                issues = check_datatree(ps_xdt)
 
-        if do_schema_check:
-            # print("*******************")
-            # print(ps_xdt.xr_ps.summary())
-            # #print(ps_xdt["ALMA_uid___A002_X1003af4_X75a3.split.avg_00"].field_and_source_base_xds)
-            # print("*******************")
+                print("***** Number of issues found:", len(issues))
+                assert len(issues) == 0, "Schema check failed, issues found: " + str(
+                    issues
+                )
+                print(
+                    f"Time to check datasets (all MSv4s) against schema: {time.time() - start_check}"
+                )
 
-            start_check = time.time()
-            issues = check_datatree(ps_xdt)
-
-            print("***** Number of issues found:", len(issues))
-            assert len(issues) == 0, "Schema check failed, issues found: " + str(issues)
-            print(
-                f"Time to check datasets (all MSv4s) against schema: {time.time() - start_check}"
-            )
-
-        check_expected_datasets_presence(ps_xdt, expected_secondary_xds)
+            check_expected_datasets_presence(ps_xdt, expected_secondary_xds)
+        finally:
+            # Ensure cleanup always happens, even if an exception occurs above
+            if os.path.isdir(ps_copy_name):
+                shutil.rmtree(ps_copy_name)  # Remove ps_xdt copy folder.
 
         ps_list.append(ps_xdt)
 
@@ -483,10 +491,6 @@ def test_alma(tmp_path: pathlib.Path):
 #     )
 
 
-@pytest.mark.skipif(
-    os.getenv("SKIP_TESTS_CASATOOLS") == "1",
-    reason="Skip tests that require casatasks. getcolnp not available in casatools.",
-)
 def test_ska_low(tmp_path: pathlib.Path):
     expected_subtables = {"antenna", "phased_array"}
     base_test(
@@ -498,10 +502,6 @@ def test_ska_low(tmp_path: pathlib.Path):
     )
 
 
-@pytest.mark.skipif(
-    os.getenv("SKIP_TESTS_CASATOOLS") == "1",
-    reason=" Skip tests that require casatasks. getcolnp not available in casatools.",
-)
 def test_ska_mid(tmp_path: pathlib.Path):
     expected_subtables = {"antenna"}
     base_test(

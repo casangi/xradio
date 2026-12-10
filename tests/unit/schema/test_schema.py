@@ -1,13 +1,42 @@
 import dataclasses
-from typing import Literal, Optional, Union
-import numpy
-import xarray
-import dask.array
-import pytest
 import inspect
+import itertools
 import json
+import re
+import warnings
+from typing import Literal
 
-from xradio.schema.typing import Attr, Coord, Coordof, Data, Dataof, Name
+import dask.array
+import numpy
+import pytest
+import xarray
+
+from xradio.schema.bases import (
+    dict_schema,
+    xarray_dataarray_schema,
+    xarray_dataset_schema,
+)
+from xradio.schema.check import (
+    ExtensionTypeWarning,
+    SchemaIssue,
+    SchemaIssues,
+    _check_value,
+    check_array,
+    check_dataset,
+    check_datatree,
+    check_dict,
+    check_dimensions,
+    is_extension_type,
+    register_dataset_type,
+    schema_checked,
+)
+from xradio.schema.dataclass import (
+    extract_field_docstrings,
+    xarray_dataclass_to_array_schema,
+    xarray_dataclass_to_dataset_schema,
+    xarray_dataclass_to_dict_schema,
+)
+from xradio.schema.export import export_schema_json_file, import_schema_json_file
 from xradio.schema.metamodel import (
     ArraySchema,
     ArraySchemaRef,
@@ -15,29 +44,7 @@ from xradio.schema.metamodel import (
     DatasetSchema,
     DictSchema,
 )
-from xradio.schema.check import (
-    check_array,
-    check_dataset,
-    check_dimensions,
-    check_dict,
-    schema_checked,
-    register_dataset_type,
-    check_datatree,
-    SchemaIssue,
-    SchemaIssues,
-    _check_value,
-)
-from xradio.schema.dataclass import (
-    xarray_dataclass_to_dict_schema,
-    xarray_dataclass_to_array_schema,
-    xarray_dataclass_to_dataset_schema,
-)
-from xradio.schema.bases import (
-    xarray_dataarray_schema,
-    xarray_dataset_schema,
-    dict_schema,
-)
-from xradio.schema.export import export_schema_json_file, import_schema_json_file
+from xradio.schema.typing import Attr, Coord, Coordof, Data, Dataof
 
 Dim1 = Literal["coord"]
 Dim2 = Literal["coord2"]
@@ -60,7 +67,7 @@ class _TestArraySchema:
     """Required attribute"""
     attr2: Attr[int] = 123
     """Required attribute with default"""
-    attr3: Optional[Attr[int]] = None
+    attr3: Attr[int] | None = None
     """Optional attribute with default"""
 
 
@@ -433,13 +440,13 @@ def test_check_array_wrong_type():
     )
     assert len(results) == 3
     assert results[0].path == [("attrs", "attr1")]
-    assert results[0].found == int
+    assert results[0].found is int
     assert results[0].expected == [str]
     assert results[1].path == [("attrs", "attr2")]
-    assert results[1].found == type
+    assert results[1].found is type
     assert results[1].expected == [int]
     assert results[2].path == [("attrs", "attr3")]
-    assert results[2].found == float
+    assert results[2].found is float
     assert results[2].expected == [int, type(None)]
 
 
@@ -452,9 +459,9 @@ def test_schema_checked_wrap():
     # benefit...)
     assert fn.__doc__ == "Docstring"
     sig = inspect.signature(fn)
-    assert sig.parameters["a"].annotation == int
+    assert sig.parameters["a"].annotation is int
     assert sig.parameters["b"].annotation == _TestArraySchema
-    assert sig.return_annotation == str
+    assert sig.return_annotation is str
 
 
 def test_schema_checked_no_annotation():
@@ -492,36 +499,7 @@ def test_schema_checked_annotation():
 
 def test_schema_checked_annotation_optional():
     @schema_checked
-    def fn(array: Optional[_TestArraySchema]):
-        pass
-
-    data = numpy.zeros(10, dtype=complex)
-    coords = [("coord", numpy.arange(10, dtype=float))]
-    attrs = {"attr1": "str", "attr2": 123, "attr3": 345}
-    array = xarray.DataArray(data, coords, attrs=attrs)
-    fn(array)
-
-    data = numpy.zeros(10, dtype=float)
-    array = xarray.DataArray(data, coords, attrs=attrs)
-    with pytest.raises(SchemaIssues) as exc_info:
-        fn(array)
-    assert exc_info.value.issues[0].path == [("array", None), ("dtype", None)]
-
-    # Should succeed
-    fn(None)
-
-    # Should fail
-    with pytest.raises(SchemaIssues) as exc_info:
-        fn(1)
-    assert exc_info.value.issues[0].path == [("array", None)]
-    print(exc_info.value.issues[0].expected)
-    assert exc_info.value.issues[0].expected == [xarray.DataArray, type(None)]
-    assert exc_info.value.issues[0].found == int
-
-
-def test_schema_checked_annotation_optional():
-    @schema_checked
-    def fn(array: Optional[_TestArraySchema]):
+    def fn(array: _TestArraySchema | None):
         pass
 
     data = numpy.zeros(10, dtype=complex)
@@ -544,7 +522,7 @@ def test_schema_checked_annotation_optional():
         fn(1)
     assert exc_info.value.issues[0].path == [("array", None)]
     assert exc_info.value.issues[0].expected == [xarray.DataArray, type(None)]
-    assert exc_info.value.issues[0].found == int
+    assert exc_info.value.issues[0].found is int
 
 
 @dict_schema
@@ -559,7 +537,7 @@ class _TestDictSchema:
     """Required attribute"""
     attr2: int = 123
     """Required attribute with default"""
-    attr3: Optional[int] = None
+    attr3: int | None = None
     """Optional attribute with default"""
 
 
@@ -643,7 +621,7 @@ def test_check_dict_typ():
     results = check_dict(data, TEST_DICT_SCHEMA)
     assert len(results) == 1
     assert results[0].path == [("", "attr2")]
-    assert results[0].found == str
+    assert results[0].found is str
     assert results[0].expected == [int]
 
     with pytest.raises(SchemaIssues):
@@ -656,7 +634,7 @@ def test_check_dict_missing():
     results = check_dict(data, TEST_DICT_SCHEMA)
     assert len(results) == 1
     assert results[0].path == [("", "attr2")]
-    assert results[0].found == None
+    assert results[0].found is None
     assert results[0].expected == ["int"]
 
     with pytest.raises(SchemaIssues):
@@ -675,7 +653,7 @@ class _TestDatasetSchemaCoord:
     """Required attribute"""
     attr2: Attr[int] = 123
     """Required attribute with default"""
-    attr3: Optional[Attr[int]] = None
+    attr3: Attr[int] | None = None
     """Optional attribute with default"""
 
 
@@ -689,21 +667,21 @@ class _TestDatasetSchema:
 
     coord: Coordof[_TestDatasetSchemaCoord]
     """Docstring of coordinate"""
-    coord2: Optional[Coord[Dim2, int]]
+    coord2: Coord[Dim2, int] | None
     """Docstring of second coordinate"""
     data_var: Dataof[_TestArraySchema]
     """Docstring of external data variable"""
-    data_var_simple: Optional[Data[Dim2, numpy.float32]]
+    data_var_simple: Data[Dim2, numpy.float32] | None
     """Docstring of simple optional data variable"""
     attr1: Attr[str]
     """Required attribute"""
     attr2: Attr[int] = 123
     """Required attribute with default"""
-    attr3: Optional[Attr[int]] = None
+    attr3: Attr[int] | None = None
     """Optional attribute with default"""
 
 
-def _dataclass_to_dict(obj, ignore=[]):
+def _dataclass_to_dict(obj, ignore=()):
     return {
         f.name: getattr(obj, f.name)
         for f in dataclasses.fields(type(obj))
@@ -714,7 +692,8 @@ def _dataclass_to_dict(obj, ignore=[]):
 # The equivalent of the above in the meta-model
 TEST_DATASET_SCHEMA = DatasetSchema(
     schema_name=__name__ + "._TestDatasetSchema",
-    dimensions=[["coord"], ["coord", "coord2"]],
+    dimensions=[["coord"]],
+    optional_dimensions=["coord2"],
     coordinates=[
         ArraySchemaRef(
             schema_name=__name__ + "._TestDatasetSchemaCoord",
@@ -796,25 +775,277 @@ def test_xarray_dataclass_to_dataset_schema():
     assert xarray_dataclass_to_dataset_schema(_TestDatasetSchema) == TEST_DATASET_SCHEMA
 
 
-def test_check_dataset():
-    attrs = {"attr1": "str", "attr2": 123, "attr3": 345}
-    coords = {
-        "coord": xarray.DataArray(
-            numpy.arange(10, dtype=float), dims=("coord",), attrs=attrs
-        ),
-        "coord2": numpy.arange(5, dtype=int),
+@xarray_dataarray_schema
+class _TestArraySubSchema(_TestArraySchema):
+    """Docstring of array subschema"""
+
+    attr3: Attr[int]
+    """Optional attribute redeclared as required"""
+    attr4: Attr[str] | None = None
+    """New optional attribute"""
+
+
+@xarray_dataset_schema
+class _TestDatasetSubSchema(_TestDatasetSchema):
+    """Docstring of dataset subschema"""
+
+    attr4: Attr[str] | None = None
+    """New optional attribute"""
+
+
+@dict_schema
+class _TestDictSubSchema(_TestDictSchema):
+    """Docstring of dict subschema"""
+
+    attr4: str | None = None
+    """New optional attribute"""
+
+
+def test_array_schema_of_subclass():
+    """A schema subclass gets its own schema, the base keeps its schema"""
+
+    schema = xarray_dataclass_to_array_schema(_TestArraySubSchema)
+    assert schema is not xarray_dataclass_to_array_schema(_TestArraySchema)
+    assert schema.schema_name == __name__ + "._TestArraySubSchema"
+    assert schema.class_docstring == "Docstring of array subschema"
+    assert [attr.name for attr in schema.attributes] == [
+        "attr1",
+        "attr2",
+        "attr3",
+        "attr4",
+    ]
+    assert xarray_dataclass_to_array_schema(_TestArraySchema) == TEST_ARRAY_SCHEMA
+
+
+def test_array_schema_of_subclass_docstrings():
+    """Field docstrings are read through the base classes"""
+
+    schema = xarray_dataclass_to_array_schema(_TestArraySubSchema)
+    assert schema.data_docstring == "Docstring of data"
+    assert [coord.docstring for coord in schema.coordinates] == [
+        "Docstring of coordinate"
+    ]
+    assert {attr.name: attr.docstring for attr in schema.attributes} == {
+        "attr1": "Required attribute",
+        "attr2": "Required attribute with default",
+        "attr3": "Optional attribute redeclared as required",
+        "attr4": "New optional attribute",
     }
-    data_vars = {
-        "data_var": ("coord", numpy.zeros(10, dtype=complex), attrs),
-        "data_var_simple": ("coord2", numpy.zeros(5, dtype=numpy.float32)),
+
+
+def test_array_schema_of_subclass_redeclared_required():
+    """An optional base field redeclared without a default is required"""
+
+    sub = xarray_dataclass_to_array_schema(_TestArraySubSchema)
+    assert {a.name: a.optional for a in sub.attributes}["attr3"] is False
+    assert {a.name: a.optional for a in TEST_ARRAY_SCHEMA.attributes}["attr3"] is True
+
+    array = _TestArraySchema(data=[1j], coord=[0.5], attr1="a")
+    assert not check_array(array, _TestArraySchema)
+    issues = check_array(array, _TestArraySubSchema)
+    assert [issue.path for issue in issues] == [[("attrs", "attr3")]]
+
+
+def test_array_constructor_of_subclass():
+    """The constructor of a subclass applies the subclass schema"""
+
+    array = _TestArraySubSchema(data=[1j], coord=[0.5], attr1="a", attr3=1, attr4="new")
+    assert array.attrs == {"attr1": "a", "attr2": 123, "attr3": 1, "attr4": "new"}
+    with pytest.raises(SchemaIssues):
+        _TestArraySubSchema(data=[1j], coord=[0.5], attr1="a")
+
+
+def test_dataset_schema_of_subclass():
+    """Same for dataset schemas: own schema, inherited docstrings"""
+
+    schema = xarray_dataclass_to_dataset_schema(_TestDatasetSubSchema)
+    assert schema is not xarray_dataclass_to_dataset_schema(_TestDatasetSchema)
+    assert schema.schema_name == __name__ + "._TestDatasetSubSchema"
+    assert schema.class_docstring == "Docstring of dataset subschema"
+    assert schema.dimensions == TEST_DATASET_SCHEMA.dimensions
+    assert schema.optional_dimensions == TEST_DATASET_SCHEMA.optional_dimensions
+    assert schema.coordinates == TEST_DATASET_SCHEMA.coordinates
+    assert schema.data_vars == TEST_DATASET_SCHEMA.data_vars
+    assert schema.attributes[:-1] == TEST_DATASET_SCHEMA.attributes
+    assert schema.attributes[-1].name == "attr4"
+    assert schema.attributes[-1].docstring == "New optional attribute"
+    assert xarray_dataclass_to_dataset_schema(_TestDatasetSchema) == TEST_DATASET_SCHEMA
+
+
+def test_dict_schema_of_subclass():
+    """Same for dict schemas: own schema, inherited docstrings"""
+
+    schema = xarray_dataclass_to_dict_schema(_TestDictSubSchema)
+    assert schema is not xarray_dataclass_to_dict_schema(_TestDictSchema)
+    assert schema.schema_name == __name__ + "._TestDictSubSchema"
+    assert schema.class_docstring == "Docstring of dict subschema"
+    assert schema.attributes[:-1] == TEST_DICT_SCHEMA.attributes
+    assert schema.attributes[-1].name == "attr4"
+    assert schema.attributes[-1].docstring == "New optional attribute"
+    assert not check_dict({"attr1": "a", "attr2": 1, "attr4": "x"}, _TestDictSubSchema)
+    assert check_dict({"attr1": "a", "attr2": 1, "attr4": 1}, _TestDictSubSchema)
+    assert xarray_dataclass_to_dict_schema(_TestDictSchema) == TEST_DICT_SCHEMA
+
+
+class _PlainMixin:
+    """Not a dataclass: contributes no fields, so no docstrings"""
+
+    plain: str = "x"
+    """Docstring of a non-field"""
+
+
+@dict_schema
+class _TestDictSubSchemaRedeclared(_PlainMixin, _TestDictSchema):
+    """Redeclares fields with and without docstrings"""
+
+    attr1: str
+    """New docstring of attr1"""
+    attr2: int = 456
+
+
+def test_extract_field_docstrings_through_bases():
+    """A derived docstring wins, a redeclaration without docstring keeps the
+    base docstring, and classes that are not dataclasses are skipped"""
+
+    assert extract_field_docstrings(_TestDictSubSchemaRedeclared) == {
+        "attr1": "New docstring of attr1",
+        "attr2": "Required attribute with default",
+        "attr3": "Optional attribute with default",
     }
-    dataset = xarray.Dataset(data_vars, coords, attrs)
-    issues = check_dataset(dataset, TEST_DATASET_SCHEMA)
-    assert not issues
-    numpy.testing.assert_equal(dataset["data_var"], numpy.zeros(10, dtype=complex))
-    numpy.testing.assert_equal(
-        dataset["data_var_simple"], numpy.zeros(5, dtype=numpy.float32)
+    schema = xarray_dataclass_to_dict_schema(_TestDictSubSchemaRedeclared)
+    assert [(a.name, a.default) for a in schema.attributes] == [
+        ("attr1", None),
+        ("attr2", 456),
+        ("attr3", None),
+    ]
+
+
+@xarray_dataarray_schema
+class _TestKwOnlyBase:
+    """Base whose attributes are keyword-only"""
+
+    data: Data[Dim1, float]
+    """Docstring of base data"""
+    _: dataclasses.KW_ONLY
+    attr1: Attr[str] = "a"
+    """Defaulted base attribute"""
+
+
+@xarray_dataarray_schema
+class _TestKwOnlySub(_TestKwOnlyBase):
+    """Subclass adding a required attribute after defaulted base attributes"""
+
+    attr2: Attr[str]
+    """Required subclass attribute"""
+
+
+def test_keyword_only_base_attributes():
+    """data stays positional, defaulted base attributes are keyword-only"""
+
+    params = inspect.signature(_TestKwOnlySub.__init__).parameters
+    assert params["data"].kind is inspect.Parameter.POSITIONAL_OR_KEYWORD
+    assert params["attr2"].kind is inspect.Parameter.POSITIONAL_OR_KEYWORD
+    assert params["attr1"].kind is inspect.Parameter.KEYWORD_ONLY
+    schema = xarray_dataclass_to_array_schema(_TestKwOnlySub)
+    assert [a.name for a in schema.attributes] == ["attr1", "attr2"]
+    array = _TestKwOnlySub([1.0], attr2="b")
+    assert array.attrs == {"attr1": "a", "attr2": "b"}
+    assert not check_array(array, _TestKwOnlySub)
+
+
+@dataclasses.dataclass(init=True, repr=False, eq=False, frozen=True)
+class _TestUndecoratedBase:
+    """Undecorated frozen dataclass base, like the shared bases of xradio.schema"""
+
+    data: Data[Dim1, float]
+    """Docstring of base data"""
+    _: dataclasses.KW_ONLY
+    attr1: Attr[str] | None = None
+    """Docstring of base attribute"""
+
+
+@xarray_dataarray_schema
+class _TestUndecoratedBaseSub(_TestUndecoratedBase):
+    """Subclass of an undecorated base"""
+
+    attr2: Attr[str]
+    """Required subclass attribute"""
+    _: dataclasses.KW_ONLY
+    attr1: Attr[str] = "a"
+
+
+def test_schema_of_undecorated_base_subclass():
+    """A schema subclass of an undecorated frozen dataclass takes over its
+    fields and docstrings, base fields first; a redeclaration keeps the
+    position and docstring of the base field"""
+
+    schema = xarray_dataclass_to_array_schema(_TestUndecoratedBaseSub)
+    assert schema.schema_name == __name__ + "._TestUndecoratedBaseSub"
+    assert schema.data_docstring == "Docstring of base data"
+    assert [
+        (a.name, a.optional, a.default, a.docstring) for a in schema.attributes
+    ] == [
+        ("attr1", False, "a", "Docstring of base attribute"),
+        ("attr2", False, None, "Required subclass attribute"),
+    ]
+    params = inspect.signature(_TestUndecoratedBaseSub.__init__).parameters
+    assert [(name, p.kind.name) for name, p in params.items() if name != "self"] == [
+        ("data", "POSITIONAL_OR_KEYWORD"),
+        ("attr2", "POSITIONAL_OR_KEYWORD"),
+        ("attr1", "KEYWORD_ONLY"),
+    ]
+    array = _TestUndecoratedBaseSub([1.0], attr2="b")
+    assert array.attrs == {"attr1": "a", "attr2": "b"}
+
+
+class _TestArraySubSchemaNotDecorated(_TestArraySchema):
+    """Array subschema that is not decorated"""
+
+    attr1: Attr[Literal["sub"]]
+
+
+class _TestDictSubSchemaNotDecorated(_TestDictSchema):
+    pass
+
+
+@dict_schema
+class _TestDictWithNotDecoratedFields:
+    """Fields annotated with schema subclasses that are not decorated"""
+
+    da: _TestArraySubSchemaNotDecorated
+    dct: _TestDictSubSchemaNotDecorated
+
+
+def test_schema_of_not_decorated_subclass():
+    """A schema subclass without a decorator of its own gets its own schema,
+    the same through a field annotation (looked up first, when the dict
+    schema above was decorated) as through check_array or its constructor.
+    Without a docstring of its own, it inherits the class docstring"""
+
+    fields = {
+        attr.name: attr
+        for attr in xarray_dataclass_to_dict_schema(
+            _TestDictWithNotDecoratedFields
+        ).attributes
+    }
+    array_schema = xarray_dataclass_to_array_schema(_TestArraySubSchemaNotDecorated)
+    assert fields["da"].array_schema is array_schema
+    assert array_schema.schema_name == __name__ + "._TestArraySubSchemaNotDecorated"
+    assert array_schema.class_docstring == "Array subschema that is not decorated"
+    dct_schema = xarray_dataclass_to_dict_schema(_TestDictSubSchemaNotDecorated)
+    assert fields["dct"].dict_schema is dct_schema
+    assert dct_schema.class_docstring == TEST_DICT_SCHEMA.class_docstring
+
+    array = _TestArraySchema(data=[1j], coord=[0.5], attr1="a")
+    issues = check_array(array, _TestArraySubSchemaNotDecorated)
+    assert [issue.path for issue in issues] == [[("attrs", "attr1")]]
+    issues = check_dict(
+        {"da": array, "dct": {"attr1": "a", "attr2": 1}},
+        _TestDictWithNotDecoratedFields,
     )
+    assert [issue.path[-1] for issue in issues] == [("attrs", "attr1")]
+    array = _TestArraySubSchemaNotDecorated(data=[1j], coord=[0.5], attr1="sub")
+    assert not check_array(array, _TestArraySubSchemaNotDecorated)
 
 
 def test_check_dataset_constructor_dataset_style():
@@ -1109,22 +1340,11 @@ def test_check_dict_dict_attribute():
     assert check_dict({"da": {"attr2": 234, "attr3": 345}}, _DictSchema)
 
 
-def test_check_dict_dict_attribute():
-    # Check inside dictionary
-    @dict_schema
-    class _DictSchema:
-        da: _TestDictSchema
-
-    assert not check_dict(
-        {"da": {"attr1": "asd", "attr2": 234, "attr3": 345}}, _DictSchema
-    )
-    assert check_dict({"da": {"attr2": 234, "attr3": 345}}, _DictSchema)
-
-
 TEST_DATASET_SCHEMA_JSON = {
     "$class": "DatasetSchema",
     "schema_name": "tests.unit.schema.test_schema._TestDatasetSchema",
-    "dimensions": [["coord"], ["coord", "coord2"]],
+    "dimensions": [["coord"]],
+    "optional_dimensions": ["coord2"],
     "coordinates": [
         {
             "$class": "ArraySchemaRef",
@@ -1264,13 +1484,12 @@ TEST_DATASET_SCHEMA_JSON = {
 
 
 def test_schema_export(tmp_path):
-
     # Export schema
     tmp_fname = tmp_path / "test_dataset_schema.json"
     export_schema_json_file(_TestDatasetSchema, tmp_fname)
 
     # Check against reference
-    with open(tmp_fname, "r", encoding="utf8") as f:
+    with open(tmp_fname, encoding="utf8") as f:
         assert json.load(f) == TEST_DATASET_SCHEMA_JSON
 
     # Check import round-trip
@@ -1297,7 +1516,7 @@ class _TestMultiVersionArray:
 
     data: Data[Dim1, float]
     """Data"""
-    allow_multiple_versions: Optional[Attr[bool]] = True
+    allow_multiple_versions: Attr[bool] | None = True
 
 
 @xarray_dataset_schema
@@ -1329,7 +1548,7 @@ class _DictWithDataArrayAttr:
 
 @dict_schema
 class _DictWithOptionalDataArrayAttr:
-    da: Optional[_TestArraySchema]
+    da: _TestArraySchema | None
 
 
 @dict_schema
@@ -1339,7 +1558,7 @@ class _DictWithNestedDictAttr:
 
 @dict_schema
 class _DictWithOptionalNestedDictAttr:
-    nested: Optional[_TestDictSchema]
+    nested: _TestDictSchema | None
 
 
 @dict_schema
@@ -1349,7 +1568,7 @@ class _DictWithListStrAttr:
 
 @dict_schema
 class _DictWithOptionalListStrAttr:
-    tags: Optional[list[str]]
+    tags: list[str] | None
 
 
 @dict_schema
@@ -1698,6 +1917,203 @@ def test_check_dimensions_replace_hint():
     assert "replace" in issues[0].message
 
 
+def test_check_dimensions_optional():
+    """Optional dimensions may be present in any combination."""
+    for dims in [("coord",), ("coord", "opt1"), ("opt2", "coord", "opt1")]:
+        assert not check_dimensions(
+            dims,
+            [["coord"]],
+            check_order=False,
+            optional_dimensions={"opt1", "opt2"},
+        )
+
+
+def test_check_dimensions_optional_hints():
+    """The hints name neither optional nor allowed superfluous dimensions."""
+    optional = {"opt1", "opt2"}
+
+    issues = check_dimensions(
+        ("opt1",), [["coord"]], check_order=False, optional_dimensions=optional
+    )
+    assert len(issues) == 1
+    assert issues[0].message == "Missing dimension 'coord'!"
+    assert issues[0].expected == [["coord"]]
+    assert issues[0].found == ["opt1"]
+
+    issues = check_dimensions(
+        ("coord", "opt1", "extra"),
+        [["coord"]],
+        check_order=False,
+        optional_dimensions=optional,
+    )
+    assert issues[0].message == "Superfluous coordinate 'extra'?"
+
+    issues = check_dimensions(
+        ("opt2", "extra"), [["coord"]], check_order=False, optional_dimensions=optional
+    )
+    assert issues[0].message == "Unexpected coordinates, replace 'extra' by 'coord'?"
+
+    assert not check_dimensions(
+        ("coord", "opt1", "extra"),
+        [["coord"]],
+        check_order=False,
+        allow_superflous={"extra"},
+        optional_dimensions=optional,
+    )
+
+
+def _dataset_schema_classes():
+    """The dataset schema classes of the measurement set and image schemas"""
+    import xradio.image.schema
+    import xradio.measurement_set.schema
+    from xradio.schema.bases import is_dataset_schema
+
+    return [
+        obj
+        for module in (xradio.measurement_set.schema, xradio.image.schema)
+        for obj in vars(module).values()
+        if is_dataset_schema(obj) and obj.__module__ == module.__name__
+    ]
+
+
+def _sorted_hints(message: str) -> str:
+    """A check_dimensions message with the names in each hint sorted (they
+    come from sets, so their order is arbitrary)"""
+    return re.sub(
+        r"'[^']*'(?:,'[^']*')*",
+        lambda match: ",".join(sorted(match.group(0).split(","))),
+        message,
+    )
+
+
+@pytest.mark.parametrize(
+    "schema_class", _dataset_schema_classes(), ids=lambda klass: klass.__name__
+)
+def test_optional_dimensions_check_like_the_powerset(schema_class):
+    """Required plus optional dimensions accept exactly the datasets that the
+    powerset of the optional dimensions accepted (DatasetSchema.dimensions
+    listed every combination before optional_dimensions), with the same
+    issue: every combination of the schema's dimensions and two foreign ones,
+    with and without allowed superfluous dimensions."""
+    schema = xarray_dataclass_to_dataset_schema(schema_class)
+    (required,) = schema.dimensions
+    optional = schema.optional_dimensions or []
+    assert not set(required) & set(optional)
+    assert set(required) | set(optional) == {
+        dim
+        for array in schema.coordinates + schema.data_vars
+        for dims in array.dimensions
+        for dim in dims
+    }
+    powerset = [
+        required + list(subset)
+        for count in range(len(optional) + 1)
+        for subset in itertools.combinations(optional, count)
+    ]
+    candidates = required + optional + ["foreign1", "foreign2"]
+    allow_options = [frozenset(), frozenset({"foreign1"})]
+    allow_options += [frozenset(dims[:1]) for dims in (required, optional) if dims]
+    for count in range(len(candidates) + 1):
+        for dims in itertools.combinations(candidates, count):
+            for allow in allow_options:
+                old = check_dimensions(
+                    dims, powerset, check_order=False, allow_superflous=allow
+                )
+                new = check_dimensions(
+                    dims,
+                    schema.dimensions,
+                    check_order=False,
+                    allow_superflous=allow,
+                    optional_dimensions=set(optional),
+                )
+                assert bool(new) == bool(old), (dims, allow)
+                if old:
+                    assert len(new) == len(old) == 1
+                    assert _sorted_hints(new[0].message) == _sorted_hints(
+                        old[0].message
+                    )
+                    assert (new[0].path, new[0].found) == (old[0].path, old[0].found)
+
+
+def test_dataset_schema_required_and_optional_dimensions():
+    from xradio.image.schema import ImageXds
+    from xradio.measurement_set.schema import SpectrumXds, VisibilityXds
+
+    schema = xarray_dataclass_to_dataset_schema(ImageXds)
+    # time and frequency are optional, as polynomial dims can take their place
+    assert schema.dimensions == [["polarization"]]
+    assert schema.optional_dimensions == [
+        "time",
+        "frequency",
+        "time_polynomial",
+        "frequency_polynomial",
+        "frequency_polynomial_moment",
+        "l",
+        "m",
+        "u",
+        "v",
+        "beam_params_label",
+    ]
+    # No optional dimensions: None, which the JSON export omits
+    for schema_class in (VisibilityXds, SpectrumXds):
+        schema = xarray_dataclass_to_dataset_schema(schema_class)
+        assert len(schema.dimensions) == 1
+        assert schema.optional_dimensions is None
+
+
+def test_schema_export_without_optional_dimensions(tmp_path):
+    from xradio.measurement_set.schema import VisibilityXds
+
+    export_schema_json_file(VisibilityXds, tmp_path / "schema.json")
+    with open(tmp_path / "schema.json", encoding="utf8") as f:
+        exported = json.load(f)
+    assert "optional_dimensions" not in exported
+    assert import_schema_json_file(tmp_path / "schema.json").optional_dimensions is None
+
+
+def test_powerset_schema_json_still_checks(tmp_path):
+    """A schema exported before optional_dimensions, which lists every
+    combination of dimensions, still imports and checks datasets as before."""
+    schema = xarray_dataclass_to_dataset_schema(_TestDatasetSchema)
+    with open(tmp_path / "schema.json", "w", encoding="utf8") as f:
+        json.dump(
+            {
+                **TEST_DATASET_SCHEMA_JSON,
+                "dimensions": [["coord"], ["coord", "coord2"]],
+                "optional_dimensions": None,
+            },
+            f,
+        )
+    old_schema = import_schema_json_file(tmp_path / "schema.json")
+    assert old_schema.optional_dimensions is None
+    assert old_schema.dimensions == [["coord"], ["coord", "coord2"]]
+
+    attrs = {"attr1": "str", "attr2": 123, "attr3": 345}
+    coord = xarray.DataArray(numpy.arange(10.0), dims=("coord",), attrs=attrs)
+    dataset = xarray.Dataset(
+        {"data_var": (("coord",), numpy.zeros(10, dtype=complex), attrs)},
+        {"coord": coord},
+        attrs,
+    )
+    with_coord2 = dataset.assign(
+        data_var_simple=(("coord2",), numpy.zeros(5, dtype=numpy.float32))
+    ).assign_coords(coord2=numpy.arange(5))
+    with_extra = dataset.assign(extra_var=(("extra",), numpy.zeros(2)))
+    for xds in (dataset, with_coord2, with_extra):
+        old = check_dataset(xds, old_schema)
+        new = check_dataset(xds, schema)
+        # The same issues, except that a dimension issue expects the
+        # required dimensions only, instead of every combination
+        assert [(i.path, i.message, i.found) for i in old] == [
+            (i.path, i.message, i.found) for i in new
+        ]
+    assert not check_dataset(with_coord2, old_schema)
+    (issue,) = check_dataset(with_extra, old_schema)
+    assert issue.expected == [["coord"], ["coord", "coord2"]]
+    (issue,) = check_dataset(with_extra, schema)
+    assert issue.expected == [["coord"]]
+
+
 # ---------------------------------------------------------------------------
 # _check_value() — dict → DataArray conversion
 # ---------------------------------------------------------------------------
@@ -1836,8 +2252,8 @@ def isolated_dataset_types(monkeypatch):
 
 
 def test_register_dataset_type(isolated_dataset_types):
-    from xradio.schema.check import _DATASET_TYPES
     from xradio.schema import xarray_dataclass_to_dataset_schema
+    from xradio.schema.check import _DATASET_TYPES
 
     schema = xarray_dataclass_to_dataset_schema(_TestRegisteredDatasetSchema)
     register_dataset_type(schema)
@@ -1846,7 +2262,7 @@ def test_register_dataset_type(isolated_dataset_types):
 
 
 def test_register_dataset_type_no_literal():
-    from xradio.schema.metamodel import DatasetSchema, AttrSchemaRef
+    from xradio.schema.metamodel import AttrSchemaRef, DatasetSchema
 
     schema_no_literal = DatasetSchema(
         schema_name="test_no_literal",
@@ -1867,6 +2283,34 @@ def test_register_dataset_type_no_literal():
     )
     with pytest.warns(UserWarning, match='Attribute "type" should be a literal'):
         register_dataset_type(schema_no_literal)
+
+
+def test_dataset_subschema_keeps_registration(isolated_dataset_types):
+    from xradio.schema.check import _DATASET_TYPES
+
+    schema = xarray_dataclass_to_dataset_schema(_TestRegisteredDatasetSchema)
+    assert _DATASET_TYPES["test_registered_type"] is schema
+
+    # A subclass inheriting "type" does not take over the registration
+    @xarray_dataset_schema
+    class _Sub(_TestRegisteredDatasetSchema):
+        extra: Attr[str]
+
+    assert _DATASET_TYPES["test_registered_type"] is schema
+    dataset = xarray.Dataset(
+        coords={"coord": numpy.arange(5, dtype=float)},
+        attrs={"type": "test_registered_type"},
+    )
+    assert not check_datatree(xarray.DataTree(dataset=dataset))
+
+    # A subclass declaring its own "type" is registered under it
+    @xarray_dataset_schema
+    class _SubWithType(_TestRegisteredDatasetSchema):
+        type: Attr[Literal["test_registered_subtype"]]
+
+    sub_schema = xarray_dataclass_to_dataset_schema(_SubWithType)
+    assert _DATASET_TYPES["test_registered_subtype"] is sub_schema
+    assert _DATASET_TYPES["test_registered_type"] is schema
 
 
 # ---------------------------------------------------------------------------
@@ -1931,6 +2375,128 @@ def test_check_datatree_with_parent_dims():
     assert not child_issues
 
 
+@pytest.mark.parametrize(
+    "typ",
+    [
+        "extension:gains.quartical",
+        "extension:delay.gains.quartical",
+        "extension:gains.quartical.sarao.ac.za",
+        "extension:gains_v2.quartical2",
+    ],
+)
+def test_is_extension_type_valid(typ):
+    assert is_extension_type(typ)
+
+
+@pytest.mark.parametrize(
+    "typ",
+    [
+        None,
+        42,
+        "visibility",
+        "gains.quartical",
+        "extension:",
+        "extension:gains",
+        "extension:Gains.quartical",
+        "extension:gains-v2.quartical",
+        "extension:gains..quartical",
+        "extension:gains.quartical.",
+        "extension:.gains.quartical",
+        "extension:2gains.quartical",
+        "extension:gains/quartical",
+        "extension: gains.quartical",
+    ],
+)
+def test_is_extension_type_invalid(typ):
+    assert not is_extension_type(typ)
+
+
+def test_check_datatree_unregistered_extension_skipped():
+    dataset = xarray.Dataset(
+        {"x": ("coord", numpy.arange(5))},
+        attrs={"type": "extension:gains.quartical"},
+    )
+    with pytest.warns(ExtensionTypeWarning, match="extension:gains.quartical"):
+        assert not check_datatree(xarray.DataTree(dataset=dataset))
+
+
+def test_check_datatree_registered_extension_no_warning():
+    dataset = xarray.Dataset(
+        attrs={"type": "extension:registered.xradio_tests"},
+        coords={"coord": numpy.arange(5, dtype=float)},
+    )
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", ExtensionTypeWarning)
+        assert not check_datatree(xarray.DataTree(dataset=dataset))
+
+
+def test_check_datatree_malformed_extension():
+    dataset = xarray.Dataset(
+        {"x": ("coord", numpy.arange(5))},
+        attrs={"type": "extension:Gains"},
+    )
+    issues = check_datatree(xarray.DataTree(dataset=dataset))
+    assert len(issues) == 1
+    assert "Malformed extension dataset type" in issues[0].message
+    assert issues[0].found == "extension:Gains"
+
+
+@xarray_dataset_schema
+class _TestExtensionDatasetSchema:
+    """Schema of a registered extension dataset type"""
+
+    coord: Coord[Dim1, float]
+    """Coordinate"""
+    type: Attr[Literal["extension:registered.xradio_tests"]]
+    """Type identifier"""
+
+
+def test_check_datatree_registered_extension_checked():
+    # Conforming
+    dataset = xarray.Dataset(
+        attrs={"type": "extension:registered.xradio_tests"},
+        coords={"coord": numpy.arange(5, dtype=float)},
+    )
+    assert not check_datatree(xarray.DataTree(dataset=dataset))
+
+    # Wrong coordinate dtype must be reported, not skipped
+    dataset = xarray.Dataset(
+        attrs={"type": "extension:registered.xradio_tests"},
+        coords={"coord": numpy.arange(5, dtype=complex)},
+    )
+    issues = check_datatree(xarray.DataTree(dataset=dataset))
+    assert issues
+    assert all(i.path[0] == ("", "/") for i in issues.issues)
+
+
+def test_check_datatree_extension_children_checked():
+    # Children of an unregistered extension node are checked against
+    # their own types
+    schema = xarray_dataclass_to_dataset_schema(_TestRegisteredDatasetSchema)
+    register_dataset_type(schema)
+
+    ext_ds = xarray.Dataset(
+        {"x": ("coord", numpy.arange(5))},
+        attrs={"type": "extension:gains.quartical"},
+    )
+    good_ds = xarray.Dataset(
+        attrs={"type": "test_registered_type"},
+        coords={"coord": numpy.arange(5, dtype=float)},
+    )
+    unknown_ds = xarray.Dataset(
+        {"x": ("coord", numpy.arange(5))},
+        attrs={"type": "nonexistent_schema_type_xyz"},
+    )
+    dt = xarray.DataTree.from_dict(
+        {"/ext": ext_ds, "/ext/good": good_ds, "/ext/unknown": unknown_ds}
+    )
+    with pytest.warns(ExtensionTypeWarning):
+        issues = check_datatree(dt)
+    assert len(issues) == 1
+    assert issues[0].path == [("", "/ext/unknown")]
+    assert "Unknown dataset type" in issues[0].message
+
+
 # ---------------------------------------------------------------------------
 # schema_checked() — check_parameters forms
 # ---------------------------------------------------------------------------
@@ -1971,3 +2537,381 @@ def test_schema_checked_params_skips_unchecked():
 
     fn_checked = schema_checked(fn, check_parameters=["b"])
     fn_checked(a="wrong_type_but_not_checked", b="correct_str")
+
+
+# ---------------------------------------------------------------------------
+# check_data_vars() multiple version name matching
+# ---------------------------------------------------------------------------
+
+
+def test_check_dataset_multi_version_boundary_prefix():
+    # A version of a data variable is the canonical name itself or the
+    # canonical name followed by an underscore separated suffix. Names that
+    # merely contain the canonical name (e.g. "prefix_data_var") or continue
+    # it without a separator (e.g. "data_varx") must NOT be matched, and so
+    # their (wrong) dtype must not be flagged.
+    attrs = {"attr1": "str"}
+    coords = {"coord": numpy.arange(10, dtype=float)}
+    data_vars = {
+        "data_var": ("coord", numpy.zeros(10, dtype=float)),
+        "prefix_data_var": ("coord", numpy.zeros(10, dtype=int)),
+        "data_varx": ("coord", numpy.zeros(10, dtype=int)),
+    }
+    assert not check_dataset(
+        xarray.Dataset(data_vars, coords, attrs), _TestDatasetSchemaMultiVersion
+    )
+
+
+def test_check_dataset_multi_version_suffix_checked():
+    # A "_" separated suffix version with the wrong dtype must be flagged
+    attrs = {"attr1": "str"}
+    coords = {"coord": numpy.arange(10, dtype=float)}
+    data_vars = {
+        "data_var": ("coord", numpy.zeros(10, dtype=float)),
+        "data_var_v2": ("coord", numpy.zeros(10, dtype=int)),
+    }
+    issues = check_dataset(
+        xarray.Dataset(data_vars, coords, attrs), _TestDatasetSchemaMultiVersion
+    )
+    assert len(issues) == 1
+    # The issue is reported under the name of the version that has it, not
+    # under the canonical schema name ("data_var")
+    assert issues[0].path == [("data_vars", "data_var_v2"), ("dtype", None)]
+    assert "data_vars['data_var_v2'].dtype" in str(issues)
+
+
+def test_check_dataset_multi_version_missing_required():
+    # A required multi-version variable without any version present is
+    # reported under its canonical name
+    attrs = {"attr1": "str"}
+    coords = {"coord": numpy.arange(10, dtype=float)}
+    data_vars = {"other_var": ("coord", numpy.zeros(10, dtype=float))}
+    issues = check_dataset(
+        xarray.Dataset(data_vars, coords, attrs), _TestDatasetSchemaMultiVersion
+    )
+    assert [issue.path for issue in issues] == [[("data_vars", "data_var")]]
+
+
+# ---------------------------------------------------------------------------
+# Array constructors with string dimension coordinates
+# ---------------------------------------------------------------------------
+
+DimLabel = Literal["label"]
+
+
+@xarray_dataarray_schema
+class _TestStringCoordArraySchema:
+    """Array schema with a string dimension coordinate"""
+
+    data: Data[DimLabel, float]
+    label: Coord[DimLabel, str]
+
+
+def test_check_array_constructor_string_coord():
+    array = _TestStringCoordArraySchema(numpy.zeros(3), label=["a", "b", "c"])
+    assert list(array.label.values) == ["a", "b", "c"]
+
+
+def test_check_array_constructor_string_coord_omitted():
+    # A string coordinate cannot be filled in with a numeric range, so
+    # omitting it must give schema issues rather than a numpy TypeError
+    with pytest.raises(SchemaIssues) as excinfo:
+        _TestStringCoordArraySchema(numpy.zeros(3))
+    assert [issue.path[0] for issue in excinfo.value.issues] == [("coords", "label")]
+
+
+# ---------------------------------------------------------------------------
+# check_dataset() with classes that are not dataset schemas
+# ---------------------------------------------------------------------------
+
+
+def test_check_dataset_plain_class():
+    class NotASchema:
+        pass
+
+    with pytest.raises(TypeError) as excinfo:
+        check_dataset(_make_valid_dataset(), NotASchema)
+    message = str(excinfo.value)
+    assert message.startswith("check_dataset: Expected DatasetSchema")
+    assert "NotASchema" in message and "not a dataset schema" in message
+    assert "Did you mean" not in message
+
+
+def test_check_dataset_array_schema_class():
+    with pytest.raises(TypeError, match="use check_array"):
+        check_dataset(_make_valid_dataset(), _TestArraySchema)
+
+
+def test_check_dataset_dict_schema_class():
+    with pytest.raises(TypeError, match="use check_dict"):
+        check_dataset(_make_valid_dataset(), _TestDictSchema)
+
+
+@pytest.mark.parametrize("suffix", ["", "Accessor"])
+def test_check_dataset_class_named_like_schema(isolated_dataset_types, suffix):
+    # A class with the name of a registered dataset schema, or that name
+    # followed by "Accessor" (an accessor class next to its schema), is not
+    # mistaken for it, and the schema is suggested
+    from xradio.schema import xarray_dataclass_to_dataset_schema
+
+    schema = xarray_dataclass_to_dataset_schema(_TestRegisteredDatasetSchema)
+    register_dataset_type(schema)
+    look_alike = type(
+        f"_TestRegisteredDatasetSchema{suffix}", (), {"__module__": "elsewhere"}
+    )
+    with pytest.raises(TypeError) as excinfo:
+        check_dataset(_make_valid_dataset(), look_alike)
+    message = str(excinfo.value)
+    assert f"elsewhere._TestRegisteredDatasetSchema{suffix}" in message
+    assert f"Did you mean the dataset schema {schema.schema_name}?" in message
+
+
+# ---------------------------------------------------------------------------
+# check_dict() list[float] and list[list[float]] attributes
+# ---------------------------------------------------------------------------
+
+
+@dict_schema
+class _DictWithListFloatAttr:
+    params: list[float]
+    matrix: list[list[float]] | None
+
+
+def test_dict_schema_list_float_value_schema():
+    schema = xarray_dataclass_to_dict_schema(_DictWithListFloatAttr)
+    types = {attr.name: (attr.type, attr.optional) for attr in schema.attributes}
+    assert types["params"] == ("list[float]", False)
+    assert types["matrix"] == ("list[list[float]]", True)
+
+
+def test_check_dict_list_float_valid():
+    assert not check_dict({"params": [0.0, 1.5]}, _DictWithListFloatAttr)
+    assert not check_dict(
+        {"params": [0.0], "matrix": [[1.0, 0.0], [0.0, 1.0]]}, _DictWithListFloatAttr
+    )
+
+
+def test_check_dict_list_float_invalid():
+    issues = check_dict({"params": "not_a_list"}, _DictWithListFloatAttr)
+    assert len(issues) == 1
+    assert "list of floats" in issues[0].message
+
+    issues = check_dict({"params": [1.0, "two"]}, _DictWithListFloatAttr)
+    assert len(issues) == 1
+
+
+def test_check_dict_list_list_float_invalid():
+    issues = check_dict({"params": [0.0], "matrix": [1.0, 0.0]}, _DictWithListFloatAttr)
+    assert len(issues) == 1
+    assert "list of lists of floats" in issues[0].message
+
+    issues = check_dict(
+        {"params": [0.0], "matrix": [[1.0, "zero"]]}, _DictWithListFloatAttr
+    )
+    assert len(issues) == 1
+
+
+# ---------------------------------------------------------------------------
+# float values accept Python ints (not bools), as list[float] does
+# ---------------------------------------------------------------------------
+
+
+@dict_schema
+class _DictWithFloatAttr:
+    value: float
+    optional_value: float | None = None
+
+
+@pytest.mark.parametrize("value", [1.5, 2, 0, -3, numpy.float64(1.5)])
+def test_check_dict_float_accepts_int(value):
+    assert not check_dict({"value": value}, _DictWithFloatAttr)
+    assert not check_dict({"value": 1.0, "optional_value": value}, _DictWithFloatAttr)
+
+
+@pytest.mark.parametrize(
+    "value", [True, False, "1.5", [1.5], numpy.float32(1.5), numpy.int64(2)]
+)
+def test_check_dict_float_rejects_other_types(value):
+    (issue,) = check_dict({"value": value}, _DictWithFloatAttr)
+    assert issue.path == [("", "value")]
+    assert issue.message == f"{type(value).__name__} is not a float!"
+    assert issue.expected == [float]
+    assert issue.found is type(value)
+
+    (issue,) = check_dict({"value": 1.0, "optional_value": value}, _DictWithFloatAttr)
+    assert issue.expected == [float, type(None)]
+
+
+def test_check_array_float_attribute_accepts_int():
+    @xarray_dataarray_schema
+    class _ArrayWithFloatAttr:
+        data: Data[Dim1, float]
+        scale: Attr[float]
+
+    array = xarray.DataArray(numpy.zeros(3), dims=("coord",), attrs={"scale": 2})
+    assert not check_array(array, _ArrayWithFloatAttr)
+    array.attrs["scale"] = True
+    (issue,) = check_array(array, _ArrayWithFloatAttr)
+    assert issue.path == [("attrs", "scale")]
+
+
+def test_check_value_int_and_bool_unchanged():
+    """int values still reject floats, and accept bools as before"""
+    int_schema = AttrSchemaRef(name="value", type="int")
+    assert _check_value(1.0, int_schema)
+    assert not _check_value(True, int_schema)
+    assert _check_value(1, AttrSchemaRef(name="value", type="bool"))
+
+
+def test_schema_checked_float_parameter_accepts_int():
+    @schema_checked
+    def fn(value: float) -> float:
+        return value
+
+    assert fn(2) == 2
+    with pytest.raises(SchemaIssues) as exc_info:
+        fn(True)
+    assert exc_info.value.issues[0].path == [("value", None)]
+
+
+# ---------------------------------------------------------------------------
+# list[dict] values: lists of dictionaries, each checked against a dict schema
+# ---------------------------------------------------------------------------
+
+
+@dict_schema
+class _StepDict:
+    type: Literal["mean", "maximum"]
+    axis: list[str]
+    note: str | None = None
+
+
+@dict_schema
+class _DictWithListDictAttr:
+    steps: list[_StepDict]
+    optional_steps: list[_StepDict] | None = None
+
+
+@xarray_dataset_schema
+class _DatasetWithListDictAttr:
+    coord: Coord[Dim1, float]
+    steps: Attr[list[_StepDict]] | None = None
+
+
+def test_list_dict_value_schema():
+    schema = xarray_dataclass_to_dict_schema(_DictWithListDictAttr)
+    steps, optional_steps = schema.attributes
+    assert (steps.type, steps.optional) == ("list[dict]", False)
+    assert (optional_steps.type, optional_steps.optional) == ("list[dict]", True)
+    assert steps.dict_schema == xarray_dataclass_to_dict_schema(_StepDict)
+    assert optional_steps.dict_schema == steps.dict_schema
+
+    # The element schema is looked up per class, as for a dict field: a
+    # subclass that is not decorated itself gets its own schema
+    from xradio.schema.dataclass import value_schema
+
+    element_schema = value_schema(
+        list[_TestDictSubSchemaNotDecorated], "_Klass", "steps"
+    )
+    assert element_schema.dict_schema == (
+        value_schema(_TestDictSubSchemaNotDecorated, "_Klass", "step").dict_schema
+    )
+    assert element_schema.dict_schema.schema_name.endswith(
+        "._TestDictSubSchemaNotDecorated"
+    )
+
+
+@pytest.mark.parametrize(
+    "steps",
+    [
+        [],
+        [{"type": "mean", "axis": ["time"]}],
+        [
+            {"type": "mean", "axis": ["time", "frequency"]},
+            {"type": "maximum", "axis": [], "note": "peak"},
+        ],
+    ],
+)
+def test_check_dict_list_dict_valid(steps):
+    assert not check_dict({"steps": steps}, _DictWithListDictAttr)
+    assert not check_dict({"steps": [], "optional_steps": steps}, _DictWithListDictAttr)
+
+
+def test_check_dict_list_dict_not_a_list():
+    for value, optional in [({"type": "mean", "axis": []}, False), ("mean", True)]:
+        key = "optional_steps" if optional else "steps"
+        (issue,) = check_dict({"steps": [], key: value}, _DictWithListDictAttr)
+        assert issue.path == [("", key)]
+        assert issue.message == f"{type(value).__name__} is not a list!"
+        assert issue.expected == [list[dict]] + ([type(None)] if optional else [])
+        assert issue.found is type(value)
+
+
+def test_check_dict_list_dict_elements():
+    """Every element is checked, and issues name the element by its index"""
+    steps = [
+        {"type": "mean", "axis": ["time"]},
+        "mean",
+        {"type": "meen", "axis": ["time"]},
+        {"type": "maximum"},
+        {"type": "maximum", "axis": "time"},
+    ]
+    issues = check_dict({"steps": steps}, _DictWithListDictAttr)
+    assert [(issue.path, issue.message) for issue in issues] == [
+        ([("", "steps"), ("", "1")], "str is not a dictionary!"),
+        ([("", "steps"), ("", "2"), ("", "type")], "Disallowed literal value!"),
+        (
+            [("", "steps"), ("", "3"), ("", "axis")],
+            "Non-optional attribute is missing!",
+        ),
+        ([("", "steps"), ("", "4"), ("", "axis")], "str is not a list!"),
+    ]
+    assert issues[0].expected == [dict]
+    assert issues[1].expected == ["mean", "maximum"]
+    assert issues[1].found == "meen"
+
+
+def test_check_dataset_list_dict_attribute():
+    dataset = xarray.Dataset(coords={"coord": numpy.arange(3.0)})
+    assert not check_dataset(dataset, _DatasetWithListDictAttr)
+    dataset.attrs["steps"] = [{"type": "mean", "axis": ["coord"]}]
+    assert not check_dataset(dataset, _DatasetWithListDictAttr)
+    dataset.attrs["steps"] = [{"type": "median", "axis": ["coord"]}]
+    (issue,) = check_dataset(dataset, _DatasetWithListDictAttr)
+    assert issue.path_str() == "attrs['steps'].['0'].['type']"
+
+
+def test_schema_export_list_dict_attribute(tmp_path):
+    export_schema_json_file(_DatasetWithListDictAttr, tmp_path / "schema.json")
+    with open(tmp_path / "schema.json", encoding="utf8") as f:
+        (attr,) = json.load(f)["attributes"]
+    assert attr["type"] == "list[dict]"
+    assert attr["dict_schema"]["schema_name"].endswith("._StepDict")
+    assert import_schema_json_file(
+        tmp_path / "schema.json"
+    ) == xarray_dataclass_to_dataset_schema(_DatasetWithListDictAttr)
+
+
+@pytest.mark.parametrize(
+    "annotation", [list[dict], list[int], list[_TestArraySchema], list[_StepDict, int]]
+)
+def test_list_annotation_must_be_of_a_dict_schema(annotation):
+    from xradio.schema.dataclass import value_schema
+
+    with pytest.raises(ValueError, match="a list of a dictionary schema"):
+        value_schema(annotation, "_Klass", "field")
+
+
+def test_schema_checked_list_dict_parameter():
+    @schema_checked
+    def fn(steps: list[_StepDict]) -> int:
+        return len(steps)
+
+    assert fn([{"type": "mean", "axis": ["time"]}]) == 1
+    with pytest.raises(SchemaIssues) as exc_info:
+        fn([{"type": "mean"}])
+    assert exc_info.value.issues[0].path == [
+        ("steps", None),
+        ("", "0"),
+        ("", "axis"),
+    ]

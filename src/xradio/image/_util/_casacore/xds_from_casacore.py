@@ -1,34 +1,40 @@
-from astropy import units as u
 import copy
 import os
-from typing import List, Tuple, Union
 
 import dask
 import dask.array as da
 import numpy as np
 import xarray as xr
 from astropy import units as u
+
+from xradio._utils._casacore.backend import coordinates, images, tables
+from xradio._utils._casacore.tables import (
+    CASATOOLS_LOCK,
+    casatools_serialized,
+    extract_table_attributes,
+    get_table_ro,
+    open_table_ro,
+)
+from xradio._utils.coord_math import _deg_to_rad
+from xradio._utils.dict_helpers import (
+    _casacore_q_to_xradio_q,
+    ensure_units_are_consistent,
+    make_direction_location_dict,
+    make_quantity,
+    make_skycoord_dict,
+    make_spectral_coord_reference_dict,
+    make_time_measure_dict,
+)
 from xradio._utils.list_and_array import to_python_type
 from xradio._utils.logging import xradio_logger
-
-try:
-    from casacore import tables
-    from casacore.images import coordinates, image as casa_image
-except ImportError:
-    import xradio._utils._casacore.casacore_from_casatools as tables
-    import xradio._utils._casacore.casacore_from_casatools as coordinates
-    from xradio._utils._casacore.casacore_from_casatools import image as casa_image
-
-
 from xradio.image._util._casacore.common import (
-    _image_flag,
-    _beam_fit_params,
     _object_name,
     _open_image_ro,
     _pointing_center,
 )
-
 from xradio.image._util.common import (
+    _DEFAULT_FREQUENCY_HZ,
+    _DEFAULT_REST_FREQUENCY_HZ,
     _compute_linear_world_values,
     _compute_velocity_values,
     _compute_world_sph_dims,
@@ -36,19 +42,24 @@ from xradio.image._util.common import (
     _default_freq_info,
     _doppler_types,
     _get_unit,
+    _hz_per_unit,
     _image_type,
     _l_m_attr_notes,
 )
-from xradio._utils._casacore.tables import extract_table_attributes, open_table_ro
-from xradio._utils.coord_math import _deg_to_rad
-from xradio._utils.dict_helpers import (
-    _casacore_q_to_xradio_q,
-    make_direction_location_dict,
-    make_spectral_coord_reference_dict,
-    make_quantity,
-    make_skycoord_dict,
-    make_time_measure_dict,
+from xradio.image._util.conventions import (
+    CASACORE_EPOCH_REF_TO_SCALE,
+    normalize_spectral_frame,
+    spectral_frame_to_observer,
 )
+from xradio.measurement_set._utils._msv2._tables.read import convert_casacore_time
+
+casa_image = images.image
+
+# Lowercase prefixes of the casacore axis names of the l (u) and m (v) image
+# axes: equatorial (Right Ascension, Declination), galactic (Longitude,
+# Latitude) and aperture plane (UU, VV) axes
+_LONGITUDE_AXIS_PREFIXES = ("right", "longitude", "uu")
+_LATITUDE_AXIS_PREFIXES = ("dec", "latitude", "vv")
 
 
 def _add_lin_attrs(xds, coord_dict, dir_axes):
@@ -66,7 +77,7 @@ def _add_lin_attrs(xds, coord_dict, dir_axes):
 
 
 def _add_mask(
-    xds: xr.Dataset, name: str, ary: Union[np.ndarray, da.array], dimorder: list
+    xds: xr.Dataset, name: str, ary: np.ndarray | da.Array, dimorder: list
 ) -> xr.Dataset:
     xda = xr.DataArray(ary, dims=dimorder)
     # True pixels are good in numpy masked arrays
@@ -143,23 +154,17 @@ def _casa_image_to_xds_image_attrs(
                 )
                 """
         elif k == "obsdate":
-            obsdate = coord_dict[k]
-            """
-            o_attrs = {"type": "time"}
-            o_attrs["scale"] = coord_dict[k]["refer"]
-            myu = coord_dict[k]["m0"]["unit"]
-            o_attrs["units"] = myu if isinstance(myu, list) else [myu]
-            o_attrs["format"] = _get_time_format(m0["value"], m0["unit"])
-            o_date = {}
-            o_date["attrs"] = o_attrs
-            """
-            m0 = obsdate["m0"]
-            attrs["obsdate"] = make_time_measure_dict(
-                data=m0["value"],
-                units=m0["unit"],
-                scale=obsdate["refer"],
-                time_format=_get_time_format(m0["value"], m0["unit"]),
-            )
+            # A sidereal or unset observation date (casacore's default is
+            # 0 d LAST) has no astropy time scale, so it is not stored (the
+            # time coordinate reader warns about it).
+            value, time_attrs = _casacore_epoch_to_mjd(coord_dict[k])
+            if time_attrs is not None:
+                attrs["obsdate"] = make_time_measure_dict(
+                    data=value,
+                    units=time_attrs["units"],
+                    scale=time_attrs["scale"],
+                    time_format=time_attrs["format"],
+                )
         else:
             attrs[k] = coord_dict[k] if k in coord_dict else ""
     dir_key = next((k for k in coord_dict if k.startswith("direction")), None)
@@ -212,7 +217,7 @@ def _casa_image_to_xds_image_attrs(
 
 def _add_sky_or_aperture(
     xds: xr.Dataset,
-    ary: Union[np.ndarray, da.array],
+    ary: np.ndarray | da.Array,
     dimorder: list,
     img_full_path: str,
     has_sph_dims: bool,
@@ -227,21 +232,37 @@ def _add_sky_or_aperture(
     return xds
 
 
-def _get_time_format(value: float, unit: str) -> str:
-    if value >= 40000 and value <= 100000 and (unit == "d" or unit == ["d"]):
-        return "MJD"
-    else:
-        return ""
+def _casacore_epoch_to_mjd(epoch: dict) -> tuple[float, dict | None]:
+    """
+    Translate a casacore epoch measure to an MJD value and time attributes.
 
+    Parameters
+    ----------
+    epoch : dict
+        casacore epoch measure record, with ``refer`` (the epoch reference,
+        for example ``"UTC"``) and ``m0`` (``value`` and ``unit``), such as the
+        ``obsdate`` of an image coordinate system.
 
-def _add_time_attrs(xds: xr.Dataset, coord_dict: dict) -> xr.Dataset:
-    meta = {}
-    meta["type"] = "time"
-    meta["scale"] = coord_dict["obsdate"]["refer"]
-    meta["units"] = [coord_dict["obsdate"]["m0"]["unit"]]
-    meta["format"] = _get_time_format(xds["time"][0], meta["units"])
-    xds["time"].attrs = copy.deepcopy(meta)
-    return xds
+    Returns
+    -------
+    value : float
+        The epoch in days since MJD 0 (casacore epochs count from MJD 0).
+    attrs : dict or None
+        The ``units`` (``"d"``), ``scale`` and ``format`` (``"mjd"``) time
+        attributes, or ``None`` when the reference has no astropy time scale:
+        the sidereal references (LAST, LMST, GMST1, GAST) and the unset
+        observation date of casacore images, ``0 d LAST``.
+    """
+    refer = str(epoch.get("refer", "")).upper()
+    m0 = epoch["m0"]
+    value = float(m0["value"])
+    unit = ensure_units_are_consistent(m0["unit"])
+    if unit != "d":
+        value = float((value * u.Unit(unit)).to(u.day).value)
+    scale = CASACORE_EPOCH_REF_TO_SCALE.get(refer)
+    if scale is None:
+        return value, None
+    return value, {"units": "d", "scale": scale, "format": "mjd"}
 
 
 def _add_vel_attrs(xds: xr.Dataset, coord_dict: dict) -> xr.Dataset:
@@ -292,9 +313,9 @@ def _casa_image_to_xds_attrs(img_full_path: str) -> dict:
             data=[ra, dec], units="rad", frame=ap_system
         )
         if ap_equinox:
-            coordinate_system_info["reference_direction"]["attrs"][
-                "equinox"
-            ] = ap_equinox
+            coordinate_system_info["reference_direction"]["attrs"]["equinox"] = (
+                ap_equinox
+            )
 
         pol_dir = [-1, coord_dir_dict["latpole"] * _deg_to_rad]
         if "lonpole" in coord_dir_dict:
@@ -341,7 +362,7 @@ def _casa_image_to_xds_coords(
         for aa in cc[1]["axes"]
     ]
     attrs["dir_axes"] = diraxes
-    dimmap = _get_dimmap(coord_dict, verbose)
+    dimmap = _get_dimmap(coord_dict, diraxes, verbose)
     attrs["dimmap"] = dimmap
     sphr_dims = (
         [dimmap["l"], dimmap["m"]] if ("l" in dimmap) and ("m" in dimmap) else []
@@ -349,15 +370,22 @@ def _casa_image_to_xds_coords(
     attrs["sphr_dims"] = sphr_dims
     coords = {}
     coord_attrs = {}
-    coords["time"], coord_attrs["time"] = _get_time_values_attrs(coord_dict)
-    coords["frequency"], coord_attrs["frequency"] = _get_freq_values_attrs(csys, shape)
-    velocity_vals, coord_attrs["velocity"] = _get_velocity_values_attrs(
+    coords["time"], coord_attrs["time"] = _get_time_values_attrs(
+        coord_dict, img_full_path
+    )
+    coords["frequency"], coord_attrs["frequency"] = _get_freq_values_attrs(
+        csys, shape, img_full_path
+    )
+    velocity_vals, velocity_attrs = _get_velocity_values_attrs(
         coord_dict, coords["frequency"]
     )
     coords["polarization"], coord_attrs["polarization"] = _get_pol_values_attrs(
         coord_dict
     )
-    coords["velocity"] = (["frequency"], velocity_vals)
+    # without a rest frequency there are no velocities (as in the FITS reader)
+    if velocity_vals is not None:
+        coords["velocity"] = (["frequency"], velocity_vals)
+        coord_attrs["velocity"] = velocity_attrs
     if image_type.upper() != "VISIBILITY_NORMALIZATION":
         if len(sphr_dims) > 0:
             crpix = _flatten_list(csys.get_referencepixel())[::-1]
@@ -376,10 +404,17 @@ def _casa_image_to_xds_coords(
             if do_sky_coords:
                 for k in coord_dict.keys():
                     if k.startswith("direction"):
-                        dc = coordinates.directioncoordinate(coord_dict[k])
+                        direction = coord_dict[k]
+                        dc = coordinates.directioncoordinate(direction)
                         break
                 crval = _flatten_list(csys.get_referencevalue())[::-1]
-                pick = lambda my_list: [my_list[i] for i in sphr_dims]
+
+                def pick(my_list):
+                    return [my_list[i] for i in sphr_dims]
+
+                # casacore records the native pole in degrees and the
+                # projection parameters and PC matrix in (longitude,
+                # latitude) order
                 my_ret = _compute_world_sph_dims(
                     projection=dc.get_projection(),
                     shape=pick(shape),
@@ -388,6 +423,12 @@ def _casa_image_to_xds_coords(
                     crpix=pick(crpix),
                     cdelt=pick(inc),
                     cunit=pick(unit),
+                    projection_parameters=_flatten_list(
+                        direction.get("projection_parameters", [])
+                    ),
+                    pc=direction.get("pc"),
+                    lonpole=direction.get("longpole"),
+                    latpole=direction.get("latpole"),
                 )
                 for i in [0, 1]:
                     axis_name = my_ret["axis_name"][i]
@@ -441,16 +482,14 @@ def _convert_direction_system(
 def _flatten_list(list_of_lists: list) -> list:
     flat = []
     for x in list_of_lists:
-        if type(x) == list or type(x) == np.ndarray:
+        if type(x) is list or type(x) is np.ndarray:
             flat.extend(_flatten_list(x))
         else:
             flat.append(x)
     return flat
 
 
-def _get_chunk_list(
-    chunks: dict, coords: list, image_shape: Union[list, tuple]
-) -> tuple:
+def _get_chunk_list(chunks: dict, coords: list, image_shape: list | tuple) -> tuple:
     ret_list = list(image_shape)
     axis = 0
     for c in coords:
@@ -477,14 +516,14 @@ def _get_chunk_list(
     return tuple(ret_list)
 
 
-def _get_dimmap(coords: list, verbose: bool = False) -> dict:
+def _get_dimmap(coords: list, diraxes: list, verbose: bool = False) -> dict:
     # example of dimmap:
     # [('direction0', 0), ('direction1', 1), ('spectral0', 2), ('stokes0', 3)]
     dimmap: list[tuple] = [
         (coord[:-1] + str(ii), ci)
         for coord in coords
         if coord[:-1] in ["direction", "stokes", "spectral", "linear"]
-        for ii, ci in enumerate(coords["pixelmap%s" % coord[-1]])
+        for ii, ci in enumerate(coords[f"pixelmap{coord[-1]}"])
     ]
     if verbose:
         print(f"dimmap: {dimmap}")
@@ -533,40 +572,82 @@ def _get_dimmap(coords: list, verbose: bool = False) -> dict:
 
 
 def _get_freq_values_attrs(
-    casa_coords: coordinates.coordinatesystem, shape: tuple
-) -> Tuple[List[float], dict]:
-    values = None
-    attrs = {}
-    idx = _get_image_axis_order(casa_coords)[::-1].index("Frequency")
-    if idx >= 0:
-        casa_coord_dict = casa_coords.dict()
-        for k in casa_coord_dict:
-            if k.startswith("spectral"):
-                sd = casa_coord_dict[k]
-                wcs = sd["wcs"]
-                values = _compute_linear_world_values(
-                    naxis=shape[idx],
-                    crval=wcs["crval"],
-                    crpix=wcs["crpix"],
-                    cdelt=wcs["cdelt"],
-                )
-                attrs["rest_frequency"] = make_quantity(sd["restfreq"], "Hz")
-                attrs["type"] = "spectral_coord"
-                attrs["wave_units"] = sd["waveUnit"]
+    casa_coords: coordinates.coordinatesystem, shape: tuple, image_name: str = ""
+) -> tuple[list[float], dict]:
+    """
+    Compute the frequency coordinate values and attributes of a CASA image.
 
-                attrs["reference_frequency"] = make_spectral_coord_reference_dict(
-                    value=sd["wcs"]["crval"],
-                    units=sd["unit"],
-                    observer=sd["system"],
-                )
+    Values, reference, rest frequency and channel width are converted to Hz
+    from the unit of the spectral axis; on a tabular axis, all but the rest
+    frequency from the unit of the table. The ``frame`` attribute holds the
+    casacore frame and the reference frequency observer the matching schema
+    observer (see :mod:`xradio.image._util.conventions`). An image without a
+    spectral axis gets a single channel with the attributes of casacore's
+    default spectral coordinate.
 
-                attrs = copy.deepcopy(attrs)
-                break
-    else:
-        values = [1420e6]
+    Parameters
+    ----------
+    casa_coords : coordinates.coordinatesystem
+        Coordinate system of the image.
+    shape : tuple
+        Image shape, in the reverse of casacore's axis order.
+    image_name : str, default ""
+        Image path, for messages.
+
+    Returns
+    -------
+    tuple[list[float], dict]
+        The frequency values (Hz) and the frequency coordinate attributes.
+    """
+    axis_order = _get_image_axis_order(casa_coords)[::-1]
+    casa_coord_dict = casa_coords.dict()
+    sd = next((v for k, v in casa_coord_dict.items() if k.startswith("spectral")), None)
+    if "Frequency" not in axis_order or sd is None:
         # this is the default frequency information CASA creates
-        attrs = _default_freq_info()
-    return (values, attrs)
+        return [_DEFAULT_FREQUENCY_HZ], _default_freq_info()
+    idx = axis_order.index("Frequency")
+    hz_per_unit = _hz_per_unit(sd["unit"])
+    if "tabular" in sd:
+        # the table has its own units, whatever the unit of the axis
+        table = sd["tabular"]
+        table_hz_per_unit = _hz_per_unit(table["units"][0])
+        values = table_hz_per_unit * np.interp(
+            np.arange(shape[idx]), table["pixelvalues"], table["worldvalues"]
+        )
+        crval = float(table["crval"][0]) * table_hz_per_unit
+        cdelt = float(table["cdelt"][0]) * table_hz_per_unit
+    else:
+        wcs = sd["wcs"]
+        crval = wcs["crval"] * hz_per_unit
+        cdelt = wcs["cdelt"] * hz_per_unit
+        values = _compute_linear_world_values(
+            naxis=shape[idx], crval=crval, crpix=wcs["crpix"], cdelt=cdelt
+        )
+    frame = sd["system"]
+    try:
+        frame = normalize_spectral_frame(frame)
+        observer = spectral_frame_to_observer(frame)
+    except ValueError:
+        xradio_logger().warning(
+            f"The spectral reference frame {frame!r} of image {image_name} is "
+            "not a casacore frequency frame; it is kept as it is"
+        )
+        observer = str(frame).lower()
+    attrs = {
+        # casacore stores the rest frequency in the unit of the spectral axis
+        "rest_frequency": make_quantity(sd["restfreq"] * hz_per_unit, "Hz"),
+        "type": "spectral_coord",
+        "units": "Hz",
+        "frame": frame,
+        "wave_units": sd["waveUnit"],
+        "reference_frequency": make_spectral_coord_reference_dict(
+            value=crval,
+            units="Hz",
+            observer=observer,
+        ),
+        "channel_width": make_quantity(abs(cdelt), "Hz"),
+    }
+    return (values, copy.deepcopy(attrs))
 
 
 def _get_image_axis_order(coords: coordinates.coordinatesystem) -> list:
@@ -597,24 +678,21 @@ def _get_image_dim_order(coords: coordinates.coordinatesystem) -> list:
     ret = []
     for axis in flat:
         b = axis.lower()
-        if b.startswith("right") or b.startswith("uu"):
+        if b.startswith(_LONGITUDE_AXIS_PREFIXES):
             ret.append("l")
-        elif b.startswith("dec") or b.startswith("vv"):
+        elif b.startswith(_LATITUDE_AXIS_PREFIXES):
             ret.append("m")
         elif b.startswith("frequency"):
             ret.append("frequency")
         elif b.startswith("stok"):
             ret.append("polarization")
         else:
-            raise Exception(f"Unhandled axis name {c}")
+            raise Exception(f"Unhandled axis name {axis}")
     return ret
 
 
 def _get_mask_names(infile: str) -> list:
     t = tables.table(infile)
-    tb_tool = tables.table(
-        infile, readonly=True, lockoptions={"option": "usernoread"}, ack=False
-    )
     mymasks = t.getkeyword("masks") if "masks" in t.keywordnames() else []
     t.close()
     return mymasks
@@ -626,15 +704,16 @@ def _get_persistent_block(
     starts: tuple,
     transpose_list: list,
     new_axes: list,
+    ninstances: int = 1,
 ) -> da.Array:
-    block = _read_image_chunk(infile, shapes, starts)
+    block = _read_image_chunk(infile, shapes, starts, ninstances=ninstances)
     block = np.expand_dims(block, new_axes)
     block = block.transpose(transpose_list)
     block = da.from_array(block, chunks=block.shape)
     return block
 
 
-def _get_pol_values_attrs(casa_coord_dict: dict) -> Tuple[List[str], dict]:
+def _get_pol_values_attrs(casa_coord_dict: dict) -> tuple[list[str], dict]:
     values = None
     for k in casa_coord_dict:
         if k.startswith("stokes"):
@@ -644,7 +723,7 @@ def _get_pol_values_attrs(casa_coord_dict: dict) -> Tuple[List[str], dict]:
     return (values, {})
 
 
-def _get_pol_values(coord_dict: dict) -> List[str]:
+def _get_pol_values(coord_dict: dict) -> list[str]:
     for k in coord_dict:
         if k.startswith("stokes"):
             return coord_dict[k]["stokes"]
@@ -679,15 +758,37 @@ def _get_starts_shapes_slices(
     return starts, shapes, slices
 
 
-def _get_time_values_attrs(cimage_coord_dict: dict) -> Tuple[List[float], dict]:
-    attrs = {}
-    attrs["type"] = "time"
-    attrs["scale"] = cimage_coord_dict["obsdate"]["refer"].lower()
-    unit = cimage_coord_dict["obsdate"]["m0"]["unit"]
-    attrs["units"] = unit
-    time_val = cimage_coord_dict["obsdate"]["m0"]["value"]
-    attrs["format"] = _get_time_format(time_val, unit).lower()
-    return ([time_val], copy.deepcopy(attrs))
+def _get_time_values_attrs(
+    cimage_coord_dict: dict, image_name: str = ""
+) -> tuple[list[float], dict]:
+    """
+    Compute the time coordinate value and attributes from the observation date.
+
+    Parameters
+    ----------
+    cimage_coord_dict : dict
+        casacore coordinate system record of the image.
+    image_name : str, default ""
+        Image path, for messages.
+
+    Returns
+    -------
+    tuple[list[float], dict]
+        The time value (MJD days) and the time coordinate attributes. A
+        sidereal or unset observation date is labelled UTC, with a warning.
+    """
+    obsdate = cimage_coord_dict["obsdate"]
+    time_val, time_attrs = _casacore_epoch_to_mjd(obsdate)
+    if time_attrs is None:
+        xradio_logger().warning(
+            f"The observation date of image {image_name} has the casacore "
+            f"epoch reference {obsdate.get('refer')!r}, which is sidereal or "
+            "unset and has no astropy time scale: its time coordinate is "
+            "labelled UTC and the image has no obsdate attribute"
+        )
+        time_attrs = {"units": "d", "scale": "utc", "format": "mjd"}
+    attrs = {"type": "time", **time_attrs}
+    return ([time_val], attrs)
 
 
 def _get_time_values(coord_dict):
@@ -702,15 +803,14 @@ def _get_transpose_list(coords: coordinates.coordinatesystem) -> list:
     new_axes = [4]
     last_axis = 3
     not_covered = ["l", "m", "u", "v", "s", "f"]
-    csys = coords.dict()
     for i, c in enumerate(flat):
         b = c.lower()
-        if b.startswith("right") or b.startswith("uu"):
+        if b.startswith(_LONGITUDE_AXIS_PREFIXES):
             transpose_list[3] = i
             # transpose_list[3] = csys['pixelmap0'][0]
             not_covered.remove("l")
             not_covered.remove("u")
-        elif b.startswith("dec") or b.startswith("vv"):
+        elif b.startswith(_LATITUDE_AXIS_PREFIXES):
             transpose_list[4] = i
             # transpose_list[4] = csys['pixelmap0'][1]
             not_covered.remove("m")
@@ -732,13 +832,13 @@ def _get_transpose_list(coords: coordinates.coordinatesystem) -> list:
         last_axis -= 1
     new_axes.sort()
     if transpose_list.count(-1) > 0:
-        raise Exception(f"Logic error: axes {axes}, transpose_list {transpose_list}")
+        raise Exception(f"Logic error: axes {flat}, transpose_list {transpose_list}")
     return transpose_list, new_axes
 
 
 def _get_uv_values(
-    coord_dict: dict, axis_names: List[str], shape: Tuple[int]
-) -> Tuple[List[float]]:
+    coord_dict: dict, axis_names: list[str], shape: tuple[int]
+) -> tuple[list[float]]:
     for i, axis in enumerate(["UU", "VV"]):
         idx = axis_names.index(axis)
         if idx >= 0:
@@ -760,7 +860,7 @@ def _get_uv_values(
 
 
 def _get_uv_values_attrs(
-    casa_coord_dict: dict, axis_names: List[str], shape: Tuple[int]
+    casa_coord_dict: dict, axis_names: list[str], shape: tuple[int]
 ) -> dict:
     ret = {}
     for i, axis in enumerate(["UU", "VV"]):
@@ -801,14 +901,34 @@ def _get_velocity_values(coord_dict: dict, freq_values: list) -> list:
 
 
 def _get_velocity_values_attrs(
-    coord_dict: dict, freq_values: List[float]
-) -> Tuple[List[float], dict]:
-    restfreq = 1420405751.786
+    coord_dict: dict, freq_values: list[float]
+) -> tuple[list[float], dict]:
+    """
+    Compute the velocity coordinate values and attributes of a CASA image.
+
+    Parameters
+    ----------
+    coord_dict : dict
+        casacore coordinate system record of the image.
+    freq_values : list[float]
+        Frequency values, in Hz.
+
+    Returns
+    -------
+    tuple[list[float] or None, dict]
+        Velocities (m/s) and the velocity coordinate attributes. The values
+        follow the image's Doppler convention when it is radio or optical
+        (``"z"``), and the radio convention otherwise. The velocities are None
+        when the image has no rest frequency (casacore records 0 for an
+        unknown one).
+    """
+    restfreq = _DEFAULT_REST_FREQUENCY_HZ
     attrs = {}
     for k in coord_dict:
         if k.startswith("spectral"):
             sd = coord_dict[k]
-            restfreq = sd["restfreq"]
+            # casacore stores the rest frequency in the unit of the spectral axis
+            restfreq = sd["restfreq"] * _hz_per_unit(sd["unit"])
             attrs["doppler_type"] = _doppler_types[sd["velType"]]
             break
     if not attrs:
@@ -816,9 +936,12 @@ def _get_velocity_values_attrs(
 
     attrs["units"] = "m/s"
     attrs["type"] = "doppler"
+    if not restfreq > 0:
+        return None, copy.deepcopy(attrs)
+    doppler = "z" if attrs["doppler_type"] == "z" else "radio"
     return (
         _compute_velocity_values(
-            restfreq=restfreq, freq_values=freq_values, doppler="radio"
+            restfreq=restfreq, freq_values=freq_values, doppler=doppler
         ),
         copy.deepcopy(attrs),
     )
@@ -830,7 +953,7 @@ def _get_beam(
     npol: int,
     as_dask_array: bool,
     image_type: str = "SKY",
-) -> Union[xr.DataArray, None]:
+) -> xr.DataArray | None:
     # the image may have multiple beams
     with _open_image_ro(img_full_path) as casa_image:
         imageinfo = casa_image.info()["imageinfo"]
@@ -908,15 +1031,13 @@ def read_generic_table(infile, subtables=False, timecols=None, ignore=None):
         if tb_tool.nrows() == 0:
             return xr.Dataset(attrs=attrs)
 
-        dims = ["row"] + ["d%i" % ii for ii in range(1, 20)]
+        dims = ["row"] + [f"d{ii}" for ii in range(1, 20)]
         cols = tb_tool.colnames()
-        ctype = dict(
-            [
-                (col, tb_tool.getcell(col, 0))
-                for col in cols
-                if ((col not in ignore) and (tb_tool.iscelldefined(col, 0)))
-            ]
-        )
+        ctype = {
+            col: tb_tool.getcell(col, 0)
+            for col in cols
+            if ((col not in ignore) and (tb_tool.iscelldefined(col, 0)))
+        }
         mvars, mcoords, xds = {}, {}, xr.Dataset()
 
         tr = tb_tool.row(ignore, exclude=True)[:]
@@ -939,7 +1060,7 @@ def read_generic_table(infile, subtables=False, timecols=None, ignore=None):
                             for rr in tr
                         ]
                     )
-            except:
+            except Exception:
                 # sometimes the columns are variable, so we need to standardize to the largest sizes
                 if len(np.unique([isinstance(rr[col], dict) for rr in tr])) > 1:
                     continue  # can't deal with this case
@@ -964,32 +1085,26 @@ def read_generic_table(infile, subtables=False, timecols=None, ignore=None):
                             for rr in tr
                         ]
                     )
-                except:
+                except Exception:
                     data = []
 
             if len(data) == 0:
                 continue
             if col in timecols:
-                convert_time(data)
+                data = convert_casacore_time(data)
             if col.endswith("_ID"):
                 mcoords[col] = xr.DataArray(
                     data,
-                    dims=[
-                        "d%i_%i" % (di, ds)
-                        for di, ds in enumerate(np.array(data).shape)
-                    ],
+                    dims=[f"d{di}_{ds}" for di, ds in enumerate(np.array(data).shape)],
                 )
             else:
                 mvars[col] = xr.DataArray(
                     data,
-                    dims=[
-                        "d%i_%i" % (di, ds)
-                        for di, ds in enumerate(np.array(data).shape)
-                    ],
+                    dims=[f"d{di}_{ds}" for di, ds in enumerate(np.array(data).shape)],
                 )
 
         xds = xr.Dataset(mvars, coords=mcoords)
-        xds = xds.rename(dict([(dv, dims[di]) for di, dv in enumerate(xds.sizes)]))
+        xds = xds.rename({dv: dims[di] for di, dv in enumerate(xds.sizes)})
         attrs["bad_cols"] = list(
             np.setdiff1d(
                 [dv for dv in tb_tool.colnames()],
@@ -1008,7 +1123,7 @@ def read_generic_table(infile, subtables=False, timecols=None, ignore=None):
                 ]
             )
             attrs["subtables"] = []
-            for ii, subtable in enumerate(stbl_list):
+            for subtable in stbl_list:
                 sxds = read_generic_table(
                     os.path.join(infile, subtable),
                     subtables=subtables,
@@ -1023,11 +1138,12 @@ def read_generic_table(infile, subtables=False, timecols=None, ignore=None):
 
 def _read_image_array(
     infile: str,
-    chunks: Union[list, dict],
+    chunks: list | dict,
     mask: str = None,
     verbose: bool = False,
     blc=None,
     trc=None,
+    ninstances: int = 1,
 ) -> dask.array:
     """
     Read an array of image pixels into a dask array. The returned dask array
@@ -1157,7 +1273,10 @@ def _read_image_array(
                         )
                         starts = tuple([d0, d1, d2, d3, d4][: len(cshape)])
                         delayed_array = dask.delayed(_read_image_chunk)(
-                            img_full_path, shapes, starts
+                            img_full_path,
+                            shapes,
+                            starts,
+                            ninstances=ninstances,
                         )
                         d4slices += [
                             dask.array.from_delayed(delayed_array, shapes, data_type)
@@ -1185,12 +1304,38 @@ def _read_image_array(
     return ary.transpose(transpose_list)
 
 
-def _read_image_chunk(infile: str, shapes: tuple, starts: tuple) -> np.ndarray:
-    with open_table_ro(infile) as tb_tool:
+# casatools table calls are not thread safe: with dask's threaded scheduler,
+# concurrent chunk reads crash (segmentation fault) or fail with FiledesIO
+# errors, so they are serialized, with the one lock of every casatools read of
+# the process (MSv2 reads included, see xradio._utils._casacore.tables).
+# Reads with the other backends are not locked.
+_CASATOOLS_READ_LOCK = CASATOOLS_LOCK
+
+
+def _read_image_chunk(
+    infile: str, shapes: tuple, starts: tuple, ninstances: int = 1
+) -> np.ndarray:
+    with casatools_serialized():
+        return _read_image_chunk_unlocked(infile, shapes, starts, ninstances)
+
+
+def _read_image_chunk_unlocked(
+    infile: str, shapes: tuple, starts: tuple, ninstances: int = 1
+) -> np.ndarray:
+    if ninstances > 1:
+        tb_tool = get_table_ro(infile, ninstances=ninstances)
         data: np.ndarray = tb_tool.getcellslice(
             tb_tool.colnames()[0],
             0,
             starts,
             tuple(np.array(starts) + np.array(shapes) - 1),
         )
+    else:
+        with open_table_ro(infile) as tb_tool:
+            data: np.ndarray = tb_tool.getcellslice(
+                tb_tool.colnames()[0],
+                0,
+                starts,
+                tuple(np.array(starts) + np.array(shapes) - 1),
+            )
     return data

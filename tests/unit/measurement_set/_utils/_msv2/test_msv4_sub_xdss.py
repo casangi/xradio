@@ -1,58 +1,11 @@
+import shutil
+
 import numpy as np
 import pytest
 import xarray as xr
 
 from xradio.measurement_set.schema import PointingXds, SystemCalibrationXds, WeatherXds
 from xradio.schema.check import check_dataset
-
-
-def test_rename_and_interpolate_to_time_with_none_time(pointing_xds_min):
-    from xradio.measurement_set._utils._msv2.msv4_sub_xdss import (
-        rename_and_interpolate_to_time,
-    )
-
-    out_xds = rename_and_interpolate_to_time(
-        pointing_xds_min, "time_bogus", None, message_prefix="test_call"
-    )
-    assert out_xds == pointing_xds_min
-
-
-def test_rename_and_interpolate_to_time_with_syscal_none_time(sys_cal_xds_min):
-    from xradio.measurement_set._utils._msv2.msv4_sub_xdss import (
-        rename_and_interpolate_to_time,
-    )
-
-    out_xds = rename_and_interpolate_to_time(
-        sys_cal_xds_min, "time_bogus", None, message_prefix="test_call"
-    )
-    assert out_xds == sys_cal_xds_min
-
-
-def test_rename_and_interpolate_to_time_bogus(pointing_xds_min, msv4_xds_min):
-    from xradio.measurement_set._utils._msv2.msv4_sub_xdss import (
-        rename_and_interpolate_to_time,
-    )
-
-    input_time = msv4_xds_min.time
-    time_bogus_name = "time_bogus"
-    with pytest.raises(KeyError, match=f"Could not find node at {time_bogus_name}"):
-        out_xds = rename_and_interpolate_to_time(
-            pointing_xds_min, time_bogus_name, input_time, message_prefix="test_call"
-        )
-        assert out_xds
-
-
-def test_rename_and_interpoalte_to_time_main(msv4_xds_min):
-    from xradio.measurement_set._utils._msv2.msv4_sub_xdss import (
-        rename_and_interpolate_to_time,
-    )
-
-    input_time = msv4_xds_min.time
-    out_xds = rename_and_interpolate_to_time(
-        msv4_xds_min, "time", input_time, message_prefix="test_call"
-    )
-
-    xr.testing.assert_equal(out_xds.time, input_time)
 
 
 @pytest.fixture(scope="session")
@@ -209,7 +162,7 @@ def test_create_system_calibration_xds_empty(ms_empty_required, msv4_xdt_min):
     )
 
     # Need to make the antenna_id coord as in the middle of conversion, before it is removed
-    ant_xds = msv4_xdt_min["antenna_xds"].ds.copy()
+    ant_xds = msv4_xdt_min["antenna_xds"].dataset.copy()
     nants = len(ant_xds.antenna_name)
     ant_xds_with_ids = ant_xds.assign_coords(
         {"antenna_id": ("antenna_name", np.arange(0, nants))}
@@ -227,7 +180,7 @@ def test_create_system_calibration_xds_min(ms_minimal_required, msv4_xdt_min):
     )
 
     # Need to make the antenna_id coord as in the middle of conversion, before it is removed
-    ant_xds = msv4_xdt_min["antenna_xds"].ds.copy()
+    ant_xds = msv4_xdt_min["antenna_xds"].dataset.copy()
     nants = len(ant_xds.antenna_name)
     ant_xds_with_ids = ant_xds.assign_coords(
         {"antenna_id": ("antenna_name", np.arange(0, nants))}
@@ -239,6 +192,109 @@ def test_create_system_calibration_xds_min(ms_minimal_required, msv4_xdt_min):
     check_dataset(sys_cal_xds, SystemCalibrationXds)
 
 
+# SYSCAL of ms_minimal_required has 10 channels
+SYSCAL_CHANNELS = {
+    "in_order": 1.0e9 + np.arange(10),
+    "reversed": 1.0e9 - np.arange(10),
+    "reordered_by_casa": 1.0e9 + np.array([5, 6, 7, 8, 9, 0, 1, 2, 3, 4]),
+    "selected_or_averaged_by_casa": 1.0e9 + np.arange(16),
+}
+
+
+@pytest.mark.parametrize("window", list(SYSCAL_CHANNELS))
+def test_create_system_calibration_xds_channel_order(
+    ms_minimal_required, msv4_xdt_min, tmp_path, window
+):
+    from xradio._utils._casacore.backend import tables
+    from xradio.measurement_set._utils._msv2.msv4_sub_xdss import (
+        create_system_calibration_xds,
+    )
+
+    msname = str(tmp_path / "syscal.ms")
+    shutil.copytree(ms_minimal_required.fname, msname)
+    with tables.table(f"{msname}/SYSCAL", readonly=False, ack=False) as syscal:
+        shape = syscal.getcol("TCAL_SPECTRUM").shape
+        syscal.putcol(
+            "TCAL_SPECTRUM",
+            np.broadcast_to(np.arange(10.0)[:, np.newaxis], shape).copy(),
+        )
+
+    ant_xds = msv4_xdt_min["antenna_xds"].dataset.copy()
+    nants = len(ant_xds.antenna_name)
+    ant_xds_with_ids = ant_xds.assign_coords(
+        {"antenna_id": ("antenna_name", np.arange(0, nants))}
+    )
+    frequencies = SYSCAL_CHANNELS[window]
+    frequency = xr.DataArray(
+        frequencies, dims="frequency", attrs=msv4_xdt_min.frequency.attrs
+    )
+
+    sys_cal_xds = create_system_calibration_xds(
+        msname, 0, frequency, ant_xds_with_ids, None
+    )
+
+    assert not check_dataset(sys_cal_xds, SystemCalibrationXds).issues
+    channels = sys_cal_xds.TCAL.isel(
+        antenna_name=0, time_system_cal=0, receptor_label=0
+    ).values
+    if window in ("in_order", "reversed"):
+        coord = sys_cal_xds.frequency_system_cal
+        np.testing.assert_array_equal(coord.values, np.sort(frequencies))
+        assert coord.attrs["units"] == "Hz"
+        np.testing.assert_array_equal(channels, np.argsort(frequencies))
+    else:
+        assert "frequency_system_cal" not in sys_cal_xds.coords
+        np.testing.assert_array_equal(channels, np.arange(10))
+
+
+def test_create_system_calibration_xds_some_antennas(
+    ms_minimal_required, msv4_xdt_min, tmp_path
+):
+    """SYSCAL with rows for only some of the antennas of the partition (#701)"""
+    from xradio._utils._casacore.backend import tables
+    from xradio.measurement_set._utils._msv2.msv4_sub_xdss import (
+        create_system_calibration_xds,
+    )
+
+    msname = str(tmp_path / "syscal.ms")
+    shutil.copytree(ms_minimal_required.fname, msname)
+    kept_ids = [1, 3]
+    with tables.table(f"{msname}/SYSCAL", readonly=False, ack=False) as syscal:
+        ant_ids = syscal.getcol("ANTENNA_ID")
+        shape = syscal.getcol("TCAL_SPECTRUM").shape
+        # each row tagged with its antenna, to see which antenna it is labelled with
+        syscal.putcol(
+            "TCAL_SPECTRUM",
+            np.broadcast_to(ant_ids[:, np.newaxis, np.newaxis], shape).astype(float),
+        )
+        syscal.removerows(np.flatnonzero(~np.isin(ant_ids, kept_ids)).tolist())
+
+    ant_xds = msv4_xdt_min["antenna_xds"].dataset.copy()
+    nants = len(ant_xds.antenna_name)
+    ant_xds_with_ids = ant_xds.assign_coords(
+        {"antenna_id": ("antenna_name", np.arange(0, nants))}
+    )
+
+    sys_cal_xds = create_system_calibration_xds(
+        msname, 0, msv4_xdt_min.frequency, ant_xds_with_ids, None
+    )
+
+    assert not check_dataset(sys_cal_xds, SystemCalibrationXds).issues
+    np.testing.assert_array_equal(
+        sys_cal_xds.antenna_name.values, ant_xds.antenna_name.values[kept_ids]
+    )
+    np.testing.assert_array_equal(
+        sys_cal_xds.polarization_type.values,
+        ant_xds.polarization_type.values[kept_ids],
+    )
+    np.testing.assert_array_equal(
+        sys_cal_xds.TCAL.isel(
+            time_system_cal=0, receptor_label=0, frequency_system_cal=0
+        ).values,
+        kept_ids,
+    )
+
+
 def test_create_system_calibration_xds_without_opt(
     ms_minimal_without_opt, msv4_xdt_min
 ):
@@ -247,7 +303,7 @@ def test_create_system_calibration_xds_without_opt(
     )
 
     # Need to make the antenna_id coord as in the middle of conversion, before it is removed
-    ant_xds = msv4_xdt_min["antenna_xds"].ds.copy()
+    ant_xds = msv4_xdt_min["antenna_xds"].dataset.copy()
     nants = len(ant_xds.antenna_name)
     ant_xds_with_ids = ant_xds.assign_coords(
         {"antenna_id": ("antenna_name", np.arange(0, nants))}

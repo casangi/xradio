@@ -1,19 +1,92 @@
 from __future__ import annotations
 
-from typing import Literal, Optional, Union
-from xradio.schema.bases import (
-    xarray_dataset_schema,
-    xarray_dataarray_schema,
-    dict_schema,
-)
-from xradio.schema.typing import Attr, Coord, Coordof, Data, Dataof
+import functools
+from dataclasses import KW_ONLY
+from typing import Literal
+
 import numpy
 
-MSV4_SCHEMA_VERSION = "4.0.0"
+from xradio.schema.bases import (
+    dict_schema,
+    xarray_dataarray_schema,
+    xarray_dataset_schema,
+)
+from xradio.schema.check import _DATASET_CHECKS
+
+# Shared schema building blocks (also used by xradio.image.schema) and the
+# bases the classes below derive from. The dimensions and measures that
+# earlier releases defined here are re-exported for backwards compatibility.
+from xradio.schema.coordinates import (
+    AntennaNameArrayBase,
+    BaselineAntennaNameArrayBase,
+    BaselineArrayBase,
+    FrequencyCoordArrayBase,
+    ScanArrayBase,
+    TimeCoordArrayBase,
+)
+from xradio.schema.dataclass import xarray_dataclass_to_dataset_schema
+from xradio.schema.dimensions import (  # noqa: F401
+    ZD,
+    AntennaName,
+    BaselineId,
+    CartesianPosLabel,
+    EllipsoidDirLabel,
+    EllipsoidDisLabel,
+    Frequency,
+    Polarization,
+    ReceptorLabel,
+    SkyDirLabel,
+    SkyDisLabel,
+    Time,
+)
+from xradio.schema.info import (
+    CreatorDictBase,
+    FlagArrayBase,
+    VersionedArrayBase,
+    check_data_groups,
+)
+from xradio.schema.measures import (  # noqa: F401
+    AllowedDopplerTypes,
+    AllowedEllipsoid,
+    AllowedLocationCoordinateSystems,
+    AllowedLocationFrames,
+    AllowedSkyCoordFrames,
+    AllowedSpectralCoordFrames,
+    AllowedTimeFormats,
+    AllowedTimeScales,
+    Doppler,
+    DopplerArray,
+    FrequencySamplingArrayBase,
+    Location,
+    LocationArray,
+    PolarizationArray,
+    Quantity,
+    QuantityArrayBase,
+    QuantityInHertzArray,
+    QuantityInMetersArray,
+    QuantityInMetersPerSecondArray,
+    QuantityInRadiansArray,
+    QuantityInSecondsArray,
+    SkyCoord,
+    SkyCoordArray,
+    SpectralCoord,
+    SpectralCoordArray,
+    TimeArray,
+    TimeSamplingArrayBase,
+    UnitsHertz,
+    UnitsMeters,
+    UnitsMetersPerSecond,
+    UnitsOfDopplerShift,
+    UnitsOfLocationInMetersOrRadians,
+    UnitsOfSkyCoordInMetersOrRadians,
+    UnitsRadians,
+    UnitsSeconds,
+)
+from xradio.schema.typing import Attr, Coord, Coordof, Data, Dataof
+
+MSV4_SCHEMA_VERSION = "4.0.2"
 
 # Dimensions
-Time = Literal["time"]
-""" Observation time dimension """
 TimeSystemCal = Literal["time_system_cal"]
 """ time dimension of system calibration (when not interpolated to main time)"""
 TimeEphemeris = Literal["time_ephemeris"]
@@ -24,40 +97,20 @@ TimePointing = Literal["time_pointing"]
 """ time dimension of pointing dataset (when not interpolated to main time) """
 TimeWeather = Literal["time_weather"]
 """ time dimension of weather dataset (when not interpolated to main time) """
-AntennaName = Literal["antenna_name"]
-""" Antenna name dimension """
 ElementId = Literal["element_id"]
 """ Element Id dimension of phased_array_xds"""
 StationName = Literal["station_name"]
 """ Station name dimension """
-ReceptorLabel = Literal["receptor_label"]
-""" Receptor label dimension """
 ToneLabel = Literal["tone_label"]
 """ Tone label dimension """
-BaselineId = Literal["baseline_id"]
-""" Baseline ID dimension """
-Frequency = Literal["frequency"]
-""" Frequency dimension """
 FrequencySystemCal = Literal["frequency_system_cal"]
 """ Frequency dimension in the system calibration dataset """
-Polarization = Literal["polarization"]
-""" Polarization dimension """
 UvwLabel = Literal["uvw_label"]
 """ Coordinate dimension of UVW data (typically shape 3 for 'u', 'v', 'w') """
-SkyDirLabel = Literal["sky_dir_label"]
-""" Coordinate labels of sky directions (typically shape 2 and 'ra', 'dec') """
-SkyDisLabel = Literal["sky_dis_label"]
-""" Coordinate labels of sky distance (typically shape 1 and 'dist') """
 LocalSkyDirLabel = Literal["local_sky_dir_label"]
 """ Coordinate labels of local sky directions (typically shape 2 and 'az', 'alt') """
 LocalSkyDisLabel = Literal["local_sky_dis_label"]
 """ Coordinate labels of local sky distance (typically shape 1 and 'dist') """
-EllipsoidDirLabel = Literal["ellipsoid_dir_label"]
-""" Coordinate labels of geodetic earth location data (typically shape 3 and 'lon', 'lat', 'height')"""
-EllipsoidDisLabel = Literal["ellipsoid_dis_label"]
-""" Coordinate label of geodetic earth height (typically shape 1 and 'dist')"""
-CartesianPosLabel = Literal["cartesian_pos_label"]
-""" Coordinate labels of geocentric earth location data (typically shape 3 and 'x', 'y', 'z')"""
 CartesianPosLabelLocal = Literal["cartesian_pos_label_local"]
 """ Coordinate labels for phased array elements positions relative to their
 parent station position; defined in a station-local frame (typically shape 3 and 'p', `'q', 'r')"""
@@ -70,253 +123,56 @@ LineLabel = Literal["line_label"]
 FieldName = Literal["field_name"]
 """ Field names dimension. """
 
-# Represents "no dimension", i.e. used for coordinates and data variables with
-# zero dimensions.
-ZD = tuple[()]
-
 
 # Types of quantity and measures
-Quantity = Literal["quantity"]
-SkyCoord = Literal["sky_coord"]
-SpectralCoord = Literal["spectral_coord"]
-Location = Literal["location"]
-Doppler = Literal["doppler"]
 RotationMatrix = Literal["rotation_matrix"]
 
 # Units of quantities and measures
 UnitsDimensionless = Literal["dimensionless"]  # name consistent with casacore measures
 
-UnitsSeconds = Literal["s"]
-UnitsHertz = Literal["Hz"]
-UnitsMeters = Literal["m"]
-
-# UnitsOfSkyCoordInRadians = Literal["rad"]
-UnitsOfSkyCoordInMetersOrRadians = Literal["m", "rad"]
-UnitsOfLocationInMetersOrRadians = Literal[
-    "m",
-    "rad",
-]
 UnitsOfPositionInRadians = Literal["rad"]
-UnitsOfDopplerShift = Literal["ratio", "m/s"]
 
-UnitsRadians = Literal["rad"]
 UnitsKelvin = Literal["K"]
 UnitsKelvinPerJansky = Literal["K/Jy"]
-UnitsMetersPerSecond = Literal["m/s"]
 UnitsPascal = Literal["Pa"]  # hPa? (in MSv2)
 UnitsPerSquareMeters = Literal["/m^2"]
 # Quantities
 
 
 @xarray_dataarray_schema
-class QuantityInSecondsArray:
-    """
-    Quantity with units of seconds
-    """
-
-    data: Data[ZD, float]
-
-    units: Attr[UnitsSeconds]
-    type: Attr[Quantity] = "quantity"
-
-
-@xarray_dataarray_schema
-class QuantityInHertzArray:
-    """
-    Quantity with units of Hertz
-    """
-
-    data: Data[ZD, float]
-
-    units: Attr[UnitsHertz]
-    type: Attr[Quantity] = "quantity"
-
-
-@xarray_dataarray_schema
-class QuantityInMetersArray:
-    """
-    Quantity with units of meters
-    """
-
-    data: Data[ZD, float]
-
-    units: Attr[UnitsMeters]
-    type: Attr[Quantity] = "quantity"
-
-
-@xarray_dataarray_schema
-class QuantityInMetersPerSecondArray:
-    """
-    Quantity with units of meters per second
-    """
-
-    data: Data[ZD, float]
-
-    units: Attr[UnitsMetersPerSecond]
-    type: Attr[Quantity] = "quantity"
-
-
-@xarray_dataarray_schema
-class QuantityInRadiansArray:
-    """
-    Quantity with units of radians
-    """
-
-    data: Data[ZD, float]
-
-    units: Attr[UnitsRadians]
-    type: Attr[Quantity] = "quantity"
-
-
-@xarray_dataarray_schema
-class QuantityInKelvinArray:
+class QuantityInKelvinArray(QuantityArrayBase):
     """
     Quantity with units of Kelvins
     """
 
-    data: Data[ZD, float]
-
     units: Attr[UnitsKelvin]
-    type: Attr[Quantity] = "quantity"
 
 
 @xarray_dataarray_schema
-class QuantityInKelvinPerJanskyArray:
+class QuantityInKelvinPerJanskyArray(QuantityArrayBase):
     """
     Quantity with units of K/Jy (sensitivity in gain curve)
     """
 
-    data: Data[ZD, numpy.float64]
-
     units: Attr[UnitsKelvinPerJansky]
-    type: Attr[Quantity] = "quantity"
 
 
 @xarray_dataarray_schema
-class QuantityInPascalArray:
+class QuantityInPascalArray(QuantityArrayBase):
     """
     Quantity with units of Pa
     """
 
-    data: Data[ZD, numpy.float64]
-
     units: Attr[UnitsPascal]
-    type: Attr[Quantity] = "quantity"
 
 
 @xarray_dataarray_schema
-class QuantityInPerSquareMetersArray:
+class QuantityInPerSquareMetersArray(QuantityArrayBase):
     """
     Quantity with units of /m^2
     """
 
-    data: Data[ZD, numpy.float64]
-
     units: Attr[UnitsPerSquareMeters]
-    type: Attr[Quantity] = "quantity"
-
-
-AllowedTimeScales = Literal["tai", "tcb", "tcg", "tdb", "tt", "ut1", "utc"]
-
-
-AllowedTimeFormats = Literal["unix", "mjd", "cxcsec", "gps"]
-
-
-@xarray_dataarray_schema
-class TimeArray:
-    """
-    Representation of a time measure.
-
-    :py:class:`astropy.time.Time` serves as the reference implementation.
-    Data can be converted as follows::
-
-        astropy.time.Time(data * astropy.units.Unit(attrs['units'][0]),
-                          format=attrs['format'], scale=attrs['scale'])
-
-    All formats that express time as floating point numbers since an epoch
-    are permissible, so at present the realistic options are:
-
-    * ``mjd`` (from 1858-11-17 00:00:00 UTC)
-    * ``unix`` (from 1970-01-01 00:00:00 UTC)
-    * ``unix_tai`` (from 1970-01-01 00:00:00 TAI)
-    * ``cxcsec`` (from 1998-01-01 00:00:00 TT)
-    * ``gps`` (from 1980-01-06 00:00:00 UTC)
-
-    """
-
-    data: Data[ZD, float]
-    """Time since epoch, typically in seconds (see ``units``)."""
-
-    type: Attr[Time] = "time"
-    """ Array type. Should be ``"time"``. """
-    units: Attr[UnitsSeconds] = "s"
-    """ Units to associate with axis"""
-    scale: Attr[AllowedTimeScales] = "utc"
-    """
-    Time scale of data. Must be one of ``('tai', 'tcb', 'tcg', 'tdb', 'tt', 'ut1', 'utc')``,
-    see :py:class:`astropy.time.Time`
-    """
-    format: Attr[AllowedTimeFormats] = "unix"
-    """Time representation and epoch, see :py:class:`~xradio.measurement_set.schema.TimeArray`."""
-
-
-# Taken from the list of astropy built-in frame classes:
-# https://docs.astropy.org/en/stable/coordinates/index.html
-AllowedSkyCoordFrames = Literal[
-    "icrs",
-    "fk5",
-    "fk4",
-    "fk4noterms",
-    "galactic",
-    "galactocentric",
-    "supergalactic",
-    "altaz",
-    "hadec",
-    "gcrs",
-    "cirs",
-    "itrs",
-    "hcrs",
-    "teme",
-    "tete",
-    "precessedgeocentric",
-    "geocentricmeanecliptic",
-    "barycentricmeanecliptic",
-    "heliocentricmeanecliptic",
-    "geocentrictrueecliptic",
-    "barycentrictrueecliptic",
-    "heliocentrictrueecliptic",
-    "heliocentriceclipticiau76",
-    "custombarycentricecliptic",
-    "lsr",
-    "lsrk",
-    "lsrd",
-    "galacticlsr",
-]
-
-
-@xarray_dataarray_schema
-class SkyCoordArray:
-    """Measures array for data variables that are sky coordinates, used in :py:class:`FieldSourceXds`"""
-
-    data: Data[Union[SkyDirLabel, SkyDisLabel], float]
-    units: Attr[UnitsOfSkyCoordInMetersOrRadians]
-    type: Attr[SkyCoord] = "sky_coord"
-    frame: Attr[AllowedSkyCoordFrames] = "icrs"
-    """
-    Possible values are :py:class:`astropy.coordinates.SkyCoord` frames.
-
-    Several casacore frames found in MSv2 are translated to ``astropy`` frames as follows:
-    
-    * ``AZELGEO`` => ``altaz``
-    * ``J2000`` => ``fk5``
-    * ``ICRS`` => ``icrs``
-
-    From ``fixvis`` docs: ``clean`` and the ``im`` tool ignore the reference frame claimed
-    by the UVW column (it is often mislabelled as ITRF when it is really FK5
-    or J2000) and instead assume the (u, v, w)s are in the same frame as the phase
-    tracking center. ``calcuvw`` does not yet force the UVW column and field centers
-    to use the same reference frame!
-    """
 
 
 @xarray_dataarray_schema
@@ -324,12 +180,12 @@ class PointingBeamArray:
     """Pointing beam data array in :py:class:`PointingXds`."""
 
     data: Data[
-        Union[
-            tuple[Time, AntennaName, LocalSkyDirLabel],
-            tuple[TimePointing, AntennaName, LocalSkyDirLabel],
-            tuple[Time, AntennaName, LocalSkyDirLabel, nPolynomial],
-            tuple[TimePointing, AntennaName, LocalSkyDirLabel, nPolynomial],
-        ],
+        (
+            tuple[Time, AntennaName, LocalSkyDirLabel]
+            | tuple[TimePointing, AntennaName, LocalSkyDirLabel]
+            | tuple[Time, AntennaName, LocalSkyDirLabel, nPolynomial]
+            | tuple[TimePointing, AntennaName, LocalSkyDirLabel, nPolynomial]
+        ),
         numpy.float64,
     ]
 
@@ -357,33 +213,15 @@ class LocalSkyCoordArray:
     or J2000) and instead assume the (u, v, w)s are in the same frame as the phase
     tracking center. ``calcuvw`` does not yet force the UVW column and field centers
     to use the same reference frame!
-    
+
     Blank = use the phase tracking frame of vis.
     """
 
 
 # Coordinates / Axes
 @xarray_dataarray_schema
-class TimeCoordArray:
-    """Data model of the main dataset time axis. See also :py:class:`~xradio.measurement_set.schema.TimeArray`."""
-
-    data: Data[Time, float]
-    """
-    Time, expressed in seconds since the epoch (see ``scale`` &
-    ``format``), see also see :py:class:`~xradio.measurement_set.schema.TimeArray`.
-    """
-
-    type: Attr[Time] = "time"
-    """ Coordinate type. Should be ``"time"``. """
-
-    units: Attr[UnitsSeconds] = "s"
-    """ Units to associate with axis"""
-
-    scale: Attr[AllowedTimeScales] = "utc"
-    """ Astropy time scales, see :py:class:`~xradio.measurement_set.schema.TimeArray` """
-
-    format: Attr[AllowedTimeFormats] = "unix"
-    """ Astropy format, see :py:class:`~xradio.measurement_set.schema.TimeArray`"""
+class TimeCoordArray(TimeCoordArrayBase):
+    """Data model of the main dataset time axis. See also :py:class:`~xradio.schema.measures.TimeArray`."""
 
     integration_time: Attr[QuantityInSecondsArray] = None
     """ The nominal sampling interval (ms v2). Units of seconds. """
@@ -397,7 +235,7 @@ class TimeInterpolatedCoordArray:
     pointing_xds, weather_xds, field_and_source_info_xds, and phase_cal_xds
     when their respective time_system_cal, time_pointing, time_weather,
     time_ephemeris or time_phase_cal are interpolated to the main dataset
-    time. See also :py:class:`~xradio.measurement_set.schema.TimeArray`.
+    time. See also :py:class:`~xradio.schema.measures.TimeArray`.
 
     The only difference with respect to the main TimeCoordArray is the
     absence of the attribute integration_time
@@ -406,7 +244,7 @@ class TimeInterpolatedCoordArray:
     data: Data[Time, float]
     """
     Time, expressed in seconds since the epoch (see ``scale`` &
-    ``format``), see also see :py:class:`~xradio.measurement_set.schema.TimeArray`.
+    ``format``), see also see :py:class:`~xradio.schema.measures.TimeArray`.
     """
 
     type: Attr[Time] = "time"
@@ -416,10 +254,10 @@ class TimeInterpolatedCoordArray:
     """ Units to associate with axis"""
 
     scale: Attr[AllowedTimeScales] = "utc"
-    """ Astropy time scales, see :py:class:`~xradio.measurement_set.schema.TimeArray` """
+    """ Astropy time scales, see :py:class:`~xradio.schema.measures.TimeArray` """
 
     format: Attr[AllowedTimeFormats] = "unix"
-    """ Astropy format, see :py:class:`~xradio.measurement_set.schema.TimeArray`"""
+    """ Astropy format, see :py:class:`~xradio.schema.measures.TimeArray`"""
 
 
 @xarray_dataarray_schema
@@ -441,10 +279,10 @@ class TimeSystemCalCoordArray:
     """ Units to associate with axis"""
 
     scale: Attr[AllowedTimeScales] = "utc"
-    """ Astropy time scales, see :py:class:`~xradio.measurement_set.schema.TimeArray` """
+    """ Astropy time scales, see :py:class:`~xradio.schema.measures.TimeArray` """
 
     format: Attr[AllowedTimeFormats] = "unix"
-    """ Astropy format, see :py:class:`~xradio.measurement_set.schema.TimeArray`"""
+    """ Astropy format, see :py:class:`~xradio.schema.measures.TimeArray`"""
 
 
 @xarray_dataarray_schema
@@ -466,10 +304,10 @@ class TimePointingCoordArray:
     """ Units to associate with axis"""
 
     scale: Attr[AllowedTimeScales] = "utc"
-    """ Astropy time scales, see :py:class:`~xradio.measurement_set.schema.TimeArray` """
+    """ Astropy time scales, see :py:class:`~xradio.schema.measures.TimeArray` """
 
     format: Attr[AllowedTimeFormats] = "unix"
-    """ Astropy format, see :py:class:`~xradio.measurement_set.schema.TimeArray`"""
+    """ Astropy format, see :py:class:`~xradio.schema.measures.TimeArray`"""
 
 
 @xarray_dataarray_schema
@@ -491,10 +329,10 @@ class TimeEphemerisCoordArray:
     """ Units to associate with axis"""
 
     scale: Attr[AllowedTimeScales] = "utc"
-    """ Astropy time scales, see :py:class:`~xradio.measurement_set.schema.TimeArray` """
+    """ Astropy time scales, see :py:class:`~xradio.schema.measures.TimeArray` """
 
     format: Attr[AllowedTimeFormats] = "unix"
-    """ Astropy format, see :py:class:`~xradio.measurement_set.schema.TimeArray`"""
+    """ Astropy format, see :py:class:`~xradio.schema.measures.TimeArray`"""
 
 
 @xarray_dataarray_schema
@@ -516,196 +354,55 @@ class TimeWeatherCoordArray:
     """ Units to associate with axis"""
 
     scale: Attr[AllowedTimeScales] = "utc"
-    """ Astropy time scales, see :py:class:`~xradio.measurement_set.schema.TimeArray` """
+    """ Astropy time scales, see :py:class:`~xradio.schema.measures.TimeArray` """
 
     format: Attr[AllowedTimeFormats] = "unix"
-    """ Astropy format, see :py:class:`~xradio.measurement_set.schema.TimeArray`"""
-
-
-# For now allowing both some of the casacore frames (from "REST" to "TOPO" -
-# all in uppercase) as well as the astropy frames (all in lowercase, taken
-# from the list of SpectralCoord:
-# https://docs.astropy.org/en/stable/coordinates/spectralcoord.html)
-AllowedSpectralCoordFrames = Literal[
-    "REST",
-    # "LSRK" -> "lsrk",
-    # "LSRD" -> "lsrd",
-    "BARY",
-    # "GEO", -> "gcrs"
-    "TOPO",
-    # astropy frames
-    "gcrs",
-    "icrs",
-    "hcrs",
-    "lsrk",
-    "lsrd",
-    "lsr",
-]
+    """ Astropy format, see :py:class:`~xradio.schema.measures.TimeArray`"""
 
 
 @xarray_dataarray_schema
-class SpectralCoordArray:
-    """
-    Measures array for data variables and attributes that are spectral coordinates.
-    """
-
-    data: Data[ZD, float]
-
-    units: Attr[UnitsHertz] = "Hz"
-
-    observer: Attr[AllowedSpectralCoordFrames] = "icrs"
-    """
-    Capitalized reference observers are from casacore. TOPO implies creating astropy earth_location.
-    Astropy velocity reference frames are lowercase. Note that Astropy does not use the name 'TOPO' (telescope centric)
-    rather it assumes if no velocity frame is given that this is the default.
-
-    When converting from MSv2 and casacore frequency frames, the following translations from casacore to astropy
-    frame names are applied: GEO=>gcrs, LSRK=>lsrk, LSRD=>lsrd
-    """
-
-    type: Attr[SpectralCoord] = "spectral_coord"
-
-
-AllowedLocationFrames = Literal["ITRS", "Undefined"]
-
-
-AllowedLocationCoordinateSystems = Literal[
-    "geocentric",
-    "planetcentric",
-    "geodetic",
-    "planetodetic",
-    "orbital",
-    "topocentric",
-]
-
-
-AllowedEllipsoid = Literal["GRS80", "WGS84", "WGS72"]
-
-
-@xarray_dataarray_schema
-class LocationArray:
-    """
-    Measure type used for example in antenna_xds/ANTENNA_POSITION, weather_xds/STATION_POSITION,
-    field_and_source_xds(ephemeris)/OBSERVER_POSITION.
-
-    Data dimensions can be CartesianPosLabel or EllipsoidDirLabel or EllipsoidDisLabel
-    """
-
-    data: Data[Union[EllipsoidDirLabel, EllipsoidDisLabel, CartesianPosLabel], float]
-
-    units: Attr[UnitsOfLocationInMetersOrRadians]
-    """
-    Units of the location coordinates (typically 'm' or 'rad').
-    """
-
-    frame: Attr[AllowedLocationFrames]
-    """
-    Reference frame. Can be ITRS (assumed for all Earth locations) or Undefined (used in non-Earth locations).
-    """
-
-    coordinate_system: Attr[AllowedLocationCoordinateSystems]
-    """ Can be ``geocentric/planetcentric, geodetic/planetodetic, orbital`` """
-
-    origin_object_name: Attr[str]
-    """
-    earth/sun/moon/etc.
-    """
-
-    ellipsoid: Optional[Attr[AllowedEllipsoid]]
-    """
-    Ellipsoid used in geodetic Earth locations (with EllipsoidDirLabel and EllipsoidDirLabel coordinate)
-    """
-
-    type: Attr[Location] = "location"
-    """ Measure type. Should be ``"location"``."""
-
-
-@xarray_dataarray_schema
-class BaselineArray:
+class BaselineArray(BaselineArrayBase):
     """Model of the baseline_id coordinate in the main dataset (interferometric data, :py:class:`VisibilityXds`)"""
 
-    data: Data[BaselineId, Union[numpy.int64, numpy.int32]]
-    """Unique id for each baseline."""
-    long_name: Optional[Attr[str]] = "Baseline ID"
-
 
 @xarray_dataarray_schema
-class BaselineAntennaNameArray:
+class BaselineAntennaNameArray(BaselineAntennaNameArrayBase):
     """Array of antenna_name by baseline_id, as used in main_xds and main_sd_xds
     (antenna_name by baseline_id dim"""
 
-    data: Data[BaselineId, str]
-    """Unique id for each baseline."""
-    long_name: Optional[Attr[str]] = "Antenna name by baseline_id"
-
 
 @xarray_dataarray_schema
-class AntennaNameArray:
+class AntennaNameArray(AntennaNameArrayBase):
     """
     Model of the antenna_name coordinate, used in the main dataset (single dish data, :py:class:`VisibilityXds`)
     and several sub-datasets such as antenna_xds, pointing_xds, weather_xds, system_calibration_xds, gain_curve_xds, etc.
     """
 
-    data: Data[AntennaName, str]
-    """Unique name for each antenna(_station)."""
-    long_name: Optional[Attr[str]] = "Antenna name"
-
-
-AllowedDopplerTypes = Literal[
-    "radio", "optical", "z", "ratio", "true", "relativistic", "beta", "gamma"
-]
-
 
 @xarray_dataarray_schema
-class DopplerArray:
-    """Doppler measure information for the frequency coordinate"""
-
-    data: Data[ZD, numpy.float64]
-
-    type: Attr[Doppler] = "doppler"
-    """ Coordinate type. Should be ``"doppler"``. """
-
-    units: Attr[UnitsOfDopplerShift] = "m/s"
-    """ Units to associate with axis, [ratio]/[m/s]"""
-
-    doppler_type: Attr[AllowedDopplerTypes] = "radio"
-    """
-    Allowable values: radio, optical, z, ratio, true, relativistic, beta, gamma.
-    Astropy only has radio and optical. Using casacore types: https://casadocs.readthedocs.io/en/stable/notebooks/memo-series.html?highlight=Spectral%20Frames#Spectral-Frames
-    """
-
-
-@xarray_dataarray_schema
-class FrequencyArray:
+class FrequencyArray(FrequencyCoordArrayBase):
     """Frequency coordinate in the main dataset."""
 
-    data: Data[Frequency, float]
-    """ Center frequencies for each channel. """
     spectral_window_name: Attr[str]
     """ Name associated with spectral window. """
     spectral_window_intents: Attr[list[str]]
     """ An intent string that identifies the intention of the spectral window, for example
     continuum, spectral line, etc. See :ref:`spw intents` for possible values. """
-    frequency_group_name: Optional[Attr[str]]
+    frequency_group_name: Attr[str] | None
     """ Name associated with frequency group - needed for multi-band VLBI fringe-fitting."""
     reference_frequency: Attr[SpectralCoordArray]
     """ A frequency representative of the spectral window, usually the sky
     frequency corresponding to the DC edge of the baseband. Used by the calibration
     system if a ﬁxed scaling frequency is required or in algorithms to identify the
     observing band. """
-    channel_width: Attr[
-        QuantityInHertzArray
-    ]  # Not SpectralCoord, as it is a difference
-    """ The nominal channel bandwidth. Same units as data array (see units key). """
-    doppler: Optional[Attr[DopplerArray]]
+    doppler: Attr[DopplerArray] | None
     """ Doppler tracking information """
 
-    type: Attr[SpectralCoord] = "spectral_coord"
-    """ Coordinate type. Should be ``"spectral_coord"``. """
-    long_name: Optional[Attr[str]] = "Frequency"
-    """ Long-form name to use for axis"""
-    units: Attr[UnitsHertz] = "Hz"
-    """ Units to associate with axis"""
+    _: KW_ONLY
+
+    # Not SpectralCoord, as it is a difference
+    channel_width: Attr[QuantityInHertzArray] = None
+    """ The nominal channel bandwidth. Same units as data array (see units key). """
     observer: Attr[AllowedSpectralCoordFrames] = "icrs"
     """
     Astropy velocity reference frames (see :external:ref:`astropy-spectralcoord`).
@@ -737,33 +434,6 @@ class FrequencySystemCalArray:
 
 
 @xarray_dataarray_schema
-class PolarizationArray:
-    """
-    Possible correlations that can be formed from polarised receptors. Possible
-    values, taken from `Measures/Stokes.h
-    <https://github.com/casacore/casacore/blob/5a8df94738bdc36be27e695d7b14fe949a1cc2df/measures/Measures/Stokes.h>`_:
-
-    * ``I``, ``Q``, ``U``, ``V`` (standard stokes parameters)
-    * ``RR``, ``RL``, ``LR``, ``LL`` (circular correlation products)
-    * ``XX``, ``XY``, ``YX``, ``YY`` (linear correlation products)
-    * ``RX``, ``RY``, ``LX``, ``LY``, ``XR``, ``XL``, ``YR``, ``YL`` (mixed correlation products)
-    * ``PP``, ``PQ``, ``QP``, ``QQ`` (general quasi-orthogonal correlation products)
-    * ``RCircular``, ``LCircular``, ``Linear`` (single dish polarization types)
-    * ``Ptotal`` (polarized intensity: ``sqrt(Q²+U²+V²)``)
-    * ``Plinear`` (linearly polarized intensity: ``sqrt(Q²+U²)``)
-    * ``PFtotal`` (polarization fraction: ``Ptotal/I``)
-    * ``PFlinear`` (linear polarization fraction: ``Plinear/I``)
-    * ``Pangle`` (linear polarization angle: ``0.5 arctan(U/Q)`` in radians)
-
-    """
-
-    data: Data[Polarization, str]
-    """ Polarization names. """
-    long_name: Optional[Attr[str]] = "Polarization"
-    """ Long-form name to use for axis. Should be ``"Polarization"``"""
-
-
-@xarray_dataarray_schema
 class UvwLabelArray:
     """
     Coordinate axis to make up ``("u", "v", "w")`` tuple, see :py:class:`UvwArray`.
@@ -771,42 +441,18 @@ class UvwLabelArray:
 
     data: Data[UvwLabel, str] = ("u", "v", "w")
     """Should be ``('u','v','w')``, used by :py:class:`UvwArray`"""
-    long_name: Optional[Attr[str]] = "U/V/W label"
+    long_name: Attr[str] | None = "U/V/W label"
     """ Long-form name to use for axis. Should be ``"U/V/W label"``"""
 
 
 @xarray_dataarray_schema
-class ScanArray:
+class ScanArray(ScanArrayBase):
     """Scan number coordinate in the main dataset."""
-
-    data: Data[Time, str]
-    """Scan name for each time sample."""
-    scan_intents: Attr[list[str]]
-    """ An intent string identifies one intention of the scan, such as to calibrate or observe a
-    target. See :ref:`scan intents` for possible intent/subintent values. When converting from MSv2,
-    the list of intents is derived from the OBS_MODE column of MSv2 state table (every comma
-    separated value is taken as an intent).
-    A common convention used in the MSv2 OBS_MODE column is to specify multiple intents separated
-    by commas, each of them giving a main intent and a subintent separated by a '#' character. This
-    is represented in this attribute as a list of "intent#subintent" strings. These are a few
-    example lists:
-    ["CALIBRATE_DELAY#ON_SOURCE" , "CALIBRATE_PHASE#ON_SOURCE", "CALIBRATE_WVR#ON_SOURCE"],
-    ["CALIBRATE_FLUX#ON_SOURCE" , "CALIBRATE_WVR#ON_SOURCE"],
-    ["CALIBRATE_POINTING#ON_SOURCE", "CALIBRATE_WVR#ON_SOURCE", "CALIBRATE_DELAY#ON_SOURCE"],
-    ["CALIBRATE_ATMOSPHERE#AMBIENT", "CALIBRATE_WVR#AMBIENT"],
-    ["CALIBRATE_FOCUS#ON_SOURCE" , "CALIBRATE_WVR#ON_SOURCE"],
-    ["OBSERVE_TARGET#ON_SOURCE"], or ["OBSERVE_TARGE#UNSPECIFIED"].
-    The list of possible intent and subintent names (see :ref:`scan intents`) is derived from the
-    respective ASDM enumerations.
-    """
-
-    long_name: Optional[Attr[str]] = "Scan name"
-    """ Long-form name to use for axis. Should be ``"Scan name"``."""
 
 
 # Data variables
 @xarray_dataarray_schema
-class FlagArray:
+class FlagArray(FlagArrayBase):
     """
     An array of Boolean or integer values with the same shape as ``VISIBILITY``
     or ``SPECTRUM``,
@@ -815,11 +461,11 @@ class FlagArray:
     """
 
     data: Data[
-        Union[
-            tuple[Time, BaselineId, Frequency, Polarization],
-            tuple[Time, AntennaName, Frequency, Polarization],  # SD
-        ],
-        Union[bool, numpy.uint8, numpy.uint16, numpy.uint32, numpy.uint64],
+        (
+            tuple[Time, BaselineId, Frequency, Polarization]
+            | tuple[Time, AntennaName, Frequency, Polarization]  # SD
+        ),
+        bool | numpy.uint8 | numpy.uint16 | numpy.uint32 | numpy.uint64,
     ]
     """ Flag value.  Data is flagged as bad if the array element is
     ``True`` or nonzero. If integer, the value should be calculated as
@@ -827,31 +473,15 @@ class FlagArray:
     reasons as indicated by the ``flag_bits`` attribute (see also
     :ref:`flag bits`).  """
     time: Coordof[TimeCoordArray]
-    baseline_id: Optional[Coordof[BaselineArray]]  # Only IF
-    antenna_name: Optional[Coordof[AntennaNameArray]]  # Only SD
+    baseline_id: Coordof[BaselineArray] | None  # Only IF
+    antenna_name: Coordof[AntennaNameArray] | None  # Only SD
     frequency: Coordof[FrequencyArray]
-    polarization: Optional[Coordof[PolarizationArray]] = None
-    flag_bits: Optional[Attr[list[str]]] = (
-        "UNSPECIFIED_BIT",
-        "STATIC_BIT",
-        "CAM_BIT",
-        "DATA_LOST_BIT",
-        "INGEST_RFI_BIT",
-        "PREDICTED_RFI_BIT",
-        "CAL_RFI_BIT",
-        "POSTPROC_BIT",
-    )
-    """
-    Labels associated with bits used in ``FlagArray`` data. See
-    :ref:`flag bits` for suggested semantics.
-    """
-    long_name: Optional[Attr[str]] = "Visibility flags"
-
-    allow_multiple_versions: Optional[Attr[bool]] = True
+    polarization: Coordof[PolarizationArray] | None = None
+    long_name: Attr[str] | None = "Visibility flags"
 
 
 @xarray_dataarray_schema
-class WeightArray:
+class WeightArray(VersionedArrayBase):
     """
     The weight for each channel, with the same shape as the associated
     :py:class:`VisibilityArray` or :py:class:`SpectrumArray`, as assigned
@@ -863,22 +493,20 @@ class WeightArray:
     """
 
     data: Data[
-        Union[
-            tuple[Time, BaselineId, Frequency, Polarization],
-            tuple[Time, AntennaName, Frequency, Polarization],  # SD
-        ],
-        Union[numpy.float16, numpy.float32, numpy.float64],
+        (
+            tuple[Time, BaselineId, Frequency, Polarization]
+            | tuple[Time, AntennaName, Frequency, Polarization]  # SD
+        ),
+        numpy.float16 | numpy.float32 | numpy.float64,
     ]
 
     """Visibility weights"""
     time: Coordof[TimeCoordArray]
-    baseline_id: Optional[Coordof[BaselineArray]]  # Only IF
-    antenna_name: Optional[Coordof[AntennaNameArray]]  # Only SD
+    baseline_id: Coordof[BaselineArray] | None  # Only IF
+    antenna_name: Coordof[AntennaNameArray] | None  # Only SD
     frequency: Coordof[FrequencyArray] = None
-    polarization: Optional[Coordof[PolarizationArray]] = None
-    long_name: Optional[Attr[str]] = "Visibility weights"
-
-    allow_multiple_versions: Optional[Attr[bool]] = True
+    polarization: Coordof[PolarizationArray] | None = None
+    long_name: Attr[str] | None = "Visibility weights"
 
 
 # J2000=>fk5 is used most often. icrs is used less often. Both fk5 and
@@ -892,11 +520,13 @@ AllowedUvwFrames = Literal[
 
 
 @xarray_dataarray_schema
-class UvwArray:
+class UvwArray(VersionedArrayBase):
     """
-    Coordinates for the baseline from ``baseline_antenna2_id`` to
-    ``baseline_antenna1_id``, i.e. the baseline is equal to the difference
-    ``POSITION2 - POSITION1``. The UVW given are for the ``TIME_CENTROID``, and
+    Coordinates for the baseline from ``baseline_antenna2_name`` to
+    ``baseline_antenna1_name``, i.e. the baseline is equal to the position of
+    antenna 1 minus the position of antenna 2 (the "first-plus" convention of
+    `DiFX <https://difx.readthedocs.io/en/stable/sources/difx_conventions.html>`__).
+    The UVW given are for the ``TIME_CENTROID``, and
     correspond in general to the reference type for the
     ``field_info.phase_dir``.
 
@@ -922,19 +552,15 @@ class UvwArray:
     """
 
     data: Data[
-        Union[tuple[Time, BaselineId, UvwLabel]],
-        Union[
-            numpy.float16,
-            numpy.float32,
-            numpy.float64,
-        ],
+        tuple[Time, BaselineId, UvwLabel],
+        (numpy.float16 | numpy.float32 | numpy.float64),
     ]
-    """Baseline coordinates from ``baseline_antenna2_id`` to ``baseline_antenna1_id``"""
+    """Baseline coordinates from ``baseline_antenna2_name`` to ``baseline_antenna1_name``"""
     time: Coordof[TimeCoordArray]
-    baseline_id: Optional[Coordof[BaselineArray]]
+    baseline_id: Coordof[BaselineArray] | None
     uvw_label: Coordof[UvwLabelArray] = ("u", "v", "w")
 
-    long_name: Optional[Attr[str]] = "Baseline coordinates"
+    long_name: Attr[str] | None = "Baseline coordinates"
     """ Long-form name to use for axis. Should be ``"Baseline coordinates``"""
 
     type: Attr[Literal["uvw"]] = "uvw"
@@ -942,39 +568,28 @@ class UvwArray:
     """ To be defined in astropy (see for example https://github.com/astropy/astropy/issues/7766) """
     units: Attr[UnitsMeters] = "m"
 
-    allow_multiple_versions: Optional[Attr[bool]] = True
-
 
 @xarray_dataarray_schema
-class TimeSamplingArray:
+class TimeSamplingArray(TimeSamplingArrayBase):
     """
     Model of arrays of measures used in the main dataset for data variables such as TIME_CENTROID and
     TIME_CENTROID_EXTRA_PRECISION.
     """
 
     data: Data[
-        Union[
-            tuple[Time, BaselineId],
-            tuple[Time, AntennaName],  # SD
-        ],
+        (
+            tuple[Time, BaselineId] | tuple[Time, AntennaName]  # SD
+        ),
         float,
     ]
 
     time: Coordof[TimeCoordArray]
-    baseline_id: Optional[Coordof[BaselineArray]]  # Only IF
-    antenna_name: Optional[Coordof[AntennaNameArray]]  # Only SD
-
-    scale: Attr[AllowedTimeScales] = "utc"
-    """ Astropy time scales, see :py:class:`astropy.time.Time` """
-    format: Attr[AllowedTimeFormats] = "unix"
-    """ Astropy format, see :py:class:`astropy.time.Time`. Default seconds from 1970-01-01 00:00:00 UTC """
-
-    long_name: Optional[Attr[str]] = "Time sampling data"
-    units: Attr[UnitsSeconds] = "s"
+    baseline_id: Coordof[BaselineArray] | None  # Only IF
+    antenna_name: Coordof[AntennaNameArray] | None  # Only SD
 
 
 @xarray_dataarray_schema
-class FrequencyCentroidArray:
+class FrequencyCentroidArray(FrequencySamplingArrayBase):
     """
     Model of frequency related data variables of the main dataset, such as FREQUENCY_CENTROID.
     """
@@ -989,29 +604,19 @@ class FrequencyCentroidArray:
     :py:class:`VisibilityXds` or :py:class:`SpectrumXds`.
     """
     frequency: Coordof[FrequencyArray]
-    long_name: Optional[Attr[str]] = "Frequency sampling data"
-    units: Attr[UnitsHertz] = "Hz"
-    observer: Attr[AllowedSpectralCoordFrames] = "icrs"
-    """
-    Astropy velocity reference frames (see :external:ref:`astropy-spectralcoord`).
-    Note that Astropy does not use the name
-    'topo' (telescope centric) velocity frame, rather it assumes if no velocity
-    frame is given that this is the default.
-    """
 
 
 @xarray_dataarray_schema
-class EffectiveChannelWidthArray:
+class EffectiveChannelWidthArray(FrequencySamplingArrayBase):
     """
     Model of frequency related data variables of the main dataset, such as EFFECTIVE_CHANNEL_WIDTH.
     """
 
     data: Data[
-        Union[
-            tuple[Time, BaselineId, Frequency, Polarization],
-            tuple[Time, AntennaName, Frequency, Polarization],
-            tuple[Time, AntennaName, Frequency, ReceptorLabel],
-        ],  # SD
+        (
+            tuple[Time, BaselineId, Frequency, Polarization]
+            | tuple[Time, AntennaName, Frequency, Polarization]
+        ),  # SD
         float,
     ]
     """
@@ -1020,18 +625,9 @@ class EffectiveChannelWidthArray:
     :py:class:`VisibilityXds` or :py:class:`SpectrumXds`.
     """
     frequency: Coordof[FrequencyArray]
-    time: Optional[Coordof[TimeCoordArray]] = None
-    baseline_id: Optional[Coordof[BaselineArray]] = None
-    polarization: Optional[Coordof[PolarizationArray]] = None
-    long_name: Optional[Attr[str]] = "Frequency sampling data"
-    units: Attr[UnitsHertz] = "Hz"
-    observer: Attr[AllowedSpectralCoordFrames] = "icrs"
-    """
-    Astropy velocity reference frames (see :external:ref:`astropy-spectralcoord`).
-    Note that Astropy does not use the name
-    'topo' (telescope centric) velocity frame, rather it assumes if no velocity
-    frame is given that this is the default.
-    """
+    time: Coordof[TimeCoordArray] | None = None
+    baseline_id: Coordof[BaselineArray] | None = None
+    polarization: Coordof[PolarizationArray] | None = None
 
 
 # Define FieldSourceXds and FieldSourceEphemerisXds already here, as they are needed in the
@@ -1054,7 +650,7 @@ class FieldSourceXds:
     sky_dir_label: Coord[SkyDirLabel, str]
     """ Coordinate labels of sky directions (typically shape 2 and 'ra', 'dec') """
 
-    FIELD_PHASE_CENTER_DIRECTION: Optional[Data[FieldName, SkyCoordArray]]
+    FIELD_PHASE_CENTER_DIRECTION: Data[FieldName, SkyCoordArray] | None
     """
     Offset from the SOURCE_DIRECTION that gives the direction of phase
     center for which the fringes have been stopped-that is a point source in
@@ -1064,14 +660,14 @@ class FieldSourceXds:
     varies with field, it refers DelayDir_Ref column instead.
     """
 
-    FIELD_REFERENCE_CENTER_DIRECTION: Optional[Data[FieldName, SkyCoordArray]]
+    FIELD_REFERENCE_CENTER_DIRECTION: Data[FieldName, SkyCoordArray] | None
     """
     Used in single-dish to record the associated reference direction if positionswitching
     been applied. For conversion from MSv2, frame refers column keywords by default. If
     frame varies with field, it refers DelayDir_Ref column instead.
     """
 
-    SOURCE_DIRECTION: Optional[Data[FieldName, SkyCoordArray]]
+    SOURCE_DIRECTION: Data[FieldName, SkyCoordArray] | None
     """
     CASA Table Cols: RA,DEC,Rho."Astrometric RA and Dec and Geocentric
     distance with respect to the observer's location (Geocentric). "Adjusted
@@ -1082,30 +678,36 @@ class FieldSourceXds:
     https://ssd.jpl.nasa.gov/horizons/manual.html : 1. Astrometric RA & DEC
     """
 
-    LINE_REST_FREQUENCY: Optional[
-        Data[
-            tuple[FieldName, LineLabel],
-            SpectralCoordArray,
-        ]
-    ]
+    LINE_REST_FREQUENCY: (
+        None
+        | (
+            Data[
+                tuple[FieldName, LineLabel],
+                SpectralCoordArray,
+            ]
+        )
+    )
     """ Rest frequencies for the transitions. """
 
-    LINE_SYSTEMIC_VELOCITY: Optional[
-        Data[
-            tuple[FieldName, LineLabel],
-            QuantityInMetersPerSecondArray,
-        ]
-    ]
+    LINE_SYSTEMIC_VELOCITY: (
+        None
+        | (
+            Data[
+                tuple[FieldName, LineLabel],
+                QuantityInMetersPerSecondArray,
+            ]
+        )
+    )
     """ Systemic velocity at reference """
 
-    OBSERVER_POSITION: Optional[Data[ZD, LocationArray]]
+    OBSERVER_POSITION: Data[ZD, LocationArray] | None
     """ Observer location. """
 
     # --- Attributes ---
-    doppler_shift_velocity: Optional[Attr[UnitsOfDopplerShift]]
+    doppler_shift_velocity: Attr[UnitsOfDopplerShift] | None
     """ Velocity definition of the Doppler shift, e.g., RADIO or OPTICAL velocity in m/s """
 
-    source_model_url: Optional[Attr[str]]
+    source_model_url: Attr[str] | None
     """URL to access source model"""
 
     type: Attr[Literal["field_and_source"]] = "field_and_source"
@@ -1114,13 +716,13 @@ class FieldSourceXds:
     """
 
     # --- Optional coordinates ---
-    cartesian_pos_label: Optional[Coord[CartesianPosLabel, str]] = ("x", "y", "z")
+    cartesian_pos_label: Coord[CartesianPosLabel, str] | None = ("x", "y", "z")
     """ Coordinate labels of geocentric earth location data (typically shape 3 and 'x', 'y', 'z')"""
 
-    line_label: Optional[Coord[LineLabel, str]] = ()
+    line_label: Coord[LineLabel, str] | None = ()
     """ Line labels (for line names and variables). """
 
-    line_names: Optional[Coord[tuple[FieldName, LineLabel], str]] = ()
+    line_names: Coord[tuple[FieldName, LineLabel], str] | None = ()
     """ Line names (e.g. v=1, J=1-0, SiO). """
 
 
@@ -1142,7 +744,7 @@ class FieldSourceEphemerisXds:
     time: Coordof[TimeInterpolatedCoordArray]
     """Midpoint of time for which this set of parameters is accurate. Labeled 'time' when interpolated to main time """
 
-    FIELD_PHASE_CENTER_DIRECTION: Optional[Data[tuple[Time], SkyCoordArray]]
+    FIELD_PHASE_CENTER_DIRECTION: Data[tuple[Time], SkyCoordArray] | None
     """
     Offset from the SOURCE_DIRECTION that gives the direction of phase
     center for which the fringes have been stopped-that is a point source in
@@ -1152,7 +754,7 @@ class FieldSourceEphemerisXds:
     varies with field, it refers DelayDir_Ref column instead.
     """
 
-    FIELD_PHASE_CENTER_DISTANCE: Optional[Data[tuple[Time], SkyCoordArray]]
+    FIELD_PHASE_CENTER_DISTANCE: Data[tuple[Time], SkyCoordArray] | None
     """
     Offset from the SOURCE_DIRECTION that gives the direction of phase
     center for which the fringes have been stopped-that is a point source in
@@ -1162,37 +764,37 @@ class FieldSourceEphemerisXds:
     varies with field, it refers DelayDir_Ref column instead.
     """
 
-    FIELD_REFERENCE_CENTER_DIRECTION: Optional[Data[tuple[Time], SkyCoordArray]]
+    FIELD_REFERENCE_CENTER_DIRECTION: Data[tuple[Time], SkyCoordArray] | None
     """
     Used in single-dish to record the associated reference direction if positionswitching
     been applied. For conversion from MSv2, frame refers column keywords by default. If
     frame varies with field, it refers DelayDir_Ref column instead.
     """
 
-    FIELD_REFERENCE_CENTER_DISTANCE: Optional[Data[tuple[Time], SkyCoordArray]]
+    FIELD_REFERENCE_CENTER_DISTANCE: Data[tuple[Time], SkyCoordArray] | None
     """
     Used in single-dish to record the associated reference direction if positionswitching
     been applied. For conversion from MSv2, frame refers column keywords by default. If
     frame varies with field, it refers DelayDir_Ref column instead.
     """
 
-    LINE_REST_FREQUENCY: Optional[Data[tuple[Time, LineLabel], SpectralCoordArray]]
+    LINE_REST_FREQUENCY: Data[tuple[Time, LineLabel], SpectralCoordArray] | None
     """ Rest frequencies for the transitions. """
 
-    LINE_SYSTEMIC_VELOCITY: Optional[
-        Data[tuple[Time, LineLabel], QuantityInMetersPerSecondArray]
-    ]
+    LINE_SYSTEMIC_VELOCITY: (
+        None | (Data[tuple[Time, LineLabel], QuantityInMetersPerSecondArray])
+    )
     """ Systemic velocity at reference """
 
-    SOURCE_LOCATION: Optional[
-        Data[
-            Union[
-                tuple[Time],
-                tuple[TimeEphemeris],
-            ],
-            SkyCoordArray,
-        ]
-    ]
+    SOURCE_LOCATION: (
+        None
+        | (
+            Data[
+                (tuple[Time] | tuple[TimeEphemeris]),
+                SkyCoordArray,
+            ]
+        )
+    )
     """
     CASA Table Cols: RA,DEC,Rho."Astrometric RA and Dec and Geocentric
     distance with respect to the observer's location (Geocentric). "Adjusted
@@ -1203,64 +805,66 @@ class FieldSourceEphemerisXds:
     https://ssd.jpl.nasa.gov/horizons/manual.html : 1. Astrometric RA & DEC
     """
 
-    SOURCE_RADIAL_VELOCITY: Optional[
-        Data[Union[tuple[Time], tuple[TimeEphemeris]], QuantityInMetersPerSecondArray]
-    ]
+    SOURCE_RADIAL_VELOCITY: (
+        None
+        | (Data[tuple[Time] | tuple[TimeEphemeris], QuantityInMetersPerSecondArray])
+    )
     """ CASA Table Cols: RadVel. Geocentric distance rate """
 
-    NORTH_POLE_POSITION_ANGLE: Optional[
-        Data[Union[tuple[Time], tuple[TimeEphemeris]], QuantityInRadiansArray]
-    ]
+    NORTH_POLE_POSITION_ANGLE: (
+        None | (Data[tuple[Time] | tuple[TimeEphemeris], QuantityInRadiansArray])
+    )
     """ CASA Table cols: NP_ang, "Targets' apparent north-pole position angle (counter-clockwise with respect to direction of true-of-date reference-frame north pole) and angular distance from the sub-observer point (center of disc) at print time. A negative distance indicates the north-pole is on the hidden hemisphere." https://ssd.jpl.nasa.gov/horizons/manual.html : 17. North pole position angle & distance from disc center. """
 
-    NORTH_POLE_ANGULAR_DISTANCE: Optional[
-        Data[Union[tuple[Time], tuple[TimeEphemeris]], QuantityInRadiansArray]
-    ]
+    NORTH_POLE_ANGULAR_DISTANCE: (
+        None | (Data[tuple[Time] | tuple[TimeEphemeris], QuantityInRadiansArray])
+    )
     """ CASA Table cols: NP_dist, "Targets' apparent north-pole position angle (counter-clockwise with respect to direction of true-of date reference-frame north pole) and angular distance from the sub-observer point (center of disc) at print time. A negative distance indicates the north-pole is on the hidden hemisphere."https://ssd.jpl.nasa.gov/horizons/manual.html : 17. North pole position angle & distance from disc center. """
 
-    SUB_OBSERVER_DIRECTION: Optional[
-        Data[
-            Union[
-                tuple[Time],
-                tuple[TimeEphemeris],
-            ],
-            LocationArray,
-        ]
-    ]
+    SUB_OBSERVER_DIRECTION: (
+        None
+        | (
+            Data[
+                (tuple[Time] | tuple[TimeEphemeris]),
+                LocationArray,
+            ]
+        )
+    )
     """ CASA Table cols: DiskLong, DiskLat. "Apparent planetodetic longitude and latitude of the center of the target disc seen by the OBSERVER at print-time. This is not exactly the same as the "nearest point" for a non-spherical target shape (since the center of the disc might not be the point closest to the observer), but is generally very close if not a very irregular body shape. The IAU2009 rotation models are used except for Earth and MOON, which use higher-precision models. For the gas giants Jupiter, Saturn, Uranus and Neptune, IAU2009 longitude is based on the "System III" prime meridian rotation angle of the magnetic field. By contrast, pole direction (thus latitude) is relative to the body dynamical equator. There can be an offset between the magnetic pole and the dynamical pole of rotation. Down-leg light travel-time from target to observer is taken into account. Latitude is the angle between the equatorial plane and perpendicular to the reference ellipsoid of the body and body oblateness thereby included. The reference ellipsoid is an oblate spheroid with a single flatness coefficient in which the y-axis body radius is taken to be the same value as the x-axis radius. Whether longitude is positive to the east or west for the target will be indicated at the end of the output ephemeris." https://ssd.jpl.nasa.gov/horizons/manual.html : 14. Observer sub-longitude & sub-latitude """
 
-    SUB_SOLAR_POSITION: Optional[
-        Data[
-            Union[
-                tuple[Time],
-                tuple[TimeEphemeris],
-            ],
-            LocationArray,
-        ]
-    ]
+    SUB_SOLAR_POSITION: (
+        None
+        | (
+            Data[
+                (tuple[Time] | tuple[TimeEphemeris]),
+                LocationArray,
+            ]
+        )
+    )
     """ CASA Table cols: Sl_lon, Sl_lat, r. "Heliocentric distance along with "Apparent sub-solar longitude and latitude of the Sun on the target. The apparent planetodetic longitude and latitude of the center of the target disc as seen from the Sun, as seen by the observer at print-time.  This is _NOT_ exactly the same as the "sub-solar" (nearest) point for a non-spherical target shape (since the center of the disc seen from the Sun might not be the closest point to the Sun), but is very close if not a highly irregular body shape.  Light travel-time from Sun to target and from target to observer is taken into account.  Latitude is the angle between the equatorial plane and the line perpendicular to the reference ellipsoid of the body. The reference ellipsoid is an oblate spheroid with a single flatness coefficient in which the y-axis body radius is taken to be the same value as the x-axis radius. Uses IAU2009 rotation models except for Earth and Moon, which uses a higher precision models. Values for Jupiter, Saturn, Uranus and Neptune are Set III, referring to rotation of their magnetic fields.  Whether longitude is positive to the east or west for the target will be indicated at the end of the output ephemeris." https://ssd.jpl.nasa.gov/horizons/manual.html : 15. Solar sub-longitude & sub-latitude  """
 
-    HELIOCENTRIC_RADIAL_VELOCITY: Optional[
-        Data[Union[tuple[Time], tuple[TimeEphemeris]], QuantityInMetersPerSecondArray]
-    ]
+    HELIOCENTRIC_RADIAL_VELOCITY: (
+        None
+        | (Data[tuple[Time] | tuple[TimeEphemeris], QuantityInMetersPerSecondArray])
+    )
     """ CASA Table cols: rdot."The Sun's apparent range-rate relative to the target, as seen by the observer. A positive "rdot" means the target was moving away from the Sun, negative indicates movement toward the Sun." https://ssd.jpl.nasa.gov/horizons/manual.html : 19. Solar range & range-rate (relative to target) """
 
-    OBSERVER_PHASE_ANGLE: Optional[
-        Data[Union[tuple[Time], tuple[TimeEphemeris]], QuantityInRadiansArray]
-    ]
+    OBSERVER_PHASE_ANGLE: (
+        None | (Data[tuple[Time] | tuple[TimeEphemeris], QuantityInRadiansArray])
+    )
     """ CASA Table cols: phang.""phi" is the true PHASE ANGLE at the observers' location at print time. "PAB-LON" and "PAB-LAT" are the FK4/B1950 or ICRF/J2000 ecliptic longitude and latitude of the phase angle bisector direction; the outward directed angle bisecting the arc created by the apparent vector from Sun to target center and the astrometric vector from observer to target center. For an otherwise uniform ellipsoid, the time when its long-axis is perpendicular to the PAB direction approximately corresponds to lightcurve maximum (or maximum brightness) of the body. PAB is discussed in Harris et al., Icarus 57, 251-258 (1984)." https://ssd.jpl.nasa.gov/horizons/manual.html : Phase angle and bisector """
 
-    OBSERVER_POSITION: Optional[Data[ZD, LocationArray]]
+    OBSERVER_POSITION: Data[ZD, LocationArray] | None
     """ Observer location. """
 
     # --- Attributes ---
-    doppler_shift_velocity: Optional[Attr[UnitsOfDopplerShift]]
+    doppler_shift_velocity: Attr[UnitsOfDopplerShift] | None
     """ Velocity definition of the Doppler shift, e.g., RADIO or OPTICAL velocity in m/s """
 
-    source_model_url: Optional[Attr[str]]
+    source_model_url: Attr[str] | None
     """URL to access source model"""
 
-    ephemeris_name: Optional[Attr[str]]
+    ephemeris_name: Attr[str] | None
     """The name of the ephemeris. For example DE430.
 
     This can be used with Astropy solar_system_ephemeris.set('DE430'), see
@@ -1273,27 +877,27 @@ class FieldSourceEphemerisXds:
     """
 
     # --- Optional coordinates ---
-    sky_dir_label: Optional[Coord[SkyDirLabel, str]] = ("ra", "dec")
+    sky_dir_label: Coord[SkyDirLabel, str] | None = ("ra", "dec")
     """ Coordinate labels of sky directions (typically shape 2 and 'ra', 'dec') """
-    sky_dis_label: Optional[Coord[SkyDisLabel, str]] = "dist"
+    sky_dis_label: Coord[SkyDisLabel, str] | None = "dist"
     """ Coordinate lables of sky distance (typically shape 1 and 'dist') """
-    ellipsoid_dir_label: Optional[Coord[EllipsoidDirLabel, str]] = (
+    ellipsoid_dir_label: Coord[EllipsoidDirLabel, str] | None = (
         "lon",
         "lat",
     )
-    ellipsoid_dis_label: Optional[Coord[EllipsoidDisLabel, str]] = "height"
+    ellipsoid_dis_label: Coord[EllipsoidDisLabel, str] | None = "height"
 
     """ Coordinate labels of geodetic earth location data (typically shape 3 and 'lon', 'lat', 'height')"""
-    cartesian_pos_label: Optional[Coord[CartesianPosLabel, str]] = ("x", "y", "z")
+    cartesian_pos_label: Coord[CartesianPosLabel, str] | None = ("x", "y", "z")
     """ Coordinate labels of geocentric earth location data (typically shape 3 and 'x', 'y', 'z')"""
 
-    line_label: Optional[Coord[LineLabel, str]] = ()
+    line_label: Coord[LineLabel, str] | None = ()
     """ Line labels (for line names and variables). """
 
-    line_names: Optional[Coord[tuple[FieldName, LineLabel], str]] = ()
+    line_names: Coord[tuple[FieldName, LineLabel], str] | None = ()
     """ Line names (e.g. v=1, J=1-0, SiO). """
 
-    time_ephemeris: Optional[Coordof[TimeEphemerisCoordArray]] = ()
+    time_ephemeris: Coordof[TimeEphemerisCoordArray] | None = ()
     """Midpoint of time for which this set of parameters is accurate. Labeled 'time_ephemeris' when not interpolating to main time """
 
 
@@ -1303,7 +907,7 @@ class SpectrumArray:
 
     data: Data[
         tuple[Time, AntennaName, Frequency, Polarization],
-        Union[numpy.float64, numpy.float32, numpy.float16],
+        numpy.float64 | numpy.float32 | numpy.float16,
     ]
 
     time: Coordof[TimeCoordArray]
@@ -1311,18 +915,18 @@ class SpectrumArray:
     frequency: Coordof[FrequencyArray]
     polarization: Coordof[PolarizationArray]
 
-    long_name: Optional[Attr[str]] = "Spectrum values"
+    long_name: Attr[str] | None = "Spectrum values"
     """ Long-form name to use for axis. Should be ``"Spectrum values"``"""
     units: Attr[str] = "Jy"
 
 
 @xarray_dataarray_schema
-class VisibilityArray:
+class VisibilityArray(VersionedArrayBase):
     """Visibility data array in main dataset (interferometric data, :py:class:`VisibilityXds`)"""
 
     data: Data[
         tuple[Time, BaselineId, Frequency, Polarization],
-        Union[numpy.complex64, numpy.complex128],
+        numpy.complex64 | numpy.complex128,
     ]
 
     time: Coordof[TimeCoordArray]
@@ -1330,10 +934,9 @@ class VisibilityArray:
     polarization: Coordof[PolarizationArray]
     frequency: Coordof[FrequencyArray]
 
-    long_name: Optional[Attr[str]] = "Visibility values"
+    long_name: Attr[str] | None = "Visibility values"
     """ Long-form name to use for axis. Should be ``"Visibility values"``"""
     units: Attr[str] = "Jy"
-    allow_multiple_versions: Optional[Attr[bool]] = True
 
 
 # Info dicts
@@ -1349,17 +952,17 @@ class ObservationInfoDict:
     project_UID: str
     """Project UID/code. When populated from an ASDM, the entityId string of the projectUID
     attribute of the ExecBlock table."""
-    execution_block_UID: Optional[str]
+    execution_block_UID: str | None
     """From ASDM: The archive’s UID of the execution block. Intended to be populated with the
     entityId string of the execBlockUID attribute of the ExecBlock table."""
-    session_reference_UID: Optional[str]
+    session_reference_UID: str | None
     """From ASDM: The observing session reference. Intended to be populated with the entityId
     string of the sessionReference attribute of the ExecBlock table"""
-    observing_log: Optional[str]
+    observing_log: str | None
     """The observing log, as supplied by the telescope or instrument. Or also from ASDM: Logs of
     the observation during this execution block. When taken from an ASDM, it is intended to be
     populated with the values of the observingLog attribute of the ExecBlock table."""
-    scheduling_block_UID: Optional[str]
+    scheduling_block_UID: str | None
     """From ASDM: The scheduling block archive’s UID. Intended to be populated with the entityId
     string of the sbSummaryUID attribute of the SBSummary table. """
 
@@ -1384,7 +987,7 @@ class DataGroupDict:
     """ Name of the flag variable, for example 'FLAG'. """
     weight: str
     """ Name of the weight variable of the group, for example 'WEIGHT'. """
-    uvw: Optional[str]
+    uvw: str | None
     """ Name of the UVW variable of the group, for example 'UVW'. """
     field_and_source: str
     """ Name of the field_and_source_xds, for example field_and_source_base_xds. """
@@ -1403,11 +1006,8 @@ class DataGroupsDict:
 
 
 @dict_schema
-class CreatorDict:
-    software_name: str
-    """ Software that created the Measurement Set (XRadio, etc.). """
-    version: str
-    """ Version of the software. """
+class CreatorDict(CreatorDictBase):
+    pass
 
 
 # Data Sets
@@ -1442,11 +1042,11 @@ class AntennaXds:
     """ Polarization type to which each receptor responds (e.g. ”R”,”L”,”X” or ”Y”).
     This is the receptor polarization type as recorded in the final correlated data (e.g. ”RR”); i.e.
     as measured after all polarization combiners. ['X','Y'], ['R','L'] """
-    cartesian_pos_label: Optional[Coord[CartesianPosLabel, str]]
+    cartesian_pos_label: Coord[CartesianPosLabel, str] | None
     """ (x,y,z) - either cartesian or ellipsoid """
-    ellipsoid_dir_label: Optional[Coord[EllipsoidDirLabel, str]]
+    ellipsoid_dir_label: Coord[EllipsoidDirLabel, str] | None
     """ (lon, lat, dist) - either cartesian or ellipsoid"""
-    ellipsoid_dis_label: Optional[Coord[EllipsoidDisLabel, str]]
+    ellipsoid_dis_label: Coord[EllipsoidDisLabel, str] | None
     """ (lon, lat, dist) - either cartesian or ellipsoid"""
 
     # Data variables
@@ -1455,35 +1055,35 @@ class AntennaXds:
     In a right-handed frame, X towards the intersection of the equator and
     the Greenwich meridian, Z towards the pole.
     """
-    ANTENNA_DISH_DIAMETER: Optional[Data[tuple[AntennaName], QuantityInMetersArray]]
+    ANTENNA_DISH_DIAMETER: Data[tuple[AntennaName], QuantityInMetersArray] | None
     """
     The diameter of the main reflector (or the largest dimension for non-circular apertures).
     """
-    ANTENNA_EFFECTIVE_DISH_DIAMETER: Optional[
-        Data[tuple[AntennaName], QuantityInMetersArray]
-    ]
+    ANTENNA_EFFECTIVE_DISH_DIAMETER: (
+        None | (Data[tuple[AntennaName], QuantityInMetersArray])
+    )
     """ Effective dish diameter used in computing beam model (such as airy disk). """
 
-    ANTENNA_BLOCKAGE: Optional[Data[tuple[AntennaName], QuantityInMetersArray]]
+    ANTENNA_BLOCKAGE: Data[tuple[AntennaName], QuantityInMetersArray] | None
     """
     Blockage caused by secondary reflector used in computing beam model (such as airy disk).
     """
 
     # TODO: setting BEAM_OFFSET and RECEPTOR_ANGLE as optional for now, as it
     # is not present in some datasets (example: test_alma_ephemris_mosaic)
-    ANTENNA_RECEPTOR_ANGLE: Optional[
-        Data[tuple[AntennaName, ReceptorLabel], QuantityInRadiansArray]
-    ]
+    ANTENNA_RECEPTOR_ANGLE: (
+        None | (Data[tuple[AntennaName, ReceptorLabel], QuantityInRadiansArray])
+    )
     """
     Polarization reference angle. Converts into parallactic angle in the sky domain.
     """
-    ANTENNA_FOCUS_LENGTH: Optional[Data[tuple[AntennaName], QuantityInMetersArray]]
+    ANTENNA_FOCUS_LENGTH: Data[tuple[AntennaName], QuantityInMetersArray] | None
     """
     Focus length. As defined along the optical axis of the antenna.
     """
 
     # Attributes
-    overall_telescope_name: Optional[Attr[str]]
+    overall_telescope_name: Attr[str] | None
     """
     The name of the collection of arrays and dishes that were used for the observation.
     In many instances this will only be a single array or dish. An example of a
@@ -1491,7 +1091,7 @@ class AntennaXds:
     telescope_name will give the names of the constituent arrays and dishes. From
     MSv2 observation table.
     """
-    relocatable_antennas: Optional[Attr[bool]]
+    relocatable_antennas: Attr[bool] | None
     """ Can the antennas be moved (ALMA, VLA, NOEMA) """
     type: Attr[Literal["antenna"]] = "antenna"
     """
@@ -1528,7 +1128,7 @@ class GainCurveXds:
     """ Polarization type to which each receptor responds (e.g. ”R”,”L”,”X” or ”Y”).
     This is the receptor polarization type as recorded in the final correlated data (e.g. ”RR”); i.e.
     as measured after all polarization combiners. ['X','Y'], ['R','L'] """
-    gain_curve_type: Optional[Coord[AntennaName, str]]
+    gain_curve_type: Coord[AntennaName, str] | None
     """
     Gain curve type. Reserved keywords include:
     (”POWER(EL)” - Power as a function of elevation;
@@ -1587,22 +1187,22 @@ class PhaseCalibrationXds:
     """ Polarization type to which each receptor responds (e.g. ”R”,”L”,”X” or ”Y”).
     This is the receptor polarization type as recorded in the final correlated data (e.g. ”RR”); i.e.
     as measured after all polarization combiners. ['X','Y'], ['R','L'] """
-    time: Optional[Coordof[TimeInterpolatedCoordArray]]
+    time: Coordof[TimeInterpolatedCoordArray] | None
     """ Time for VLBI phase cal"""
-    time_phase_cal: Optional[Coord[TimePhaseCal, numpy.float64]]
+    time_phase_cal: Coord[TimePhaseCal, numpy.float64] | None
     """ Time for VLBI phase cal"""
-    tone_label: Optional[Coord[ToneLabel, str]]
+    tone_label: Coord[ToneLabel, str] | None
     """
     Phase-cal tones that are measured. This number may vary by antenna, and may vary by spectral window as well, especially
     if spectral windows of varying widths are supported
     """
 
     PHASE_CAL: Data[
-        Union[
-            tuple[AntennaName, Time, ReceptorLabel, ToneLabel],
-            tuple[AntennaName, TimePhaseCal, ReceptorLabel, ToneLabel],
-        ],
-        Union[numpy.complex64, numpy.complex128],
+        (
+            tuple[AntennaName, Time, ReceptorLabel, ToneLabel]
+            | tuple[AntennaName, TimePhaseCal, ReceptorLabel, ToneLabel]
+        ),
+        numpy.complex64 | numpy.complex128,
     ]
     """
     Phase calibration measurements. These are provided as complex values that represent both the phase
@@ -1611,7 +1211,7 @@ separate measurements can be provided for each receptor of a feed (so separate v
 for each of the measured tones. See https://casacore.github.io/casacore-notes/265.pdf
     """
     PHASE_CAL_CABLE_CAL: Data[
-        Union[tuple[AntennaName, Time], tuple[AntennaName, TimePhaseCal]],
+        tuple[AntennaName, Time] | tuple[AntennaName, TimePhaseCal],
         QuantityInSecondsArray,
     ]
     """
@@ -1620,17 +1220,17 @@ reference signal to the receiver. There should be only a single reference signal
 multiple receptors) so this is provided as a simple scalar. See https://casacore.github.io/casacore-notes/265.pdf
     """
     PHASE_CAL_INTERVAL: Data[
-        Union[tuple[AntennaName, Time], tuple[AntennaName, TimePhaseCal]],
+        tuple[AntennaName, Time] | tuple[AntennaName, TimePhaseCal],
         QuantityInSecondsArray,
     ]
     """
     Time interval. See https://casacore.github.io/casacore-notes/265.pdf
     """
     PHASE_CAL_TONE_FREQUENCY: Data[
-        Union[
-            tuple[AntennaName, Time, ReceptorLabel, ToneLabel],
-            tuple[AntennaName, TimePhaseCal, ReceptorLabel, ToneLabel],
-        ],
+        (
+            tuple[AntennaName, Time, ReceptorLabel, ToneLabel]
+            | tuple[AntennaName, TimePhaseCal, ReceptorLabel, ToneLabel]
+        ),
         QuantityInHertzArray,
     ]
     """
@@ -1652,18 +1252,18 @@ class WeatherXds:
     # Coordinates
     station_name: Coord[StationName, str]
     """ Station name """
-    time: Optional[Coordof[TimeInterpolatedCoordArray]]
+    time: Coordof[TimeInterpolatedCoordArray] | None
     """ Mid-point of the time interval. Labeled 'time' when interpolated to main time axis """
-    time_weather: Optional[Coordof[TimeWeatherCoordArray]]
+    time_weather: Coordof[TimeWeatherCoordArray] | None
     """ Mid-point of the time interval. Labeled 'time_weather' when not interpolated to main time axis """
-    ellipsoid_dir_label: Optional[Coord[EllipsoidDirLabel, str]] = (
+    ellipsoid_dir_label: Coord[EllipsoidDirLabel, str] | None = (
         "lon",
         "lat",
     )
     """ Coordinate labels of geodetic earth location data (typically shape 2 and 'lon', 'lat')"""
-    ellipsoid_dis_label: Optional[Coord[EllipsoidDisLabel, str]] = ("height",)
+    ellipsoid_dis_label: Coord[EllipsoidDisLabel, str] | None = ("height",)
     """ Coordinate labels of geodetic earth height data (typically shape 1 and 'height')"""
-    cartesian_pos_label: Optional[Coord[CartesianPosLabel, str]] = ("x", "y", "z")
+    cartesian_pos_label: Coord[CartesianPosLabel, str] | None = ("x", "y", "z")
     """ Coordinate labels of geocentric earth location data (typically shape 3 and 'x', 'y', 'z')"""
 
     # Station position variable - required
@@ -1671,82 +1271,85 @@ class WeatherXds:
     """ Position of the weather station """
 
     # Data variables (all optional)
-    H2O: Optional[
-        Data[
-            Union[tuple[StationName, Time], tuple[StationName, TimeWeather]],
-            QuantityInPerSquareMetersArray,
-        ]
-    ] = None
+    H2O: (
+        None
+        | (
+            Data[
+                tuple[StationName, Time] | tuple[StationName, TimeWeather],
+                QuantityInPerSquareMetersArray,
+            ]
+        )
+    ) = None
     """ Average column density of water, in zenith direction (rather than line of sight) """
-    IONOS_ELECTRON: Optional[
-        Data[
-            Union[
-                tuple[StationName, Time],
-                tuple[StationName, TimeWeather],
-            ],
-            QuantityInPerSquareMetersArray,
-        ]
-    ] = None
+    IONOS_ELECTRON: (
+        None
+        | (
+            Data[
+                (tuple[StationName, Time] | tuple[StationName, TimeWeather]),
+                QuantityInPerSquareMetersArray,
+            ]
+        )
+    ) = None
     """ Average column density of electrons, in zenith direction (rather than line of sight) """
-    PRESSURE: Optional[
-        Data[
-            Union[
-                tuple[StationName, Time],
-                tuple[StationName, TimeWeather],
-            ],
-            QuantityInPascalArray,
-        ]
-    ] = None
+    PRESSURE: (
+        None
+        | (
+            Data[
+                (tuple[StationName, Time] | tuple[StationName, TimeWeather]),
+                QuantityInPascalArray,
+            ]
+        )
+    ) = None
     """ Ambient atmospheric pressure """
-    REL_HUMIDITY: Optional[
-        Data[
-            Union[
-                tuple[StationName, Time],
-                tuple[StationName, TimeWeather],
-            ],
-            numpy.float64,
-        ]
-    ] = None
+    REL_HUMIDITY: (
+        None
+        | (
+            Data[
+                (tuple[StationName, Time] | tuple[StationName, TimeWeather]),
+                numpy.float64,
+            ]
+        )
+    ) = None
     """ Ambient relative humidity """
-    TEMPERATURE: Optional[
-        Data[
-            Union[
-                tuple[StationName, Time],
-                tuple[StationName, TimeWeather],
-            ],
-            QuantityInKelvinArray,
-        ]
-    ] = None
+    TEMPERATURE: (
+        None
+        | (
+            Data[
+                (tuple[StationName, Time] | tuple[StationName, TimeWeather]),
+                QuantityInKelvinArray,
+            ]
+        )
+    ) = None
     """ Ambient air temperature for an antenna """
-    DEW_POINT: Optional[
-        Data[
-            Union[
-                tuple[StationName, Time],
-                tuple[StationName, TimeWeather],
-            ],
-            QuantityInKelvinArray,
-        ]
-    ] = None
+    DEW_POINT: (
+        None
+        | (
+            Data[
+                (tuple[StationName, Time] | tuple[StationName, TimeWeather]),
+                QuantityInKelvinArray,
+            ]
+        )
+    ) = None
     """ Dew point """
-    WIND_DIRECTION: Optional[
-        Data[
-            Union[
-                tuple[StationName, Time],
-                tuple[StationName, TimeWeather],
-            ],
-            QuantityInRadiansArray,
-        ]
-    ] = None
+    WIND_DIRECTION: (
+        None
+        | (
+            Data[
+                (tuple[StationName, Time] | tuple[StationName, TimeWeather]),
+                QuantityInRadiansArray,
+            ]
+        )
+    ) = None
     """ Average wind direction """
-    WIND_SPEED: Optional[
-        Data[
-            Union[
-                tuple[StationName, Time],
-                tuple[StationName, TimeWeather],
-            ],
-            QuantityInMetersPerSecondArray,
-        ]
-    ] = None
+    WIND_SPEED: (
+        None
+        | (
+            Data[
+                (tuple[StationName, Time] | tuple[StationName, TimeWeather]),
+                QuantityInMetersPerSecondArray,
+            ]
+        )
+    ) = None
     """ Average wind speed """
 
     # Attributes
@@ -1809,40 +1412,40 @@ class PointingXds:
 
     # Optional coords:
 
-    time: Optional[Coordof[TimeInterpolatedCoordArray]] = None
+    time: Coordof[TimeInterpolatedCoordArray] | None = None
     """
     Mid-point of the time interval for which the information in this row is
     valid. Required to use the same time measure reference as in visibility dataset.
     Labeled 'time' when interpolating to main time axis.
     """
 
-    time_pointing: Optional[Coordof[TimePointingCoordArray]] = None
+    time_pointing: Coordof[TimePointingCoordArray] | None = None
     """ Midpoint of time for which this set of parameters is accurate. Labeled
     'time_pointing' when not interpolating to main time axis """
 
-    n_polynomial: Optional[Coord[nPolynomial, numpy.int64]] = None
+    n_polynomial: Coord[nPolynomial, numpy.int64] | None = None
     """
     Polynomial index, when using polynomial coefficients to specify POINTING_BEAM
     """
 
     # Optional data vars:
 
-    POINTING_DISH_MEASURED: Optional[
-        Data[
-            Union[
-                tuple[Time, AntennaName],
-                tuple[TimePointing, AntennaName],
-            ],
-            LocalSkyCoordArray,
-        ]
-    ] = None
+    POINTING_DISH_MEASURED: (
+        None
+        | (
+            Data[
+                (tuple[Time, AntennaName] | tuple[TimePointing, AntennaName]),
+                LocalSkyCoordArray,
+            ]
+        )
+    ) = None
     """
     The current encoder values on the primary axes of the mount type for
     the antenna. ENCODER in MSv2 (M2_encoder).
     """
-    POINTING_OVER_THE_TOP: Optional[
-        Data[Union[tuple[Time, AntennaName], tuple[TimePointing, AntennaName]], bool]
-    ] = None
+    POINTING_OVER_THE_TOP: (
+        None | (Data[tuple[Time, AntennaName] | tuple[TimePointing, AntennaName], bool])
+    ) = None
     """
     True if the antenna was driven to this position ”over the top” (az-el mount).
     """
@@ -1873,106 +1476,131 @@ class SystemCalibrationXds:
     This is the receptor polarization type as recorded in the final correlated data (e.g. ”RR”); i.e.
     as measured after all polarization combiners. ['X','Y'], ['R','L'] """
     """  """
-    time: Optional[Coordof[TimeInterpolatedCoordArray]] = None
+    time: Coordof[TimeInterpolatedCoordArray] | None = None
     """ Midpoint of time for which this set of parameters is accurate. Labeled 'time' when interpolating to main time axis """
-    time_system_cal: Optional[Coordof[TimeSystemCalCoordArray]] = None
+    time_system_cal: Coordof[TimeSystemCalCoordArray] | None = None
     """ Midpoint of time for which this set of parameters is accurate. Labeled 'time_system_cal' when not interpolating to main time axis """
-    frequency: Optional[Coordof[FrequencyArray]] = None
+    frequency: Coordof[FrequencyArray] | None = None
     """  """
-    frequency_system_cal: Optional[Coord[FrequencySystemCal, int]] = None
-    """TODO: What is this?"""
+    frequency_system_cal: Coordof[FrequencySystemCalArray] | None = None
+    """
+    Center frequencies of the spectra, increasing. Absent when the channels of SYSCAL are not those of the
+    spectral window, as after CASA selected, averaged or reordered its channels: the spectra then stay in the order
+    of SYSCAL, and the Measurement Set does not give their frequencies.
+    """
 
     # Data variables (all optional)
-    PHASE_DIFFERENCE: Optional[
-        Data[
-            Union[tuple[AntennaName, TimeSystemCal], tuple[AntennaName, Time]],
-            QuantityInRadiansArray,
-        ]
-    ] = None
+    PHASE_DIFFERENCE: (
+        None
+        | (
+            Data[
+                tuple[AntennaName, TimeSystemCal] | tuple[AntennaName, Time],
+                QuantityInRadiansArray,
+            ]
+        )
+    ) = None
     """ Phase difference between receptor 0 and receptor 1 """
-    TCAL: Optional[
-        Data[
-            Union[
-                tuple[AntennaName, TimeSystemCal, ReceptorLabel, FrequencySystemCal],
-                tuple[AntennaName, TimeSystemCal, ReceptorLabel, Frequency],
-                tuple[AntennaName, TimeSystemCal, ReceptorLabel],
-                tuple[AntennaName, Time, ReceptorLabel, FrequencySystemCal],
-                tuple[AntennaName, Time, ReceptorLabel, Frequency],
-                tuple[AntennaName, Time, ReceptorLabel],
-            ],
-            QuantityInKelvinArray,
-        ]
-    ] = None
+    TCAL: (
+        None
+        | (
+            Data[
+                (
+                    tuple[AntennaName, TimeSystemCal, ReceptorLabel, FrequencySystemCal]
+                    | tuple[AntennaName, TimeSystemCal, ReceptorLabel, Frequency]
+                    | tuple[AntennaName, TimeSystemCal, ReceptorLabel]
+                    | tuple[AntennaName, Time, ReceptorLabel, FrequencySystemCal]
+                    | tuple[AntennaName, Time, ReceptorLabel, Frequency]
+                    | tuple[AntennaName, Time, ReceptorLabel]
+                ),
+                QuantityInKelvinArray,
+            ]
+        )
+    ) = None
     """ Calibration temp """
-    TRX: Optional[
-        Data[
-            Union[
-                tuple[AntennaName, TimeSystemCal, ReceptorLabel, FrequencySystemCal],
-                tuple[AntennaName, TimeSystemCal, ReceptorLabel, Frequency],
-                tuple[AntennaName, TimeSystemCal, ReceptorLabel],
-                tuple[AntennaName, Time, ReceptorLabel, FrequencySystemCal],
-                tuple[AntennaName, Time, ReceptorLabel, Frequency],
-                tuple[AntennaName, Time, ReceptorLabel],
-            ],
-            QuantityInKelvinArray,
-        ]
-    ] = None
+    TRX: (
+        None
+        | (
+            Data[
+                (
+                    tuple[AntennaName, TimeSystemCal, ReceptorLabel, FrequencySystemCal]
+                    | tuple[AntennaName, TimeSystemCal, ReceptorLabel, Frequency]
+                    | tuple[AntennaName, TimeSystemCal, ReceptorLabel]
+                    | tuple[AntennaName, Time, ReceptorLabel, FrequencySystemCal]
+                    | tuple[AntennaName, Time, ReceptorLabel, Frequency]
+                    | tuple[AntennaName, Time, ReceptorLabel]
+                ),
+                QuantityInKelvinArray,
+            ]
+        )
+    ) = None
     """ Receiver temperature """
-    TSKY: Optional[
-        Data[
-            Union[
-                tuple[AntennaName, TimeSystemCal, ReceptorLabel, FrequencySystemCal],
-                tuple[AntennaName, TimeSystemCal, ReceptorLabel, Frequency],
-                tuple[AntennaName, TimeSystemCal, ReceptorLabel],
-                tuple[AntennaName, Time, ReceptorLabel, FrequencySystemCal],
-                tuple[AntennaName, Time, ReceptorLabel, Frequency],
-                tuple[AntennaName, Time, ReceptorLabel],
-            ],
-            QuantityInKelvinArray,
-        ]
-    ] = None
+    TSKY: (
+        None
+        | (
+            Data[
+                (
+                    tuple[AntennaName, TimeSystemCal, ReceptorLabel, FrequencySystemCal]
+                    | tuple[AntennaName, TimeSystemCal, ReceptorLabel, Frequency]
+                    | tuple[AntennaName, TimeSystemCal, ReceptorLabel]
+                    | tuple[AntennaName, Time, ReceptorLabel, FrequencySystemCal]
+                    | tuple[AntennaName, Time, ReceptorLabel, Frequency]
+                    | tuple[AntennaName, Time, ReceptorLabel]
+                ),
+                QuantityInKelvinArray,
+            ]
+        )
+    ) = None
     """ Sky temperature """
-    TSYS: Optional[
-        Data[
-            Union[
-                tuple[AntennaName, TimeSystemCal, ReceptorLabel, FrequencySystemCal],
-                tuple[AntennaName, TimeSystemCal, ReceptorLabel, Frequency],
-                tuple[AntennaName, TimeSystemCal, ReceptorLabel],
-                tuple[AntennaName, Time, ReceptorLabel, FrequencySystemCal],
-                tuple[AntennaName, Time, ReceptorLabel, Frequency],
-                tuple[AntennaName, Time, ReceptorLabel],
-            ],
-            QuantityInKelvinArray,
-        ]
-    ] = None
+    TSYS: (
+        None
+        | (
+            Data[
+                (
+                    tuple[AntennaName, TimeSystemCal, ReceptorLabel, FrequencySystemCal]
+                    | tuple[AntennaName, TimeSystemCal, ReceptorLabel, Frequency]
+                    | tuple[AntennaName, TimeSystemCal, ReceptorLabel]
+                    | tuple[AntennaName, Time, ReceptorLabel, FrequencySystemCal]
+                    | tuple[AntennaName, Time, ReceptorLabel, Frequency]
+                    | tuple[AntennaName, Time, ReceptorLabel]
+                ),
+                QuantityInKelvinArray,
+            ]
+        )
+    ) = None
     """ System temperature """
-    TANT: Optional[
-        Data[
-            Union[
-                tuple[AntennaName, TimeSystemCal, ReceptorLabel, FrequencySystemCal],
-                tuple[AntennaName, TimeSystemCal, ReceptorLabel, Frequency],
-                tuple[AntennaName, TimeSystemCal, ReceptorLabel],
-                tuple[AntennaName, Time, ReceptorLabel, FrequencySystemCal],
-                tuple[AntennaName, Time, ReceptorLabel, Frequency],
-                tuple[AntennaName, Time, ReceptorLabel],
-            ],
-            QuantityInKelvinArray,
-        ]
-    ] = None
+    TANT: (
+        None
+        | (
+            Data[
+                (
+                    tuple[AntennaName, TimeSystemCal, ReceptorLabel, FrequencySystemCal]
+                    | tuple[AntennaName, TimeSystemCal, ReceptorLabel, Frequency]
+                    | tuple[AntennaName, TimeSystemCal, ReceptorLabel]
+                    | tuple[AntennaName, Time, ReceptorLabel, FrequencySystemCal]
+                    | tuple[AntennaName, Time, ReceptorLabel, Frequency]
+                    | tuple[AntennaName, Time, ReceptorLabel]
+                ),
+                QuantityInKelvinArray,
+            ]
+        )
+    ) = None
     """ Antenna temperature """
-    TANT_SYS: Optional[
-        Data[
-            Union[
-                tuple[AntennaName, TimeSystemCal, ReceptorLabel, FrequencySystemCal],
-                tuple[AntennaName, TimeSystemCal, ReceptorLabel, Frequency],
-                tuple[AntennaName, TimeSystemCal, ReceptorLabel],
-                tuple[AntennaName, Time, ReceptorLabel, FrequencySystemCal],
-                tuple[AntennaName, Time, ReceptorLabel, Frequency],
-                tuple[AntennaName, Time, ReceptorLabel],
-            ],
-            QuantityInKelvinArray,
-        ]
-    ] = None
+    TANT_SYS: (
+        None
+        | (
+            Data[
+                (
+                    tuple[AntennaName, TimeSystemCal, ReceptorLabel, FrequencySystemCal]
+                    | tuple[AntennaName, TimeSystemCal, ReceptorLabel, Frequency]
+                    | tuple[AntennaName, TimeSystemCal, ReceptorLabel]
+                    | tuple[AntennaName, Time, ReceptorLabel, FrequencySystemCal]
+                    | tuple[AntennaName, Time, ReceptorLabel, Frequency]
+                    | tuple[AntennaName, Time, ReceptorLabel]
+                ),
+                QuantityInKelvinArray,
+            ]
+        )
+    ) = None
     """ TANT/TSYS """
 
     # Attributes
@@ -2043,14 +1671,14 @@ class VisibilityXds:
     """
 
     # --- Optional Coordinates ---
-    polarization_mixed: Optional[Coord[tuple[BaselineId, Polarization], str]] = None
+    polarization_mixed: Coord[tuple[BaselineId, Polarization], str] | None = None
     """
     If the polarizations are not constant over baseline. For mixed polarizations one would
     use ['PP', 'PQ', 'QP', 'QQ'] as the polarization labels and then specify here the
     actual polarization basis for each baseline using labels from the set of all
     combinations of 'X', 'Y', 'R' and 'L'.
     """
-    uvw_label: Optional[Coordof[UvwLabelArray]] = None
+    uvw_label: Coordof[UvwLabelArray] | None = None
     """ u,v,w """
 
     # --- Optional data variables / arrays ---
@@ -2058,30 +1686,33 @@ class VisibilityXds:
     FLAG: Dataof[FlagArray] = None
     WEIGHT: Dataof[WeightArray] = None
     UVW: Dataof[UvwArray] = None
-    EFFECTIVE_INTEGRATION_TIME: Optional[
-        Data[
-            Union[
-                tuple[Time, BaselineId],
-                tuple[Time, BaselineId, Frequency, Polarization],
-            ],
-            QuantityInSecondsArray,
-        ]
-    ] = None
+    EFFECTIVE_INTEGRATION_TIME: (
+        None
+        | (
+            Data[
+                (
+                    tuple[Time, BaselineId]
+                    | tuple[Time, BaselineId, Frequency, Polarization]
+                ),
+                QuantityInSecondsArray,
+            ]
+        )
+    ) = None
     """
     The integration time, including the effects of missing data, in contrast to
     ``integration_time`` attribute of the ``time`` coordinate,
-    see :py:class:`~xradio.measurement_set.schema.TimeArray`. (MS v2: ``exposure``).
+    see :py:class:`~xradio.schema.measures.TimeArray`. (MS v2: ``exposure``).
     """
-    TIME_CENTROID: Optional[Dataof[TimeSamplingArray]] = None
+    TIME_CENTROID: Dataof[TimeSamplingArray] | None = None
     """
     The time centroid of the visibility, includes the effects of missing data
-    unlike the ``time`` coordinate, see :py:class:`~xradio.measurement_set.schema.TimeArray`.
+    unlike the ``time`` coordinate, see :py:class:`~xradio.schema.measures.TimeArray`.
     """
-    TIME_CENTROID_EXTRA_PRECISION: Optional[Dataof[TimeSamplingArray]] = None
+    TIME_CENTROID_EXTRA_PRECISION: Dataof[TimeSamplingArray] | None = None
     """Additional precision for ``TIME_CENTROID``"""
-    EFFECTIVE_CHANNEL_WIDTH: Optional[Dataof[EffectiveChannelWidthArray]] = None
+    EFFECTIVE_CHANNEL_WIDTH: Dataof[EffectiveChannelWidthArray] | None = None
     """The channel bandwidth that includes the effects of missing data."""
-    FREQUENCY_CENTROID: Optional[Dataof[FrequencyCentroidArray]] = None
+    FREQUENCY_CENTROID: Dataof[FrequencyCentroidArray] | None = None
     """Includes the effects of missing data unlike ``frequency``."""
 
     # --- Optional Attributes ---
@@ -2135,7 +1766,7 @@ class SpectrumXds:
     """
 
     # --- Optional Coordinates ---
-    polarization_mixed: Optional[Coord[tuple[AntennaName, Polarization], str]] = None
+    polarization_mixed: Coord[tuple[AntennaName, Polarization], str] | None = None
     """
     If the polarizations are not constant over antennas. For mixed polarizations one would
     use ['PP', 'PQ', 'QP', 'QQ'] as the polarization labels and then specify here the
@@ -2149,30 +1780,33 @@ class SpectrumXds:
     WEIGHT: Dataof[WeightArray] = None
 
     # --- Optional data variables / arrays ---
-    EFFECTIVE_INTEGRATION_TIME: Optional[
-        Data[
-            Union[
-                tuple[Time, AntennaName],
-                tuple[Time, AntennaName, Frequency, Polarization],
-            ],
-            QuantityInSecondsArray,
-        ]
-    ] = None
+    EFFECTIVE_INTEGRATION_TIME: (
+        None
+        | (
+            Data[
+                (
+                    tuple[Time, AntennaName]
+                    | tuple[Time, AntennaName, Frequency, Polarization]
+                ),
+                QuantityInSecondsArray,
+            ]
+        )
+    ) = None
     """
     The integration time, including the effects of missing data, in contrast to
     ``integration_time`` attribute of the ``time`` coordinate,
-    see :py:class:`~xradio.measurement_set.schema.TimeArray`. (MS v2: ``exposure``).
+    see :py:class:`~xradio.schema.measures.TimeArray`. (MS v2: ``exposure``).
     """
-    TIME_CENTROID: Optional[Dataof[TimeSamplingArray]] = None
+    TIME_CENTROID: Dataof[TimeSamplingArray] | None = None
     """
     The time centroid of the visibility, includes the effects of missing data
-    unlike the ``time`` coordinate, see :py:class:`~xradio.measurement_set.schema.TimeArray`.
+    unlike the ``time`` coordinate, see :py:class:`~xradio.schema.measures.TimeArray`.
     """
-    TIME_CENTROID_EXTRA_PRECISION: Optional[Dataof[TimeSamplingArray]] = None
+    TIME_CENTROID_EXTRA_PRECISION: Dataof[TimeSamplingArray] | None = None
     """Additional precision for ``TIME_CENTROID``"""
-    EFFECTIVE_CHANNEL_WIDTH: Optional[Dataof[EffectiveChannelWidthArray]] = None
+    EFFECTIVE_CHANNEL_WIDTH: Dataof[EffectiveChannelWidthArray] | None = None
     """The channel bandwidth that includes the effects of missing data."""
-    FREQUENCY_CENTROID: Optional[Dataof[FrequencyCentroidArray]] = None
+    FREQUENCY_CENTROID: Dataof[FrequencyCentroidArray] | None = None
     """Includes the effects of missing data unlike ``frequency``."""
 
 
@@ -2225,8 +1859,10 @@ class PhasedArrayXds:
     antenna_name: Coordof[AntennaNameArray]
     """ Antenna name """
 
-    element_id: Coord[ElementId, Union[numpy.int64, numpy.int32]]
-    """ Element Id within a station/antenna """
+    element_id: Coord[ElementId, numpy.int64 | numpy.int32]
+    """ Element Id within a station/antenna. Contains integers from 0 to N - 1
+    inclusive where N is the maximum number of receiving elements of any
+    station/antenna."""
 
     receptor_label: Coord[ReceptorLabel, str]
     """ Names of receptors, i.e. polarization hands. """
@@ -2243,6 +1879,9 @@ class PhasedArrayXds:
     """ (p,q,r) - cartesian station-local frame of reference """
 
     # Data variables
+    PHASED_ARRAY_ELEMENT_COUNT: Data[tuple[AntennaName], numpy.int64 | numpy.int32]
+    """ Number of receiving elements of each station/antenna. """
+
     PHASED_ARRAY_COORDINATE_AXES: Dataof[PhasedArrayCoordinateAxesArray]
     """
     3x3 Rotation M such that X_geo = M X_local.
@@ -2254,13 +1893,15 @@ class PhasedArrayXds:
     """
     Offsets of each array element from its parent station position, expressed
     in a station-local frame. Station positions are stored in
-    antenna_xds.ANTENNA_POSITION.
+    antenna_xds.ANTENNA_POSITION. Antennas with fewer than N receiving
+    elements are nan-padded along element_id.
     """
 
     PHASED_ARRAY_ELEMENT_FLAG: Data[tuple[AntennaName, ReceptorLabel, ElementId], bool]
     """
     Boolean flag set to True if the data from a given polarisation receptor of a station element
-    should be ignored.
+    should be ignored. Antennas with fewer than N receiving elements are
+    True-padded along element_id.
     """
 
     # Attributes
@@ -2268,3 +1909,41 @@ class PhasedArrayXds:
     """
     Type of dataset. Expected to be ``phased_array``
     """
+
+
+# Array schemas of the data variables that data group roles name, by main
+# dataset schema. The other keys of DataGroupDict are not resolved:
+# field_and_source names a child node of the measurement set DataTree, and
+# description and date are text.
+_DATA_GROUP_ROLE_SCHEMAS = {
+    VisibilityXds: {
+        "correlated_data": VisibilityArray,
+        "flag": FlagArray,
+        "weight": WeightArray,
+        "uvw": UvwArray,
+    },
+    SpectrumXds: {
+        "correlated_data": SpectrumArray,
+        "flag": FlagArray,
+        "weight": WeightArray,
+        "uvw": UvwArray,
+    },
+}
+
+# check_dataset (and so check_datatree) checks every data group of the main
+# datasets and the data variables that their roles name; the attribute schema
+# of data_groups covers only the 'base' group. Keys that DataGroupDict does not
+# define are allowed in every group, as in 'base'.
+_DATASET_CHECKS.update(
+    {
+        xarray_dataclass_to_dataset_schema(dataset_schema).schema_name: (
+            functools.partial(
+                check_data_groups,
+                schema=dataset_schema,
+                role_schemas=role_schemas,
+                report_unknown_roles=False,
+            )
+        )
+        for dataset_schema, role_schemas in _DATA_GROUP_ROLE_SCHEMAS.items()
+    }
+)

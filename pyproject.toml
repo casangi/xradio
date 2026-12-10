@@ -1,6 +1,6 @@
 [project]
 name = "xradio"
-version = "v1.2.2"
+version = "v1.4.0"
 
 description = " Xarray Radio Astronomy Data IO"
 authors = [
@@ -11,7 +11,7 @@ authors = [
 ]
 license = {file = "LICENSE.txt"}
 readme = "README.md"
-requires-python = ">= 3.11, < 3.14"
+requires-python = ">= 3.11, < 3.15"
 
 dependencies = [
     'xarray'
@@ -25,6 +25,10 @@ zarr = [
     'scipy',
     'xarray',
     'zarr>=3,<4',
+    # numcodecs < 0.16 copies each Blosc-compressed chunk out of a full-size
+    # output buffer, so every zarr chunk write peaks at uncompressed plus
+    # compressed size. 0.16 resizes the buffer in place.
+    'numcodecs>=0.16',
     'pyarrow',
     'psutil' # psutil is needed so large FITS images are not loaded into memory
 ]
@@ -40,24 +44,38 @@ test = [
     'scipy',
     'xarray',
     'zarr>=3,<4',
+    'numcodecs>=0.16', # see the zarr extra
     'pyarrow',
+    'pyasdm',
     'psutil',
     'pytest',
     'pytest-cov',
     'pytest-html',
-    'python_casacore>=3.6.1; sys_platform != "darwin"'
+    'arcae>=0.5.9'
 ]
 
-casacore = [    
+# casacore table access (MSv2 conversion and CASA image IO) through arcae,
+# which ships self-contained wheels for Linux and macOS
+casacore = [
     'astropy',
     'toolviper>=0.1.3',
     's3fs',
     'scipy',
     'xarray',
     'zarr>=3,<4',
+    'numcodecs>=0.16', # see the zarr extra
     'pyarrow',
     'psutil',
-    'python_casacore>=3.6.1; sys_platform != "darwin"'
+    'arcae>=0.5.9'
+]
+
+asdm = [
+    'astropy',
+    'pyasdm',
+    'toolviper',
+    'xarray',
+    # scipy is an optional dependency of xrarray, but required for interpolation
+    'scipy',
 ]
 
 interactive = [
@@ -67,6 +85,7 @@ interactive = [
     'scipy',
     'xarray',
     'zarr>=3,<4',
+    'numcodecs>=0.16', # see the zarr extra
     'pyarrow',
     'psutil',
     'matplotlib',
@@ -97,12 +116,14 @@ all = [
     'scipy',
     'xarray',
     'zarr>=3,<4',
+    'numcodecs>=0.16', # see the zarr extra
     'pyarrow',
     'psutil',
     'pytest',
     'pytest-cov',
     'pytest-html',
-    'python_casacore>=3.6.1; sys_platform != "darwin" ',
+    'arcae>=0.5.9',
+    'pyasdm',
     'matplotlib',
     'prettytable',
     'jupyterlab',
@@ -117,13 +138,24 @@ all = [
     'sphinx-autosummary-accessors',
     'sphinx_rtd_theme',
     'twine',
-    'pandoc'
+    'pandoc',
+    'pre-commit'
 ]
+
+[project.entry-points."xarray.backends"]
+xradio_asdm = "xradio.measurement_set._utils._asdm.asdm_backend_entrypoint:ASDMBackendEntryPoint"
+# _xradio_xarray_backends is a top level module (src/_xradio_xarray_backends.py),
+# so that loading the entry points does not import the xradio package
+xradio_casa_image = "_xradio_xarray_backends:CasaImageBackendEntrypoint"
+xradio_fits_image = "_xradio_xarray_backends:FitsImageBackendEntrypoint"
+xradio_msv2 = "_xradio_xarray_backends:MSv2BackendEntrypoint"
 
 [tool.pytest.ini_options]
 addopts = [
     "--import-mode=importlib",
-    "--strict-markers"
+    "--strict-markers",
+    "-ra",  # extra test summary info for (a)ll except passed
+    "-v",  # increase verbosity
 ]
 testpaths = [
     "tests"
@@ -132,7 +164,26 @@ pythonpath = [
     "."
 ]
 
-[tool.black]
-line-length = 88
-target-version = ['py312']
-include = '\.py$'
+[tool.ruff]
+target-version = "py311"
+# reviews/ holds archival schema-review notebooks (kept with their historical
+# stored outputs); they are records, not maintained code -- don't lint/format.
+extend-exclude = ["reviews"]
+
+[tool.ruff.lint]
+# Ruff replaces isort + black (layout via `ruff format`, import sorting via the
+# "I" rules) and also lints for real defects and best practices:
+#   E4/E7/E9 -- pycodestyle errors (import placement, statement syntax, runtime)
+#   F        -- pyflakes: undefined names, unused imports, unused variables
+#   B        -- flake8-bugbear: likely bugs (mutable defaults, loop captures, ...)
+#   UP       -- pyupgrade: outdated syntax/typing (mirrors the pyupgrade hook)
+select = ["E4", "E7", "E9", "F", "B", "UP", "I"]
+# E741 (ambiguous variable name l/I/O): l and m are the standard radio-astronomy
+# direction-cosine coordinate names in the image schema and must keep those names.
+ignore = ["E741"]
+
+[tool.ruff.lint.per-file-ignores]
+# Tutorial/guide notebooks introduce imports cell-by-cell as the narrative
+# needs them (E402), and use try-import cells to probe for/install packages
+# (F401); that is deliberate style, not an error.
+"*.ipynb" = ["E402", "F401"]

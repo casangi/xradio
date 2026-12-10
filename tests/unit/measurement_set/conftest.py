@@ -1,28 +1,27 @@
-from collections import namedtuple
-import os
-from pathlib import Path
-import pytest
 import shutil
+from collections import namedtuple
+from pathlib import Path
+
+import pytest
 
 # Ensure pytest assert introspection in vis data checks
-# Must be imported before any other imports
+# Must be registered before the xradio imports below (deliberate E402)
 pytest.register_assert_rewrite("xradio.testing.measurement_set.checker")
 
-import xarray as xr
+import xarray as xr  # noqa: E402
 
-from xradio.measurement_set import open_processing_set
-from xradio.testing.measurement_set.msv2_io import (
-    gen_test_ms,
-    gen_minimal_ms,
-    make_ms_empty,
+from xradio.measurement_set import open_processing_set  # noqa: E402
+from xradio.testing.measurement_set.io import download_measurement_set  # noqa: E402
+from xradio.testing.measurement_set.msv2_io import (  # noqa: E402
     build_minimal_msv4_xdt,
     build_processing_set_from_msv2,
+    gen_minimal_ms,
+    gen_test_ms,
+    make_ms_empty,
 )
-from xradio.testing.measurement_set.io import download_measurement_set
 
-"""
-A tuple with an MS filename (as str) and a description of its expected structure and contents (as a dict).
-"""
+# A tuple with an MS filename (as str) and a description of its expected
+# structure and contents (as a dict).
 MSWithSpec = namedtuple("MSWithSpec", "fname descr")
 
 
@@ -172,6 +171,23 @@ def generic_source_xds_min(ms_minimal_required):
     return subt
 
 
+@pytest.fixture(scope="session")
+def zarr_writes_file_urls(tmp_path_factory):
+    """Whether the installed zarr can write a store into a new directory given
+    by a file:// URL. zarr 3.1 writes file:// URLs through fsspec's
+    LocalFileSystem without auto_mkdir, so writing zarr.json into a directory
+    that does not exist yet fails with FileNotFoundError (any file:// output,
+    not specific to xradio); later zarr versions create the directories."""
+    import zarr
+
+    probe = tmp_path_factory.mktemp("file_url_probe") / "new_dir" / "group"
+    try:
+        zarr.open_group("file://" + str(probe), mode="w", zarr_format=3)
+    except FileNotFoundError:
+        return False
+    return True
+
+
 # MSv4 xds and xdt fixtures
 
 
@@ -201,7 +217,7 @@ def msv4_xdt_min(ms_minimal_required, tmp_path_factory):
 def msv4_xds_min(msv4_xdt_min):
     """An MSv4 main xds (correlated data, one partition) xds"""
 
-    msv4_xds = msv4_xdt_min.ds
+    msv4_xds = msv4_xdt_min.dataset
     yield msv4_xds
 
 
@@ -209,7 +225,7 @@ def msv4_xds_min(msv4_xdt_min):
 def antenna_xds_min(msv4_xdt_min):
     """An MSv4 secondary antenna dataset ('antenna_xds')"""
 
-    antenna_xds = msv4_xdt_min["antenna_xds"].ds
+    antenna_xds = msv4_xdt_min["antenna_xds"].dataset
 
     yield antenna_xds
 
@@ -292,3 +308,63 @@ def convert_measurement_set_to_processing_set(request, tmp_path):
     yield ps_path
     shutil.rmtree(ps_path)
     shutil.rmtree(ms_path)
+
+
+# Reference for the MAIN-table reads of the converter
+
+
+def taql_reference_column(ms_path: str, partition_info: dict, col: str):
+    """
+    The values of a MAIN column of a partition as the TaQL read path of
+    earlier versions read them, independently of the converter's row reads:
+    the partition's TaQL selection (create_taql_query_where), its unique
+    TIME values (TaQL DISTINCT) and baselines, and a getcol of the selection
+    assigned to the (time, baseline) grid padded with get_pad_value (for
+    duplicated (time, baseline) rows the last row wins). Raises like that
+    path for a column that cannot be read.
+
+    Returns
+    -------
+    np.ndarray
+        The (time, baseline, ...) grid.
+    """
+    import numpy as np
+
+    from xradio._utils._casacore.backend import tables
+    from xradio._utils.list_and_array import get_pad_value, unique_1d
+    from xradio.measurement_set._utils._msv2._tables.read_main_table import (
+        get_baseline_indices,
+        get_baselines,
+    )
+    from xradio.measurement_set._utils._msv2.conversion import (
+        create_taql_query_where,
+    )
+
+    where = create_taql_query_where(partition_info)
+    with tables.table(ms_path, ack=False) as main_tb:  # noqa: F841 ($main_tb)
+        with tables.taql(f"select DISTINCT TIME from $main_tb {where}") as q:
+            utimes = unique_1d(q.getcol("TIME", 0, -1))
+        with tables.taql(f"select * from $main_tb {where}") as sel:
+            tidxs = np.searchsorted(utimes, sel.getcol("TIME"))
+            baselines = get_baselines(sel)
+            ant = np.column_stack((sel.getcol("ANTENNA1"), sel.getcol("ANTENNA2")))
+            bidxs = get_baseline_indices(baselines, ant)
+            if sel.isscalarcol(col):
+                cell_shape = ()
+            else:
+                shape_string = sel.getcolshapestring(col)[0]
+                cell_shape = tuple(int(n) for n in shape_string.strip("[]").split(", "))
+            dtype = np.array(sel.col(col)[0]).dtype
+            grid = np.full(
+                (len(utimes), len(baselines)) + cell_shape,
+                get_pad_value(dtype),
+                dtype=dtype,
+            )
+            grid[tidxs, bidxs] = sel.getcol(col)
+    return grid
+
+
+@pytest.fixture
+def taql_main_reference():
+    """taql_reference_column (TaQL reads of MAIN columns, for comparisons)."""
+    return taql_reference_column

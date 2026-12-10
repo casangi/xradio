@@ -1,13 +1,9 @@
-import importlib
 import dataclasses
-import typing
+import importlib
 
-from docutils import nodes, utils
-from docutils.parsers.rst import Directive, DirectiveError
+from docutils import nodes
 from docutils.parsers.rst import directives
-from docutils.utils import SystemMessagePropagation
 from docutils.statemachine import StringList
-
 from sphinx.directives import ObjectDescription
 from sphinx.util.docutils import switch_source_input
 
@@ -50,7 +46,7 @@ class SchemaTableDirective(ObjectDescription):
 
         # Add title, if requested
         if "title" in self.options:
-            self._table += nodes.title(text=caption)
+            self._table += nodes.title(text=self.options["title"])
 
         # Declare columns
         column_widths = [10, 10, 5, 5, 40]
@@ -90,13 +86,17 @@ class SchemaTableDirective(ObjectDescription):
     def _add_row(
         self,
         name="",
-        dimss=[],
-        types=[],
+        dimss=None,
+        types=None,
         meta=None,
         descr="",
         optional=False,
         default=dataclasses.MISSING,
     ):
+        if dimss is None:
+            dimss = []
+        if types is None:
+            types = []
         # Create row
         row = nodes.row()
         self._tbody += row
@@ -155,7 +155,6 @@ class SchemaTableDirective(ObjectDescription):
 
 
 def format_literals(literal) -> nodes.line:
-
     if isinstance(literal, list) and all([isinstance(item, str) for item in literal]):
         formatted_literal = [nodes.literal(text=f"'{val}'") for val in literal]
     else:
@@ -194,6 +193,7 @@ def format_attr_model_text(state, attr) -> nodes.line:
     - String literals (units, frames, measure types, etc.)
     - Other classes (for example usual built-in types such str, bool or ints,
       or schema classes: schema dicts and schema arrays)
+    - Lists of schema dicts (``list[dict]``), as "list of" the dict class
 
     This is meant to produce readable text listing literals as quoted text and
     their combinations, in schema attributes (particularly quantities and measures).
@@ -202,16 +202,23 @@ def format_attr_model_text(state, attr) -> nodes.line:
     type name.
     """
 
-    if getattr(attr, "literal"):
+    if attr.literal:
         line = format_literals(attr.literal)
     else:
-        if getattr(attr, "dict_schema"):
+        if attr.dict_schema:
             attr_type = attr.dict_schema.schema_name
-        elif getattr(attr, "array_schema"):
+        elif attr.array_schema:
             attr_type = attr.array_schema.schema_name
         else:
             attr_type = attr.type
         line = format_class_types(state, attr_type)
+        if attr.type == "list[dict]":
+            # The class link is in a paragraph of the line: put the text in
+            # it, so that both show on one line
+            target = line
+            if len(line) and isinstance(line[0], nodes.paragraph):
+                target = line[0]
+            target.insert(0, nodes.Text("list of "))
 
     return line
 
@@ -292,6 +299,27 @@ class DatasetSchemaTableDirective(SchemaTableDirective):
                     optional=data_var.optional,
                     default=data_var.default,
                 )
+                # Alternative array schemas, which the type attribute selects
+                for alternative in data_var.alternatives or []:
+                    types = next(
+                        (
+                            attr.literal
+                            for attr in alternative.attributes
+                            if attr.name == "type"
+                        ),
+                        None,
+                    )
+                    self._add_row(
+                        data_var.name,
+                        alternative.dimensions,
+                        alternative.dtypes,
+                        alternative.schema_name,
+                        "Alternatively, with type "
+                        + " or ".join(f"``{value}``" for value in types or [])
+                        + ".",
+                        optional=data_var.optional,
+                        default=data_var.default,
+                    )
 
         # Add attributes
         if schema.attributes:
@@ -318,9 +346,18 @@ class DictSchemaTableDirective(SchemaTableDirective):
         if schema.attributes:
             self._add_section("Fields:")
             for attr in schema.attributes:
+                # Link the schema of fields that hold a DataArray, a dict or a
+                # list of dicts
+                if attr.array_schema is not None:
+                    model = attr.array_schema.schema_name
+                elif attr.dict_schema is not None:
+                    model = attr.dict_schema.schema_name
+                else:
+                    model = None
                 self._add_row(
                     attr.name,
                     types=[attr.type],
+                    meta=model,
                     optional=attr.optional,
                     descr=attr.docstring,
                     default=attr.default,

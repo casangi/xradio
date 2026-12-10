@@ -12,8 +12,9 @@ import inspect
 import logging
 import os
 import shutil
+from collections.abc import Sequence
 from functools import wraps
-from typing import Any, Dict, List, Sequence, Union
+from typing import Any
 
 # Configure casaconfig settings prior to casatools import
 # this ensures optimal initialization and resource allocation for casatools
@@ -27,28 +28,38 @@ except ModuleNotFoundError as exc:
         "python-casacore is not available either. MSv2 related functionality "
         "requires either python-casacore or casatools. Import failure details: "
         f"{exc}"
-    )
+    ) from exc
+
+import numpy as np
+
+from xradio._utils.logging import xradio_logger
 
 # Valid casacore ImageInfo enum values
 # Reference: https://casacore.github.io/casacore/classcasacore_1_1ImageInfo.html
+# (casacore's spelling, with spaces, which python-casacore returns)
 _VALID_IMAGE_TYPES = (
     "Undefined",
     "Intensity",
     "Beam",
-    "ColumnDensity",
-    "DepolarizationRatio",
-    "KineticTemperature",
-    "MagneticField",
-    "OpticalDepth",
-    "RotationMeasure",
-    "RotationalTemperature",
-    "SpectralIndex",
+    "Column Density",
+    "Depolarization Ratio",
+    "Kinetic Temperature",
+    "Magnetic Field",
+    "Optical Depth",
+    "Rotation Measure",
+    "Rotational Temperature",
+    "Spectral Index",
     "Velocity",
-    "VelocityDispersion",
+    "Velocity Dispersion",
 )
 
-import numpy as np
-from xradio._utils.logging import xradio_logger
+# casatools pixel type -> python-casacore image datatype()
+_PYTHON_CASACORE_PIXEL_TYPES = {
+    "float": "float",
+    "double": "double",
+    "complex": "Complex",
+    "dcomplex": "DComplex",
+}
 
 casaconfig.config.data_auto_update = False
 casaconfig.config.measures_auto_update = False
@@ -200,8 +211,10 @@ def _validate_image_type(value: str) -> str:
 
     Notes
     -----
-    Validation is case-insensitive. The returned string uses the
-    canonical capitalization from the casacore ImageInfo enum.
+    Validation is case-insensitive, as in casacore, but spaces matter:
+    ``"spectral index"`` gives ``"Spectral Index"`` while ``"SpectralIndex"``
+    gives ``"Intensity"``, as with python-casacore. The returned string uses
+    the canonical spelling of the casacore ImageInfo enum.
     """
     value_lower = value.lower()
     for valid_type in _VALID_IMAGE_TYPES:
@@ -244,14 +257,16 @@ class table(casatools.table):
         tabledesc: bool = False,
         nrow: int = 0,
         readonly: bool = True,
-        lockoptions: Dict = {},
+        lockoptions: dict | None = None,
         ack: bool = True,
-        dminfo: Dict = {},
+        dminfo: dict | None = None,
         endian: str = "aipsrc",
         memorytable: bool = False,
-        concatsubtables: List = [],
+        concatsubtables: list | None = None,
         **kwargs,
     ):
+        if lockoptions is None:
+            lockoptions = {}
         _tablename = tablename.replace("::", "/")
         super().__init__(
             tablename=_tablename, lockoptions=lockoptions, nomodify=readonly, **kwargs
@@ -265,7 +280,9 @@ class table(casatools.table):
         """Function to exit a with block which closes the table object."""
         self.close()
 
-    def row(self, columnnames: List[str] = [], exclude: bool = False) -> "tablerow":
+    def row(
+        self, columnnames: list[str] | None = None, exclude: bool = False
+    ) -> "tablerow":
         """Access rows in the table.
 
         Parameters
@@ -280,6 +297,8 @@ class table(casatools.table):
         tablerow
             A tablerow object for accessing rows.
         """
+        if columnnames is None:
+            columnnames = []
         return tablerow(self, columnnames=columnnames, exclude=exclude)
 
     def col(self, columnname: str) -> "tablecolumn":
@@ -538,7 +557,7 @@ def _convert_numpy_scalars_to_native(value: Any) -> Any:
     if isinstance(value, dict):
         return {k: _convert_numpy_scalars_to_native(v) for k, v in value.items()}
 
-    elif isinstance(value, (list, tuple)):
+    elif isinstance(value, list | tuple):
         # Preserve list or tuple type
         return type(value)(_convert_numpy_scalars_to_native(item) for item in value)
 
@@ -581,8 +600,14 @@ class image(casatools.image):
             if values is None:
                 self.fromshape(imagename, shape=list(shape[::-1]), overwrite=overwrite)
             else:
+                pixels = np.full(shape, values).T
+                # casatools writes single precision pixels unless asked for
+                # double precision ('d'), which python-casacore selects from
+                # the type of values (float64 gives double, complex128
+                # DComplex)
+                precision = "d" if pixels.dtype in (np.float64, np.complex128) else "f"
                 self.fromarray(
-                    imagename, pixels=np.full(shape, values).T, overwrite=overwrite
+                    imagename, pixels=pixels, overwrite=overwrite, type=precision
                 )
             if maskname:
                 self.calcmask("T", name=maskname)
@@ -671,10 +696,14 @@ class image(casatools.image):
     def put(self, masked_array):
         """Put in data/mask into iatools.
 
+        Every pixel value is written, masked or not, as python-casacore's
+        ``image.put`` does (``usemask=False``: by default casatools would keep
+        the old values of masked pixels).
+
         Note: for casa mask table, the mask value defination is flipped:
             True (not masked) or False (masked) values
         """
-        self.putregion(masked_array.data.T, ~masked_array.mask.T)
+        self.putregion(masked_array.data.T, ~masked_array.mask.T, usemask=False)
 
     def __del__(self):
         """Ensure proper resource cleanup.
@@ -691,6 +720,30 @@ class image(casatools.image):
 
         # super().unlock() # taken care from xradio.image._util._casacore.common::_create_new_image
         super().close()
+
+    def _double_precision(self) -> bool:
+        """Whether the pixels are double precision: casatools does not
+        support some image tool methods (unlock, miscinfo) for them."""
+        return self.pixeltype() in ("double", "dcomplex")
+
+    def unlock(self):
+        """Release the image's table lock, as python-casacore's
+        ``image.unlock``. casatools cannot unlock double precision images;
+        their lock is released when the tool is closed (see ``__del__``)."""
+        if self._double_precision():
+            return True
+        return super().unlock()
+
+    def miscinfo(self):
+        """Return the image's miscinfo record (read from the image table for
+        double precision images, which casatools' miscinfo does not
+        support)."""
+        if not self._double_precision():
+            return super().miscinfo()
+        with table(self._imagename) as tb:
+            if "miscinfo" in tb.keywordnames():
+                return tb.getkeyword("miscinfo")
+        return {}
 
     def shape(self):
         """Get the shape of the image.
@@ -790,7 +843,10 @@ class image(casatools.image):
         return image_metadata
 
     def datatype(self):
-        return self.pixeltype()
+        """Pixel type, spelled as python-casacore spells it ('float',
+        'double', 'Complex' or 'DComplex')."""
+        pixeltype = self.pixeltype()
+        return _PYTHON_CASACORE_PIXEL_TYPES.get(pixeltype, pixeltype)
 
     def _flatten_multibeam(self, imageinfo):
         """Flatten the per-plane beam information in the image metadata.
@@ -953,12 +1009,14 @@ class tablerow(casatools.tablerow):
     """
 
     def __init__(
-        self, table: table, columnnames: List[str] = [], exclude: bool = False
+        self, table: table, columnnames: list[str] | None = None, exclude: bool = False
     ):
+        if columnnames is None:
+            columnnames = []
         super().__init__(table, columnnames=columnnames, exclude=exclude)
 
     @method_wrapper
-    def get(self, rownr: int) -> Dict[str, Any]:
+    def get(self, rownr: int) -> dict[str, Any]:
         """Retrieve data for a specific row.
 
         Parameters
@@ -973,9 +1031,7 @@ class tablerow(casatools.tablerow):
         """
         return super().get(rownr)
 
-    def __getitem__(
-        self, key: Union[int, slice]
-    ) -> Union[Dict[str, Any], List[Dict[str, Any]]]:
+    def __getitem__(self, key: int | slice) -> dict[str, Any] | list[dict[str, Any]]:
         """Retrieve rows using indexing or slicing.
 
         Parameters
@@ -1035,7 +1091,7 @@ class tablecolumn:
         """
         return self._table.getcell(self._columnname, irow)
 
-    def __getitem__(self, key: Union[int, slice]) -> Union[Any, List[Any]]:
+    def __getitem__(self, key: int | slice) -> Any | list[Any]:
         """Get a value or a list of values from the column using indexing or slicing.
 
         Parameters

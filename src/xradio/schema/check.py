@@ -1,21 +1,25 @@
 import builtins
 import dataclasses
-import typing
-import inspect
 import functools
+import inspect
+import re
+import typing
 import warnings
 
-import xarray
 import numpy
+import xarray
 
-from xradio.schema import (
-    metamodel,
-    bases,
+# Import the xarray_dataclass_to_* functions from their defining module (not
+# from the xradio.schema package namespace): this module is imported while
+# xradio/schema/__init__.py is still initializing, so package-level re-exports
+# are not necessarily bound yet.
+from xradio.schema import bases, metamodel
+from xradio.schema.dataclass import (
+    value_schema,
     xarray_dataclass_to_array_schema,
     xarray_dataclass_to_dataset_schema,
     xarray_dataclass_to_dict_schema,
 )
-from xradio.schema.dataclass import value_schema
 from xradio.schema.metamodel import AttrSchemaRef, ValueSchema
 
 
@@ -28,7 +32,7 @@ class SchemaIssue:
     source of the issue.
     """
 
-    path: typing.List[typing.Tuple[str, str]]
+    path: list[tuple[str, str]]
     """Path to offending data item, using pairs of (entity type, entity name).
     Entity types can be ``data_var``, ``coord`` or ``attr``.
 
@@ -39,11 +43,11 @@ class SchemaIssue:
     """
     Explanation of the issue
     """
-    found: typing.Optional[typing.Any] = None
+    found: typing.Any | None = None
     """
     What was found. Can be any type (type, dtype, value)
     """
-    expected: typing.Optional[typing.List[typing.Any]] = None
+    expected: list[typing.Any] | None = None
     """
     List of expected values. Can be any type (type, dtype, value)
     """
@@ -87,7 +91,7 @@ class SchemaIssues(Exception):
         else:
             self.issues = list(issues)
 
-    def at_path(self, elem: str, ix: typing.Optional[str] = None) -> "SchemaIssues":
+    def at_path(self, elem: str, ix: str | None = None) -> "SchemaIssues":
         for issue in self.issues:
             issue.path.insert(0, (elem, ix))
         return self
@@ -120,9 +124,7 @@ class SchemaIssues(Exception):
     def __repr__(self):
         return f"SchemaIssues({str(self)})"
 
-    def expect(
-        self, elem: typing.Optional[str] = None, ix: typing.Optional[str] = None
-    ):
+    def expect(self, elem: str | None = None, ix: str | None = None):
         """
         Raises this object if issues were found
 
@@ -140,7 +142,7 @@ class SchemaIssues(Exception):
 
 
 def check_array(
-    array: xarray.DataArray, schema: typing.Union[type, metamodel.ArraySchema]
+    array: xarray.DataArray, schema: type | metamodel.ArraySchema
 ) -> SchemaIssues:
     """
     Check whether an xarray DataArray conforms to a schema
@@ -177,15 +179,33 @@ def check_array(
 
 def check_dataset(
     dataset: xarray.Dataset,
-    schema: typing.Union[type, metamodel.DatasetSchema],
-    allow_superflous_dims: typing.Set[str] = frozenset(),
+    schema: type | metamodel.DatasetSchema,
+    allow_superflous_dims: set[str] = frozenset(),
 ) -> SchemaIssues:
     """
-    Check whether an xarray DataArray conforms to a schema
+    Check whether an xarray Dataset conforms to a schema
 
-    :param array: DataArray to check
-    :param schema: Schema to check against
+    For the measurement set datasets
+    (:py:class:`~xradio.measurement_set.schema.VisibilityXds` and
+    :py:class:`~xradio.measurement_set.schema.SpectrumXds`) this also checks
+    every data group and the data variables that it names (see
+    :py:func:`~xradio.schema.info.check_data_groups`). That check is
+    registered when ``xradio.measurement_set.schema`` is imported, as it is
+    wherever its classes are used and by ``import xradio.measurement_set``,
+    and is found by the schema name, so it also runs for these schemas
+    imported from JSON. It is not part of the JSON schemas: software that
+    checks against them without xradio does not run it.
+
+    :param dataset: Dataset to check
+    :param schema: Dataset schema to check against (a class decorated with
+       :py:func:`~xradio.schema.bases.xarray_dataset_schema`, for example
+       :py:class:`xradio.image.schema.ImageXds`, or a
+       :py:class:`~xradio.schema.metamodel.DatasetSchema`)
+    :param allow_superflous_dims: Dimensions that may be present although the
+       schema does not mention them
     :returns: :py:class:`SchemaIssues` found
+    :raises TypeError: If ``dataset`` is not a Dataset or ``schema`` is not a
+       dataset schema
     """
 
     # Check that this is actually a Dataset
@@ -196,9 +216,7 @@ def check_dataset(
     if bases.is_dataset_schema(schema):
         schema = xarray_dataclass_to_dataset_schema(schema)
     if not isinstance(schema, metamodel.DatasetSchema):
-        raise TypeError(
-            f"check_dataset: Expected DatasetSchema, but got {type(schema)}!"
-        )
+        raise TypeError(_not_a_dataset_schema_message(schema))
 
     # Check dimensions. Order does not matter on datasets
     issues = check_dimensions(
@@ -206,6 +224,7 @@ def check_dataset(
         schema.dimensions,
         check_order=False,
         allow_superflous=allow_superflous_dims,
+        optional_dimensions=frozenset(schema.optional_dimensions or ()),
     )
 
     # Check attributes
@@ -217,34 +236,96 @@ def check_dataset(
     # Check data variables
     issues += check_data_vars(dataset.data_vars, schema.data_vars, "data_vars")
 
+    # Checks registered for this schema, beyond the structure checked above
+    # (the measurement set schemas check every data group)
+    dataset_check = _DATASET_CHECKS.get(schema.schema_name)
+    if dataset_check is not None:
+        issues += dataset_check(dataset)
+
     return issues
+
+
+def _not_a_dataset_schema_message(schema: typing.Any) -> str:
+    """
+    Explain why ``schema`` cannot be used as a dataset schema
+
+    Classes that are not dataset schemas are named explicitly. If a
+    registered dataset schema has the same class name, or the class name
+    without an ``Accessor`` suffix (for example the image accessor
+    ``xradio.image.ImageXdsAccessor``, formerly ``xradio.image.ImageXds``,
+    and the schema ``xradio.image.schema.ImageXds``), it is suggested.
+
+    :param schema: Object passed as the schema
+    :returns: Error message
+    """
+
+    if not isinstance(schema, type):
+        return f"check_dataset: Expected DatasetSchema, but got {type(schema)}!"
+
+    class_name = f"{schema.__module__}.{schema.__qualname__}"
+    message = (
+        f"check_dataset: Expected DatasetSchema, but got the class {class_name}, "
+        "which is not a dataset schema (a class decorated with "
+        "xradio.schema.bases.xarray_dataset_schema)!"
+    )
+    if bases.is_dataarray_schema(schema):
+        message += " It is a data array schema: use check_array to check arrays."
+    elif bases.is_dict_schema(schema):
+        message += " It is a dictionary schema: use check_dict to check dictionaries."
+    names = {schema.__qualname__, schema.__qualname__.removesuffix("Accessor")}
+    suggestions = sorted(
+        {
+            registered.schema_name
+            for registered in _DATASET_TYPES.values()
+            if registered.schema_name.rsplit(".", 1)[-1] in names
+            and registered.schema_name != class_name
+        }
+    )
+    if suggestions:
+        message += f" Did you mean the dataset schema {' or '.join(suggestions)}?"
+    return message
 
 
 def check_dimensions(
     dims: [str],
     expected: [[str]],
     check_order: bool = True,
-    allow_superflous: typing.Set[str] = frozenset(),
+    allow_superflous: set[str] = frozenset(),
+    optional_dimensions: set[str] = frozenset(),
 ) -> SchemaIssues:
     """
     Check whether a dimension list conforms to a schema
 
-    :param array: Dimension list to check
-    :param schema: Expected possibilities for dimension list
+    :param dims: Dimension list to check
+    :param expected: Expected possibilities for dimension list
     :param check_order: Whether to check order of dimensions
+    :param allow_superflous: Dimensions that may be present or absent
+       without an issue, whether or not ``expected`` mentions them. With
+       ``check_order=True``, though, the list must equal the first expected
+       possibility that matches it apart from these dimensions, or it is
+       reported as in the wrong order
+    :param optional_dimensions: Dimensions that may be present in addition to
+       an expected possibility, in any combination (as
+       :py:attr:`~xradio.schema.metamodel.DatasetSchema.optional_dimensions`).
+       With ``check_order=True``, though, the list must equal the first
+       expected possibility that matches it apart from these dimensions, or
+       it is reported as in the wrong order
     :returns: :py:class:`SchemaIssues` found
     """
 
     # Find a dimension list that matches
     dims_set = set(dims)
+    optional_dimensions = frozenset(optional_dimensions)
     best = None
     best_diff = 0
     for exp_dims in expected:
         exp_dims_set = set(exp_dims)
+        # Optional dimensions that this possibility does not require
+        extra_dims = optional_dimensions - exp_dims_set
 
         # No match? Continue, but take note of best match
-        if exp_dims_set - allow_superflous != dims_set - allow_superflous:
-            diff = len(dims_set.symmetric_difference(exp_dims_set))
+        if exp_dims_set - allow_superflous != dims_set - extra_dims - allow_superflous:
+            diff = len(dims_set.symmetric_difference(exp_dims_set) - extra_dims)
             if best is None or diff < best_diff:
                 best = exp_dims_set
                 best_diff = diff
@@ -266,7 +347,10 @@ def check_dimensions(
         )
 
     # Dimensionality not supported - try to give a helpful suggestion
-    hint_remove = [f"'{hint}'" for hint in (dims_set - best) - allow_superflous]
+    hint_remove = [
+        f"'{hint}'"
+        for hint in (dims_set - best - optional_dimensions) - allow_superflous
+    ]
     hint_add = [f"'{hint}'" for hint in best - dims_set]
     if hint_remove and hint_add:
         message = f"Unexpected coordinates, replace {','.join(hint_remove)} by {','.join(hint_add)}?"
@@ -275,7 +359,7 @@ def check_dimensions(
     elif hint_add:
         message = f"Missing dimension {','.join(hint_add)}!"
     else:
-        message = f"Unexpected dimensions/coordinates!"
+        message = "Unexpected dimensions/coordinates!"
     return SchemaIssues(
         [
             SchemaIssue(
@@ -323,8 +407,8 @@ def check_dtype(dtype: numpy.dtype, expected: [numpy.dtype]) -> SchemaIssues:
 
 
 def check_attributes(
-    attrs: typing.Dict[str, typing.Any],
-    attrs_schema: typing.List[metamodel.AttrSchemaRef],
+    attrs: dict[str, typing.Any],
+    attrs_schema: list[metamodel.AttrSchemaRef],
     attr_kind: str = "attrs",
 ) -> SchemaIssues:
     """
@@ -361,8 +445,8 @@ def check_attributes(
 
 
 def check_data_vars(
-    data_vars: typing.Dict[str, xarray.DataArray],
-    data_vars_schema: typing.List[metamodel.ArraySchemaRef],
+    data_vars: dict[str, xarray.DataArray],
+    data_vars_schema: list[metamodel.ArraySchemaRef],
     data_var_kind: str,
 ) -> SchemaIssues:
     """
@@ -381,24 +465,19 @@ def check_data_vars(
 
     issues = SchemaIssues()
     for data_var_schema in data_vars_schema:
-        allow_multiple_versions = False
-        for attr in data_var_schema.attributes:
-            if hasattr(attr, "name"):
-                if attr.name == "allow_multiple_versions":
-                    allow_multiple_versions = attr.default
-
-        data_vars_names = []
-        if allow_multiple_versions:
-            for data_var_name in data_vars:
-                if data_var_schema.name in data_var_name:
-                    data_vars_names.append(data_var_name)
+        if _allows_multiple_versions(data_var_schema):
+            data_vars_names = _matching_data_var_names(data_vars, data_var_schema)
         else:
             data_vars_names = [data_var_schema.name]
 
-        if (len(data_vars_names) == 0) and ~data_var_schema.optional:
+        if (len(data_vars_names) == 0) and not data_var_schema.optional:
             data_vars_names = [data_var_schema.name]
 
         for data_var_name in data_vars_names:
+            # coords.get() gives a dimension without coordinate an index
+            if data_var_schema.optional and data_var_name not in data_vars:
+                continue
+
             data_var = data_vars.get(data_var_name)
 
             if data_var is None:
@@ -420,19 +499,126 @@ def check_data_vars(
                     )
                 continue
 
-            # Check array schema
-            issues += check_array(data_var, data_var_schema).at_path(
-                data_var_kind, data_var_schema.name
+            # Check array schema (of several alternatives, the one the type
+            # attribute selects). Report issues under the name of the
+            # variable that was checked, which differs from the schema name
+            # for versions such as "SKY_RESIDUAL"
+            array_schema, select_issues = _select_array_schema(
+                data_var, data_var_schema.all_schemas()
             )
+            issues += select_issues.at_path(data_var_kind, data_var_name)
+            if array_schema is not None:
+                issues += check_array(data_var, array_schema).at_path(
+                    data_var_kind, data_var_name
+                )
 
     # Extra data_varinates / data variables are always okay
 
     return issues
 
 
-def check_dict(
-    dct: dict, schema: typing.Union[type, metamodel.DictSchema]
-) -> SchemaIssues:
+def _type_values(schema: metamodel.ArraySchema) -> list:
+    """
+    Values that an array schema allows for the ``type`` attribute
+
+    :param schema: Array schema
+    :returns: Literal values of its ``type`` attribute (empty if it has none)
+    """
+
+    for attr in schema.attributes:
+        if attr.name == "type":
+            return list(attr.literal or [])
+    return []
+
+
+def _select_array_schema(
+    array: xarray.DataArray, schemas: list[metamodel.ArraySchema]
+) -> tuple[metamodel.ArraySchema | None, SchemaIssues]:
+    """
+    The array schema to check a data array against, of alternatives
+
+    The data array's ``type`` attribute selects the alternative that fixes
+    ``type`` to its value, or else the alternative that leaves ``type`` free
+    (a plain string), if there is one. Without a ``type`` attribute, the
+    first alternative with the data array's dimensions is taken (or else the
+    first one, whose check reports what is wrong).
+
+    :param array: Data array
+    :param schemas: Alternative array schemas, at least one
+    :returns: The array schema (``None`` if the ``type`` attribute selects
+        none), and the issue if it selects none
+    """
+
+    if len(schemas) == 1:
+        return schemas[0], SchemaIssues()
+    type_value = array.attrs.get("type")
+    if type_value is not None:
+        for schema in schemas:
+            if type_value in _type_values(schema):
+                return schema, SchemaIssues()
+        for schema in schemas:
+            if not _type_values(schema):
+                return schema, SchemaIssues()
+        return None, SchemaIssues(
+            [
+                SchemaIssue(
+                    path=[("attrs", "type")],
+                    message="Type selects none of the allowed array schemas!",
+                    found=type_value,
+                    expected=[value for s in schemas for value in _type_values(s)],
+                )
+            ]
+        )
+    for schema in schemas:
+        if list(array.dims) in [list(dims) for dims in schema.dimensions]:
+            return schema, SchemaIssues()
+    return schemas[0], SchemaIssues()
+
+
+def _allows_multiple_versions(data_var_schema: metamodel.ArraySchemaRef) -> bool:
+    """
+    Whether a data variable schema allows multiple versions
+
+    :param data_var_schema: Schema of the data variable
+    :returns: Value of its ``allow_multiple_versions`` attribute default
+    """
+
+    for attr in data_var_schema.attributes:
+        if getattr(attr, "name", None) == "allow_multiple_versions":
+            return bool(attr.default)
+    return False
+
+
+def _matching_data_var_names(
+    data_var_names: typing.Iterable[str], data_var_schema: metamodel.ArraySchemaRef
+) -> list[str]:
+    """
+    Names of the data variables that :py:func:`check_data_vars` checks
+    against a data variable schema
+
+    A data variable whose schema allows multiple versions (see
+    ``allow_multiple_versions``) is matched by its canonical name and by the
+    canonical name followed by a ``"_"`` separated suffix: ``"SKY"`` matches
+    ``"SKY"`` and ``"SKY_DECONVOLVED"``, but not ``"FLAG_SKY"``. Other data
+    variables are matched by their canonical name only.
+
+    :param data_var_names: Names of the data variables present
+    :param data_var_schema: Schema of the data variable
+    :returns: Names of the present data variables that the schema applies to
+    """
+
+    name = data_var_schema.name
+    if not _allows_multiple_versions(data_var_schema):
+        return [name] if name in data_var_names else []
+    return [
+        data_var_name
+        for data_var_name in data_var_names
+        if isinstance(data_var_name, str)
+        and (data_var_name == name or data_var_name.startswith(name + "_"))
+    ]
+
+
+def check_dict(dct: dict, schema: type | metamodel.DictSchema) -> SchemaIssues:
     """
     Check whether a dictionary conforms to a schema
 
@@ -566,9 +752,82 @@ def _check_value(val: typing.Any, schema: metamodel.ValueSchema):
                     )
                 ]
             )
+    elif schema.type == "list[float]":
+        if not isinstance(val, list) or any(
+            not isinstance(v, int | float) or isinstance(v, bool) for v in val
+        ):
+            expected = [list[float]]
+            if schema.optional:
+                expected.append(type(None))
+            return SchemaIssues(
+                [
+                    SchemaIssue(
+                        path=[],
+                        message=f"{type(val).__name__} is not a list of floats!",
+                        expected=expected,
+                        found=type(val),
+                    )
+                ]
+            )
+    elif schema.type == "list[list[float]]":
+        if not isinstance(val, list) or any(
+            not isinstance(row, list)
+            or any(not isinstance(v, int | float) or isinstance(v, bool) for v in row)
+            for row in val
+        ):
+            expected = [list[list[float]]]
+            if schema.optional:
+                expected.append(type(None))
+            return SchemaIssues(
+                [
+                    SchemaIssue(
+                        path=[],
+                        message=f"{type(val).__name__} is not a list of lists of floats!",
+                        expected=expected,
+                        found=type(val),
+                    )
+                ]
+            )
+    elif schema.type == "list[dict]":
+        if not isinstance(val, list):
+            expected = [list[dict]]
+            if schema.optional:
+                expected.append(type(None))
+            return SchemaIssues(
+                [
+                    SchemaIssue(
+                        path=[],
+                        message=f"{type(val).__name__} is not a list!",
+                        expected=expected,
+                        found=type(val),
+                    )
+                ]
+            )
+        # Check every element against the dictionary schema, reporting
+        # issues under the index of the element
+        issues = SchemaIssues()
+        for index, element in enumerate(val):
+            if not isinstance(element, dict):
+                issues.add(
+                    SchemaIssue(
+                        path=[("", str(index))],
+                        message=f"{type(element).__name__} is not a dictionary!",
+                        expected=[dict],
+                        found=type(element),
+                    )
+                )
+                continue
+            issues += check_dict(element, schema.dict_schema).at_path("", str(index))
+        return issues
     elif schema.type in ["bool", "str", "int", "float"]:
         type_to_check = getattr(builtins, schema.type)
-        if not isinstance(val, type_to_check):
+        if schema.type == "float":
+            # A Python int is a valid float, as in list[float] (but bool, a
+            # subclass of int, is not)
+            valid = isinstance(val, int | float) and not isinstance(val, bool)
+        else:
+            valid = isinstance(val, type_to_check)
+        if not valid:
             expected = [type_to_check]
             if schema.optional:
                 expected.append(type(None))
@@ -594,7 +853,7 @@ def _check_value(val: typing.Any, schema: metamodel.ValueSchema):
             [
                 SchemaIssue(
                     path=[],
-                    message=f"Disallowed literal value!",
+                    message="Disallowed literal value!",
                     expected=schema.literal,
                     found=val,
                 )
@@ -605,6 +864,49 @@ def _check_value(val: typing.Any, schema: metamodel.ValueSchema):
 
 
 _DATASET_TYPES = {}
+
+# Checks that check_dataset runs after its structural checks, by the
+# schema_name of the dataset schema: functions of the dataset that return
+# SchemaIssues (xradio.measurement_set.schema registers its data group check)
+_DATASET_CHECKS = {}
+
+
+class ExtensionTypeWarning(UserWarning):
+    """
+    Warning issued by :py:func:`check_datatree` when it skips a dataset with
+    an unregistered extension type (see :py:func:`is_extension_type`)
+    """
+
+
+# Prefix of dataset ``type`` attributes that denote extension datasets
+EXTENSION_TYPE_PREFIX = "extension:"
+
+_EXTENSION_TYPE_RE = re.compile(r"^extension:[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+$")
+
+
+def is_extension_type(typ: typing.Any) -> bool:
+    """
+    Check whether a dataset ``type`` attribute denotes a well-formed
+    extension dataset type
+
+    Extension types allow applications to store their own datasets
+    alongside xradio datasets. They have the form
+    ``extension:<type>.<namespace>``, with the most specific component
+    first, for example ``extension:gains.quartical``. ``<type>`` may have
+    sub-kinds (``extension:delay.gains.quartical``), and ``<namespace>``
+    should be a name controlled by the producer, normally its package
+    name, optionally followed by a domain in normal DNS order
+    (``extension:gains.quartical.sarao.ac.za``).
+
+    Components consist of lower-case letters, digits and underscores,
+    must start with a letter and are separated by ``.``. At least two
+    components are required. Versions should not be part of the type, but
+    given in a separate ``schema_version`` attribute.
+
+    :param typ: Value of the ``type`` attribute
+    :returns: Whether ``typ`` is a well-formed extension type
+    """
+    return isinstance(typ, str) and _EXTENSION_TYPE_RE.match(typ) is not None
 
 
 def register_dataset_type(schema: metamodel.DatasetSchema):
@@ -627,7 +929,8 @@ def register_dataset_type(schema: metamodel.DatasetSchema):
         if attr.literal is None:
             warnings.warn(
                 f"In dataset schema {schema.schema_name}:"
-                'Attribute "type" should be a literal!'
+                'Attribute "type" should be a literal!',
+                stacklevel=2,
             )
             continue
 
@@ -653,6 +956,11 @@ def check_datatree(
     must have a :py:class:`typing.Literal` type annotation specifying
     the name of the dataset schema.
 
+    Datasets with an extension type (see :py:func:`is_extension_type`) are
+    checked if a schema has been registered for that type, and skipped
+    with an :py:class:`ExtensionTypeWarning` otherwise. Malformed extension
+    types are reported as issues.
+
     :param datatree: Data to check for schema conformance
     """
 
@@ -667,6 +975,29 @@ def check_datatree(
         # Look up schema
         typ = node.attrs.get("type")
         schema = _DATASET_TYPES.get(typ)
+        if schema is None and is_extension_type(typ):
+            # Unregistered extension dataset: not ours to check
+            warnings.warn(
+                f"Skipping schema check of {xds_name}: "
+                f"no schema registered for extension type {typ!r}",
+                ExtensionTypeWarning,
+                stacklevel=2,
+            )
+            continue
+        if (
+            schema is None
+            and isinstance(typ, str)
+            and typ.startswith(EXTENSION_TYPE_PREFIX)
+        ):
+            issues.add(
+                SchemaIssue(
+                    [("", xds_name)],
+                    message="Malformed extension dataset type!",
+                    found=typ,
+                    expected=["extension:<type>.<namespace>"],
+                )
+            )
+            continue
         if schema is None:
             issues.add(
                 SchemaIssue(

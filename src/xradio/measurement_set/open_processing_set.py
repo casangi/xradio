@@ -1,5 +1,6 @@
-from xradio._utils.zarr.common import _get_file_system_and_items
 import xarray as xr
+
+from xradio._utils.zarr.common import _get_file_system_and_items
 
 
 def open_processing_set(
@@ -50,8 +51,6 @@ def open_processing_set(
             chunks=chunks,
             chunked_array_type=chunked_array_type,
         )
-
-    # Future work is to add ASDM backend
 
     if scan_intents is None:
         return ps_xdt

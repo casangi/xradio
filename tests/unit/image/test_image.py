@@ -5,6 +5,7 @@ Each test class maps to one or two public functions defined in
 
 * ``TestLoadImage``        → ``load_image``
 * ``TestOpenImageCasa``    → ``open_image`` (CASA format)
+* ``TestDecreasingFrequency`` → ``open_image``, ``load_image`` (CASA format)
 * ``TestWriteImageCasa``   → ``write_image`` (CASA format)
 * ``TestCasaRoundtrip``    → ``open_image`` + ``write_image`` (CASA round-trip)
 * ``TestZarrRoundtrip``    → ``open_image`` + ``write_image`` (zarr round-trip)
@@ -17,24 +18,25 @@ Each test class maps to one or two public functions defined in
 The dask cluster fixture is provided by ``conftest.py`` in this directory.
 """
 
-try:
-    from casacore import tables
-except ImportError:
-    import xradio._utils._casacore.casacore_from_casatools as tables
-
-from astropy.io import fits
-import astropy.units as u
-from copy import deepcopy
-import dask.array as da
-from glob import glob
-import numpy as np
-import numpy.ma as ma
+import gc
 import os
-import pytest
 import re
 import shutil
-import xarray as xr
+from copy import deepcopy
+from glob import glob
 
+import astropy.units as u
+import dask.array as da
+import numpy as np
+import numpy.ma as ma
+import pytest
+import xarray as xr
+import zarr
+from astropy.io import fits
+
+from xradio._utils._casacore.backend import tables
+from xradio._utils._casacore.tables import open_table_ro
+from xradio._utils.dict_helpers import make_quantity
 from xradio.image import (
     load_image,
     make_empty_aperture_image,
@@ -43,13 +45,13 @@ from xradio.image import (
     open_image,
     write_image,
 )
-from xradio.image._util.casacore import _squeeze_if_needed
+from xradio.image._util._casacore import xds_from_casacore
 from xradio.image._util._casacore.common import _create_new_image as create_new_image
-from xradio.image._util._casacore.common import _open_image_ro as open_image_ro
 from xradio.image._util._casacore.common import _object_name
+from xradio.image._util._casacore.common import _open_image_ro as open_image_ro
+from xradio.image._util.casacore import _squeeze_if_needed
 from xradio.image._util.common import _image_type as image_type
-from xradio._utils._casacore.tables import open_table_ro
-
+from xradio.image.schema import IMAGE_SCHEMA_VERSION
 from xradio.testing import assert_attrs_dicts_equal, assert_xarray_datasets_equal
 from xradio.testing.image import (
     assert_image_block_equal,
@@ -64,6 +66,37 @@ from xradio.testing.image import (
 sky = "SKY"
 
 pytestmark = pytest.mark.usefixtures("dask_client_module")
+
+
+def update_truth_attrs_to_schema(truth_xds):
+    """Add to a blessed truth of an image read from CASA or FITS the attrs the
+    readers have produced since it was blessed: the sub_type attribute of
+    pixel images (derived from the casacore image type) and the frequency
+    coordinate's channel_width quantity (from the truth's own channel
+    spacing). Drop the ``beam_fit_params`` attribute of images whose beam
+    fit parameters the readers no longer name, because they do not keep
+    them (the aperture image's). The other schema attributes the truth
+    stores lack (frequency units and frame, dataset and time types) are added
+    by open_image, which upgrades image zarr stores written by xradio 1.2.3
+    and earlier. Remove once the truth stores have been re-blessed.
+    """
+    if truth_xds.sizes["frequency"] > 1:
+        truth_xds.frequency.attrs.setdefault(
+            "channel_width",
+            make_quantity(
+                float(
+                    abs(truth_xds.frequency.values[1] - truth_xds.frequency.values[0])
+                ),
+                "Hz",
+            ),
+        )
+    for data_var in truth_xds.data_vars.values():
+        if data_var.attrs.get("type") in ("sky", "aperture"):
+            data_var.attrs.setdefault("sub_type", "Intensity")
+        beam_fit_params = data_var.attrs.get("beam_fit_params")
+        if beam_fit_params is not None and beam_fit_params not in truth_xds:
+            del data_var.attrs["beam_fit_params"]
+    return truth_xds
 
 
 # --------------------------------------------------------------------------- #
@@ -136,6 +169,58 @@ class TestLoadImage:
             mask[np.newaxis, :, :, 0, 0],
         )
 
+    def test_casa_pixels_are_read_and_zarr_pixels_stay_lazy(self, tmp_path):
+        """load_image reads the selected pixels of a CASA image into memory,
+        but returns the selected part of a zarr store lazily (as
+        documented): the pixels of the zarr store are read when computed."""
+        dims = ("time", "frequency", "polarization", "l", "m")
+        xds = create_empty_test_image(make_empty_sky_image)
+        shape = tuple(xds.sizes[dim] for dim in dims)
+        xds["SKY"] = (dims, np.ones(shape, np.float32), {"type": "sky"})
+        xds.attrs["data_groups"]["base"]["sky"] = "SKY"
+        (casa,) = write_image(xds, str(tmp_path / "pixels.im"), out_format="casa")
+        (store,) = write_image(xds, str(tmp_path / "pixels"), out_format="zarr")
+        selection = {"frequency": slice(0, 1)}
+        from_casa = load_image(casa, selection)
+        from_zarr = load_image(store, selection)
+        assert isinstance(from_zarr["SKY"].data, da.Array)
+        changed = xds.copy(deep=True)
+        changed["SKY"] = changed["SKY"] + 1
+        for path, out_format in ((casa, "casa"), (store, "zarr")):
+            write_image(changed, path, out_format=out_format, overwrite=True)
+        np.testing.assert_array_equal(
+            from_casa["SKY"].values, xds["SKY"].isel(selection).values
+        )
+        np.testing.assert_array_equal(
+            from_zarr["SKY"].values, changed["SKY"].isel(selection).values
+        )
+
+    def test_open_image_mask_squeezes_spatial_axes(self, tmp_path):
+        """open_image squeezes the mask of a visibility normalisation image
+        like its pixels (it used to fail with a dimension mismatch)."""
+        imagename = tmp_path / "masked_open.sumwt"
+        data = np.arange(8, dtype=np.float32).reshape(4, 2, 1, 1)
+        mask = np.zeros_like(data, dtype=bool)
+        mask[2, 1, 0, 0] = True
+        masked_data = ma.masked_array(data, mask)
+
+        with create_new_image(
+            str(imagename), shape=list(data.shape), mask="MASK_0"
+        ) as im:
+            im.put(masked_data)
+
+        xds = open_image({"visibility_normalization": str(imagename)})
+
+        for name in ("VISIBILITY_NORMALIZATION", "FLAG_VISIBILITY_NORMALIZATION"):
+            assert xds[name].dims == ("time", "frequency", "polarization")
+            assert xds[name].shape == (1, 4, 2)
+        np.testing.assert_array_equal(
+            xds.VISIBILITY_NORMALIZATION.values, data[np.newaxis, :, :, 0, 0]
+        )
+        np.testing.assert_array_equal(
+            xds.FLAG_VISIBILITY_NORMALIZATION.values, mask[np.newaxis, :, :, 0, 0]
+        )
+
 
 # --------------------------------------------------------------------------- #
 # TestOpenImageCasa  –  open_image (CASA format)                               #
@@ -157,9 +242,15 @@ class TestOpenImageCasa:
         cls._xds = open_image(cls._imname, {"frequency": 5})
         cls._xds_no_sky = open_image(cls._imname, {"frequency": 5}, False, False)
         cls._xds_uv = download_and_open_image(cls._uv_image)
-        cls._xds_true = download_and_open_image(cls._xds_from_casa_true)
-        cls._xds_no_sky_true = download_and_open_image(cls._xds_from_no_sky_casa_true)
-        cls._xds_uv_true = download_and_open_image(cls._xds_from_casa_uv_true)
+        cls._xds_true = update_truth_attrs_to_schema(
+            download_and_open_image(cls._xds_from_casa_true)
+        )
+        cls._xds_no_sky_true = update_truth_attrs_to_schema(
+            download_and_open_image(cls._xds_from_no_sky_casa_true)
+        )
+        cls._xds_uv_true = update_truth_attrs_to_schema(
+            download_and_open_image(cls._xds_from_casa_uv_true)
+        )
 
     @classmethod
     def teardown_class(cls):
@@ -180,6 +271,189 @@ class TestOpenImageCasa:
 
     def test_uv_image(self):
         assert_xarray_datasets_equal(self._xds_uv, self._xds_uv_true)
+
+    def test_schema_version(self):
+        """CASA images open and load with the current image schema version."""
+        for xds in (self._xds, self._xds_no_sky, self._xds_uv):
+            assert xds.attrs["schema_version"] == IMAGE_SCHEMA_VERSION
+        loaded = load_image(self._imname, {"frequency": slice(0, 2)})
+        assert loaded.attrs["schema_version"] == IMAGE_SCHEMA_VERSION
+
+    def test_truth_stores_are_upgraded_to_the_schema_version(self):
+        """The truth stores were written before the image schema was
+        versioned (a re-blessed store holds the current version): open_image
+        and load_image upgrade them to the current version."""
+        for store in (
+            self._xds_from_casa_true,
+            self._xds_from_no_sky_casa_true,
+            self._xds_from_casa_uv_true,
+        ):
+            stored = zarr.open_group(store, mode="r").attrs.get("schema_version")
+            assert stored in (None, IMAGE_SCHEMA_VERSION)
+            for xds in (open_image(store), load_image(store)):
+                assert xds.attrs["schema_version"] == IMAGE_SCHEMA_VERSION
+
+
+# --------------------------------------------------------------------------- #
+# TestImageNinstances – multi-instance table pooling tests                    #
+# --------------------------------------------------------------------------- #
+
+
+class TestImageNinstances:
+    """Tests for multi-threaded table instances via backend_opts and env var in open_image and load_image."""
+
+    def test_open_and_load_image_with_backend_opts(self, tmp_path, monkeypatch):
+        imagename = tmp_path / "synthetic_cube.im"
+        shape = [4, 1, 10, 10]
+        data = np.arange(400, dtype=np.float32).reshape(shape)
+        masked_data = ma.masked_array(data, np.zeros_like(data, dtype=bool))
+
+        with create_new_image(str(imagename), shape=shape) as im:
+            im.put(masked_data)
+
+        # 1. Test backend_opts dictionary
+        xds_n1 = open_image(
+            str(imagename), chunks={"frequency": 2}, backend_opts={"ninstances": 1}
+        )
+        xds_n2 = open_image(
+            str(imagename), chunks={"frequency": 2}, backend_opts={"ninstances": 2}
+        )
+        xds_n4 = open_image(
+            str(imagename), chunks={"frequency": 2}, backend_opts={"ninstances": 4}
+        )
+
+        assert_xarray_datasets_equal(xds_n2, xds_n1)
+        assert_xarray_datasets_equal(xds_n4, xds_n1)
+
+        res_n1 = xds_n1.SKY.mean().compute(scheduler="threads", num_workers=2)
+        res_n4 = xds_n4.SKY.mean().compute(scheduler="threads", num_workers=4)
+        np.testing.assert_allclose(res_n4.values, res_n1.values)
+
+        lx_n1 = load_image(str(imagename), backend_opts={"ninstances": 1})
+        lx_n2 = load_image(str(imagename), backend_opts={"ninstances": 2})
+        assert_xarray_datasets_equal(lx_n2, lx_n1)
+
+        # 2. Test environment variable XRADIO_ARCAE_NINSTANCES
+        monkeypatch.setenv("XRADIO_ARCAE_NINSTANCES", "4")
+        xds_env = open_image(str(imagename), chunks={"frequency": 2})
+        assert_xarray_datasets_equal(xds_env, xds_n1)
+        res_env = xds_env.SKY.mean().compute(scheduler="threads", num_workers=4)
+        np.testing.assert_allclose(res_env.values, res_n1.values)
+
+    @pytest.mark.parametrize(
+        "env, backend_opts, expected",
+        [
+            (None, None, 1),
+            ("3", None, 3),
+            ("3", {"ninstances": 2}, 2),
+            ("3", {}, 3),
+            ("0", None, 1),
+            ("many", None, 1),
+            (None, {"ninstances": -1}, 1),
+        ],
+    )
+    def test_ninstances_of_backend_opts_and_env(
+        self, monkeypatch, env, backend_opts, expected
+    ):
+        from xradio.image.image import _resolve_ninstances
+
+        monkeypatch.delenv("XRADIO_ARCAE_NINSTANCES", raising=False)
+        if env is not None:
+            monkeypatch.setenv("XRADIO_ARCAE_NINSTANCES", env)
+        assert _resolve_ninstances(backend_opts) == expected
+
+
+# --------------------------------------------------------------------------- #
+# TestDecreasingFrequency  –  open_image, load_image (CASA format)             #
+# --------------------------------------------------------------------------- #
+
+
+class TestDecreasingFrequency:
+    """A CASA image stored with a decreasing frequency axis opens increasing."""
+
+    @pytest.fixture(scope="class")
+    def image(self, tmp_path_factory):
+        """The path of a decreasing image, the path of the same channels stored
+        increasing, and the dataset of the decreasing image, whose pixels,
+        flags and beams differ from plane to plane."""
+        dims = ("time", "frequency", "polarization", "l", "m")
+        xds = make_empty_sky_image(
+            [0.2, -0.5],
+            [6, 4],
+            [1e-5, 1e-5],
+            1.5e9 - 1e6 * np.arange(5),
+            ["I", "Q"],
+            [59000.0],
+        )
+        pixels = np.arange(240, dtype=np.float32).reshape(1, 5, 2, 6, 4)
+        width = 1e-5 * np.arange(1.0, 11.0).reshape(1, 5, 2)
+        xds["SKY"] = (dims, pixels, {"type": "sky", "units": "Jy/beam"})
+        xds["FLAG_SKY"] = (dims, pixels % 7 == 0, {"type": "flag"})
+        xds["BEAM_FIT_PARAMS_SKY"] = (
+            (*dims[:3], "beam_params_label"),
+            np.stack([2 * width, width, 1e3 * width], axis=-1),
+            {"type": "beam_fit_params_sky", "units": "rad"},
+        )
+        xds.attrs["data_groups"]["base"].update(
+            sky="SKY", flag="FLAG_SKY", beam_fit_params_sky="BEAM_FIT_PARAMS_SKY"
+        )
+        directory = tmp_path_factory.mktemp("decreasing_frequency")
+        (decreasing,) = write_image(
+            xds, str(directory / "decreasing.im"), out_format="casa"
+        )
+        (increasing,) = write_image(
+            xds.isel(frequency=slice(None, None, -1)),
+            str(directory / "increasing.im"),
+            out_format="casa",
+        )
+        return decreasing, increasing, xds
+
+    def test_open_image(self, image):
+        decreasing, increasing, stored = image
+        xds = open_image(decreasing)
+        reversed_stored = stored.isel(frequency=slice(None, None, -1))
+        for name in ("frequency", "velocity", "SKY", "FLAG_SKY", "BEAM_FIT_PARAMS_SKY"):
+            np.testing.assert_allclose(xds[name].values, reversed_stored[name].values)
+        assert xds.frequency.attrs["channel_width"]["data"] == 1e6
+        assert isinstance(xds.SKY.data, da.Array)
+        assert isinstance(xds.FLAG_SKY.data, da.Array)
+        assert_xarray_datasets_equal(xds.compute(), open_image(increasing).compute())
+
+    @pytest.mark.parametrize(
+        "block_des, first_channel, nchan",
+        [
+            ({}, 0, 5),
+            ({"frequency": slice(0, 2)}, 3, 2),
+            ({"frequency": slice(3, 5)}, 0, 2),
+            ({"frequency": 1}, 3, 1),
+            ({"frequency": slice(1, 3), "polarization": 1}, 2, 2),
+            ({"frequency": slice(2, 4), "l": slice(1, 4), "m": slice(0, 2)}, 1, 2),
+        ],
+        ids=["whole", "first", "last", "int", "polarization", "l_and_m"],
+    )
+    def test_load_image_reads_the_mirrored_planes(
+        self, image, monkeypatch, block_des, first_channel, nchan
+    ):
+        decreasing, increasing, _ = image
+        read = xds_from_casacore._read_image_chunk
+        reads = []
+
+        def spy(infile, shapes, starts, **kwargs):
+            # frequency is the first axis of a block
+            reads.append((starts[0], shapes[0]))
+            return read(infile, shapes, starts, **kwargs)
+
+        monkeypatch.setattr(xds_from_casacore, "_read_image_chunk", spy)
+        block = load_image(decreasing, block_des)
+        # the pixels and the mask
+        assert reads == [(first_channel, nchan)] * 2
+        selection = {
+            dim: [value] if isinstance(value, int) else value
+            for dim, value in block_des.items()
+        }
+        assert_xarray_datasets_equal(
+            block.compute(), open_image(increasing).isel(selection).compute()
+        )
 
 
 # --------------------------------------------------------------------------- #
@@ -249,9 +523,9 @@ class TestWriteImageCasa:
                     rtol=1e-7,
                     atol=1e-7,
                 )
-                assert np.isclose(
-                    test_im.getdata(), expec_im.getdata()
-                ).all(), "Incorrect pixel data"
+                assert np.isclose(test_im.getdata(), expec_im.getdata()).all(), (
+                    "Incorrect pixel data"
+                )
 
     def test_overwrite(self):
         """write_image respects the overwrite flag."""
@@ -321,12 +595,12 @@ class TestCasaRoundtrip:
         with open_image_ro(self._imname) as im1:
             for imname in [self._outname, self._outname_no_sky]:
                 with open_image_ro(imname) as im2:
-                    assert (
-                        im1.getdata() == im2.getdata()
-                    ).all(), "Incorrect pixel values"
-                    assert (
-                        im1.getmask() == im2.getmask()
-                    ).all(), "Incorrect mask values"
+                    assert (im1.getdata() == im2.getdata()).all(), (
+                        "Incorrect pixel values"
+                    )
+                    assert (im1.getmask() == im2.getmask()).all(), (
+                        "Incorrect mask values"
+                    )
                     assert im1.datatype() == im2.datatype(), (
                         f"Incorrect round-trip pixel type: "
                         f"input {im1.name()} {im1.datatype()}, "
@@ -393,7 +667,7 @@ class TestCasaRoundtrip:
         with open_image_ro(self._imname2) as im1:
             beams1 = im1.imageinfo()["perplanebeams"]
             for do_sky, outname in zip(
-                [True, False], [self._outname2, self._outname2_no_sky]
+                [True, False], [self._outname2, self._outname2_no_sky], strict=False
             ):
                 xds = open_image(self._imname2, do_sky_coords=do_sky)
                 write_image(xds, outname, out_format="casa")
@@ -448,6 +722,7 @@ class TestCasaRoundtrip:
             [self._outname3, self._outname3_no_sky],
             [self._outname4, self._outname4_no_sky],
             [self._outname5, self._outname5_no_sky],
+            strict=False,
         ):
             # case 1: no mask + no nans = no mask
             xds = open_image(self._imname3, do_sky_coords=do_sky)
@@ -455,9 +730,9 @@ class TestCasaRoundtrip:
             write_image(xds, outname, out_format="casa")
             subdirs = glob(f"{outname}/*/")
             subdirs = [d[d.index("/") + 1 : -1] for d in subdirs]
-            assert subdirs == [
-                "logtable"
-            ], f"Unexpected directory (mask?) found. subdirs is {subdirs}"
+            assert subdirs == ["logtable"], (
+                f"Unexpected directory (mask?) found. subdirs is {subdirs}"
+            )
             # case 2a: no mask + nans = nan_mask
             xds[sky][0, 1, 1, 1, 1] = float("NaN")
             shutil.rmtree(outname)
@@ -538,16 +813,21 @@ class TestZarrRoundtrip:
     """Round-trip tests: CASA image → xarray → zarr → xarray → verify."""
 
     _imname: str = "casa_test_image.im"
-    _zarr_store: str = "out.zarr"
-    _zarr_beam_test: str = "beam_test.zarr"
+    _zarr_store: str = "out.img.zarr"
+    _zarr_block_test: str = "block_test.img.zarr"
+    _zarr_beam_test: str = "beam_test.img.zarr"
     _xds_from_casa_true: str = "casa_to_xds_true.zarr"
 
     @classmethod
     def setup_class(cls):
         download_image(cls._imname)
         cls._xds = open_image(cls._imname, {"frequency": 5})
-        cls._xds_true = download_and_open_image(cls._xds_from_casa_true)
-        write_image(cls._xds, cls._zarr_store, out_format="zarr", overwrite=True)
+        cls._xds_true = update_truth_attrs_to_schema(
+            download_and_open_image(cls._xds_from_casa_true)
+        )
+        cls._written = write_image(
+            cls._xds, cls._zarr_store, out_format="zarr", overwrite=True
+        )
         cls._zds = open_image(cls._zarr_store)
 
     @classmethod
@@ -555,7 +835,7 @@ class TestZarrRoundtrip:
         for f in [
             cls._imname,
             cls._zarr_store,
-            cls._zarr_store + "_2",
+            cls._zarr_block_test,
             cls._zarr_beam_test,
             cls._xds_from_casa_true,
         ]:
@@ -563,6 +843,13 @@ class TestZarrRoundtrip:
 
     def test_returns_xds(self):
         assert_xarray_datasets_equal(self._zds, self._xds_true)
+
+    def test_schema_version_is_written(self):
+        """The zarr store holds the schema version of the dataset."""
+        assert self._written == [self._zarr_store]
+        stored = zarr.open_group(self._zarr_store, mode="r").attrs
+        assert stored["schema_version"] == IMAGE_SCHEMA_VERSION
+        assert self._zds.attrs["schema_version"] == IMAGE_SCHEMA_VERSION
 
     def test_image_block(self):
         """Spatial block loaded from a zarr image matches the full-image slice."""
@@ -574,7 +861,7 @@ class TestZarrRoundtrip:
         xds_with_beam["BEAM_FIT_PARAMS"].attrs["units"] = "rad"
         assert_image_block_equal(
             xds_with_beam,
-            self._zarr_store + "_2",
+            self._zarr_block_test,
             selection={
                 "l": slice(2, 10),
                 "m": slice(3, 15),
@@ -599,9 +886,9 @@ class TestZarrRoundtrip:
         xds["BEAM_FIT_PARAMS"] = xdb
         write_image(xds, self._zarr_beam_test, "zarr")
         xds2 = open_image(self._zarr_beam_test)
-        assert np.allclose(
-            xds2.BEAM_FIT_PARAMS.values, xds.BEAM_FIT_PARAMS.values
-        ), "Incorrect beam values"
+        assert np.allclose(xds2.BEAM_FIT_PARAMS.values, xds.BEAM_FIT_PARAMS.values), (
+            "Incorrect beam values"
+        )
 
 
 # --------------------------------------------------------------------------- #
@@ -613,7 +900,7 @@ class TestWriteImageZarr:
     """Tests for ``write_image`` to zarr format with UV (aperture) images."""
 
     _uv_image: str = "complex_valued_uv.im"
-    _zarr_uv_store: str = "out_uv.zarr"
+    _zarr_uv_store: str = "out_uv.img.zarr"
 
     @classmethod
     def setup_class(cls):
@@ -654,8 +941,12 @@ class TestOpenImageFits:
         download_image(cls._infits)
         cls._fds = open_image(cls._infits, {"frequency": 5}, do_sky_coords=True)
         cls._fds_no_sky = open_image(cls._infits, {"frequency": 5}, do_sky_coords=False)
-        cls._xds_true = download_and_open_image(cls._xds_from_casa_true)
-        cls._xds_no_sky_true = download_and_open_image(cls._xds_from_no_sky_casa_true)
+        cls._xds_true = update_truth_attrs_to_schema(
+            download_and_open_image(cls._xds_from_casa_true)
+        )
+        cls._xds_no_sky_true = update_truth_attrs_to_schema(
+            download_and_open_image(cls._xds_from_no_sky_casa_true)
+        )
 
     @classmethod
     def teardown_class(cls):
@@ -701,6 +992,11 @@ class TestOpenImageFits:
         assert_xarray_datasets_equal(fds, true_xds)
         assert_xarray_datasets_equal(fds_no_sky, true_xds_no_sky)
 
+    def test_schema_version(self):
+        """FITS images open with the current image schema version."""
+        for xds in (self._fds, self._fds_no_sky):
+            assert xds.attrs["schema_version"] == IMAGE_SCHEMA_VERSION
+
     def test_multibeam(self):
         """Multibeam FITS image has correct per-plane beam parameters."""
         download_image(self._imname1)
@@ -714,7 +1010,7 @@ class TestOpenImageFits:
             for c in range(50):
                 for b in ["major", "minor", "pa"]:
                     bb = "positionangle" if b == "pa" else b
-                    expec_comp = expec[f"*{p*50+c}"][bb]
+                    expec_comp = expec[f"*{p * 50 + c}"][bb]
                     expec_comp = (
                         (expec_comp["value"] * u.Unit(expec_comp["unit"]))
                         .to("rad")
@@ -742,9 +1038,9 @@ class TestOpenImageFits:
         if expected_present:
             assert flag in fds.data_vars, f"{flag} should be in data_vars, but is not"
         else:
-            assert (
-                flag not in fds.data_vars
-            ), f"{flag} should not be in data_vars, but is"
+            assert flag not in fds.data_vars, (
+                f"{flag} should not be in data_vars, but is"
+            )
 
     def test_compressed_guard(self):
         """Reading a compressed FITS file raises RuntimeError."""
@@ -758,16 +1054,15 @@ class TestOpenImageFits:
             self._compressed_fits, overwrite=True
         )
         with fits.open(self._compressed_fits, do_not_scale_image_data=True) as hdulist:
-            assert isinstance(
-                hdulist[1], fits.CompImageHDU
-            ), "Expected CompImageHDU in HDU[1]"
+            assert isinstance(hdulist[1], fits.CompImageHDU), (
+                "Expected CompImageHDU in HDU[1]"
+            )
 
         with pytest.raises(RuntimeError) as exc_info:
             open_image(self._compressed_fits, {"frequency": 5})
 
         assert re.search(r"name=COMPRESSED_IMAGE", str(exc_info.value)), (
-            f"Expected error about COMPRESSED_IMAGE HDU, "
-            f"but got {str(exc_info.value)}"
+            f"Expected error about COMPRESSED_IMAGE HDU, but got {str(exc_info.value)}"
         )
 
     def test_bzero_guard(self):
@@ -776,9 +1071,9 @@ class TestOpenImageFits:
         assert os.path.exists(self._bzero), f"{self._bzero} was not written"
         with pytest.raises(RuntimeError) as exc_info:
             open_image(self._bzero)
-        assert re.search(
-            r"BSCALE/BZERO set", str(exc_info.value)
-        ), f"Expected error about BSCALE/BZERO, but got {str(exc_info.value)}"
+        assert re.search(r"BSCALE/BZERO set", str(exc_info.value)), (
+            f"Expected error about BSCALE/BZERO, but got {str(exc_info.value)}"
+        )
 
     def test_bscale_guard(self):
         """Reading a FITS file with BSCALE != 1 raises RuntimeError."""
@@ -786,9 +1081,9 @@ class TestOpenImageFits:
         assert os.path.exists(self._bscale), f"{self._bscale} was not written"
         with pytest.raises(RuntimeError) as exc_info:
             open_image(self._bscale)
-        assert re.search(
-            r"BSCALE/BZERO set", str(exc_info.value)
-        ), f"Expected error about BSCALE/BZERO, but got {str(exc_info.value)}"
+        assert re.search(r"BSCALE/BZERO set", str(exc_info.value)), (
+            f"Expected error about BSCALE/BZERO, but got {str(exc_info.value)}"
+        )
 
 
 # --------------------------------------------------------------------------- #
@@ -848,10 +1143,50 @@ class TestMakeEmptyImages:
 
     @pytest.mark.parametrize("case", MAKE_EMPTY_CASES, ids=lambda c: c["name"])
     def test_make_empty_image(self, case):
+        # open_image upgrades the truth stores, written by xradio 1.2.3, to
+        # the current schema attributes
         truth_xds = download_and_open_image(case["truth_xds"])
         assert_xarray_datasets_equal(
             self._generated_xds[case["name"]],
             truth_xds,
+        )
+
+    @pytest.mark.parametrize("case", MAKE_EMPTY_CASES, ids=lambda c: c["name"])
+    def test_schema_version(self, case):
+        """The factories make datasets of the current image schema version."""
+        xds = self._generated_xds[case["name"]]
+        assert xds.attrs["schema_version"] == IMAGE_SCHEMA_VERSION
+
+    @pytest.mark.parametrize("case", MAKE_EMPTY_CASES, ids=lambda c: c["name"])
+    def test_make_empty_image_leaves_no_unit_cycles(self, case):
+        """Building an empty image must not leave astropy units as cyclic garbage.
+
+        AGENT.md requires XRADIO objects to die by reference counting alone.
+        Converting a Quantity with a unit string (``_c.to("m/s")``) parses a
+        new CompositeUnit on every call, and astropy stores that unit in its
+        own ``_decomposed_cache``: a self-reference that only a garbage
+        collection frees. With gc disabled, nothing a factory call creates may
+        end up in ``gc.garbage`` as an astropy unit.
+        """
+        create_empty_test_image(case["factory"], case["do_sky_coords"])  # warm up
+        gc.collect()
+        gc.disable()
+        try:
+            for _ in range(3):
+                create_empty_test_image(case["factory"], case["do_sky_coords"])
+            gc.set_debug(gc.DEBUG_SAVEALL)
+            gc.collect()
+            units = sorted(
+                {str(obj) for obj in gc.garbage if isinstance(obj, u.UnitBase)}
+            )
+        finally:
+            gc.set_debug(0)
+            gc.garbage.clear()
+            gc.enable()
+        assert units == [], (
+            f"{case['factory'].__name__} left astropy units {units} in reference "
+            "cycles. Use Quantity.value when the unit is already right, or "
+            "convert to a module-level unit constant, not a new unit per call."
         )
 
 

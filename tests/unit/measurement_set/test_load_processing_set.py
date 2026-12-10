@@ -1,8 +1,11 @@
+import gc
+
+import numpy as np
 import pytest
 import xarray as xr
-from xradio.measurement_set.load_processing_set import ProcessingSetIterator
-from xradio.measurement_set import load_processing_set
 
+from xradio.measurement_set import load_processing_set
+from xradio.measurement_set.load_processing_set import ProcessingSetIterator
 from xradio.schema.check import check_datatree
 
 
@@ -20,9 +23,9 @@ class TestLoadProcessingSet:
         ps_xdt = load_processing_set(str(convert_measurement_set_to_processing_set))
         issues = check_datatree(ps_xdt)
         # The check_datatree function returns a SchemaIssues object, not a string
-        assert (
-            str(issues) == "No schema issues found"
-        ), f"Schema validation failed: {issues}"
+        assert str(issues) == "No schema issues found", (
+            f"Schema validation failed: {issues}"
+        )
 
     def test_basic_load(self, convert_measurement_set_to_processing_set):
         """Test basic loading of processing set without parameters"""
@@ -43,13 +46,15 @@ class TestLoadProcessingSet:
         ms_basename = "Antennae_North.cal.lsrk.split"
         expected_names = [f"{ms_basename}_{i}" for i in range(4)]  # 0 to 3
         ms_names = list(full_ps.children.keys())
-        assert len(ms_names) == len(
-            expected_names
-        ), "Number of measurement sets doesn't match"
-        for ms_name, expected_name in zip(sorted(ms_names), sorted(expected_names)):
-            assert (
-                ms_name == expected_name
-            ), f"Expected {expected_name} but got {ms_name}"
+        assert len(ms_names) == len(expected_names), (
+            "Number of measurement sets doesn't match"
+        )
+        for ms_name, expected_name in zip(
+            sorted(ms_names), sorted(expected_names), strict=False
+        ):
+            assert ms_name == expected_name, (
+                f"Expected {expected_name} but got {ms_name}"
+            )
 
         # Test loading with selection parameters
         sel_parms = {ms_name: {"time": slice(0, 10)}}
@@ -242,7 +247,7 @@ class TestProcessingSetIterator:
 
         second_item = next(iterator)
         assert isinstance(second_item, xr.DataTree)
-        assert set(first_item.ds.data_vars) == set(second_item.ds.data_vars)
+        assert set(first_item.dataset.data_vars) == set(second_item.dataset.data_vars)
         assert first_item.dims == second_item.dims
 
     def test_in_memory_true_reset_serves_from_cache(
@@ -266,7 +271,7 @@ class TestProcessingSetIterator:
         iterator.reset()
 
         # Second pass: objects should be the exact same instances from the cache
-        for ms_name, ms_xdt in zip(ms_names, iterator):
+        for ms_name, ms_xdt in zip(ms_names, iterator, strict=False):
             assert id(ms_xdt) == cached_ids[ms_name]
 
     def test_in_memory_false_reset_reloads_from_disk(
@@ -291,7 +296,96 @@ class TestProcessingSetIterator:
         assert id(first_item) != id(second_item)
         # But the data should be equivalent
         assert first_item.dims == second_item.dims
-        assert set(first_item.ds.data_vars) == set(second_item.ds.data_vars)
+        assert set(first_item.dataset.data_vars) == set(second_item.dataset.data_vars)
+
+
+def _write_small_processing_set(ps_store):
+    """Write a processing set of one MSv4 to ``ps_store``.
+
+    The MSv4 node has two sub-dataset children, like a converted MS, so a
+    temporary copy of it is kept alive only by its parent<->child cycle.
+    """
+    shape = (2, 3, 4, 2)  # time, baseline_id, frequency, polarization
+    dims = ("time", "baseline_id", "frequency", "polarization")
+    ms_xds = xr.Dataset(
+        {
+            "VISIBILITY": (dims, np.ones(shape, dtype=np.complex128)),
+            "WEIGHT": (dims, np.ones(shape)),
+            "FLAG": (dims, np.zeros(shape, dtype=bool)),
+        },
+        coords={
+            "time": [0.0, 1.0],
+            "baseline_id": [0, 1, 2],
+            "frequency": [1.0e9, 1.1e9, 1.2e9, 1.3e9],
+            "polarization": ["XX", "YY"],
+        },
+        attrs={
+            "type": "visibility",
+            "data_groups": {
+                "base": {
+                    "correlated_data": "VISIBILITY",
+                    "weight": "WEIGHT",
+                    "flag": "FLAG",
+                    "field_and_source": "field_and_source_base_xds",
+                    "description": "",
+                    "date": "",
+                }
+            },
+        },
+    )
+    ms_xdt = xr.DataTree(
+        dataset=ms_xds,
+        children={
+            "antenna_xds": xr.DataTree(
+                xr.Dataset({"ANTENNA_POSITION": ("antenna_name", [0.0, 1.0, 2.0])})
+            ),
+            "field_and_source_base_xds": xr.DataTree(
+                xr.Dataset({"FIELD_PHASE_CENTER": ("sky_dir_label", [0.0, 1.0])})
+            ),
+        },
+    )
+    ms_xdt.to_zarr(f"{ps_store}/ms_0", consolidated=False)
+
+
+@pytest.mark.parametrize(
+    ("ms_isel", "n_frequency"), [({"frequency": slice(1, 3)}, 2), ({}, 4)]
+)
+def test_load_processing_set_survives_gc_inside_accessor_call(
+    tmp_path, monkeypatch, ms_isel, n_frequency
+):
+    """load_processing_set must hold every tree it calls ``.xr_ms.sel`` on.
+
+    The ``xr_ms`` accessor keeps only a weak reference to its tree (AGENT.md,
+    accessor rule 2), so the tree must be bound to a name for the duration of
+    the call. A garbage collection can start inside the call at any time
+    (another thread's allocations suffice); running one at the entry of
+    ``sel`` makes that race deterministic. Covers both selection branches:
+    with an ``isel`` dict and with an empty one.
+    """
+    from xradio.measurement_set.measurement_set_xdt import MeasurementSetXdt
+
+    ps_store = str(tmp_path / "small.ps.zarr")
+    _write_small_processing_set(ps_store)
+
+    original_sel = MeasurementSetXdt.sel
+    calls = []
+
+    def sel_after_gc(self, *args, **kwargs):
+        calls.append(gc.collect())
+        return original_sel(self, *args, **kwargs)
+
+    monkeypatch.setattr(MeasurementSetXdt, "sel", sel_after_gc)
+    ps_xdt = load_processing_set(
+        ps_store,
+        sel_parms={"ms_0": ms_isel},
+        data_group_name="base",
+        load_sub_datasets=False,
+    )
+
+    assert len(calls) == 1
+    assert ps_xdt.attrs["type"] == "processing_set"
+    assert ps_xdt["ms_0"].sizes["frequency"] == n_frequency
+    assert set(ps_xdt["ms_0"].data_vars) == {"VISIBILITY", "WEIGHT", "FLAG"}
 
 
 if __name__ == "__main__":

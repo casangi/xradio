@@ -15,11 +15,13 @@ implementation differs in a number of critical ways:
   generating documentation generation using Sphinx
 """
 
-import xarray
-import inspect
-from . import dataclass, check, metamodel, typing
-import numpy
 import dataclasses
+import inspect
+
+import numpy
+import xarray
+
+from xradio.schema import check, dataclass, metamodel, typing
 
 
 def _guess_dtype(obj: typing.Any):
@@ -30,7 +32,9 @@ def _guess_dtype(obj: typing.Any):
 
 
 def _set_parameter(
-    val: typing.Any, args: dict, schema: typing.Union["AttrSchemaRef", "ArraySchemaRef"]
+    val: typing.Any,
+    args: dict,
+    schema: metamodel.AttrSchemaRef | metamodel.ArraySchemaRef,
 ):
     """
     Extract given entry from parameters - while taking care that the
@@ -135,16 +139,21 @@ def _dataarray_new(
         data = mapping.arguments["data"]
 
     # No dims specified? Select one matching the data dimensionality from
-    # the schema
+    # the schema: of several alternatives with that number of dimensions, the
+    # first one with the most dimensions among the coordinates given (e.g. u
+    # and v for the aperture plane alternative of a flag array)
     schema = dataclass.xarray_dataclass_to_array_schema(cls)
     data = _np_convert(data, schema)
-    for schema_dims in schema.dimensions:
-        if len(schema_dims) == len(data.shape):
-            dims = schema_dims
-            break
+    if dims is None:
+        given = set(coords) | {
+            name for name, value in mapping.arguments.items() if value is not None
+        }
+        candidates = [d for d in schema.dimensions if len(d) == len(data.shape)]
+        if candidates:
+            dims = max(candidates, key=lambda d: sum(1 for name in d if name in given))
 
     # If we are constructing from a data array / variable, take over attributes
-    if isinstance(data, (xarray.DataArray, xarray.Variable)):
+    if isinstance(data, xarray.DataArray | xarray.Variable):
         for attr, attr_val in data.attrs.items():
             # Explicit parameters take precedence though
             if attr not in attrs:
@@ -157,12 +166,19 @@ def _dataarray_new(
         )
 
         # Default to simple range of specified dtype if part of dimensions
-        # (that's roughly the behaviour of the xarray constructor as well)
-        if val is None and dims is not None:
+        # (that's roughly the behaviour of the xarray constructor as well).
+        # Coordinates that are not dimensions (e.g. optional non-dimension
+        # coordinates) or that have a non-numeric type (e.g. string labels
+        # such as polarization, which no range can fill) are not filled in,
+        # and the schema check below reports a missing required one (xarray
+        # presents a dimension without coordinate as an integer range, so for
+        # a string coordinate the issue is a dtype mismatch).
+        if val is None and dims is not None and coord.name in dims:
             dim_ix = dims.index(coord.name)
             if dim_ix is not None and dim_ix < len(data.shape):
                 dtype = coord.dtypes[0]
-                val = numpy.arange(data.shape[dim_ix], dtype=dtype)
+                if numpy.issubdtype(dtype, numpy.number):
+                    val = numpy.arange(data.shape[dim_ix], dtype=dtype)
 
         if val is not None:
             coords[coord.name] = val
@@ -268,7 +284,7 @@ def xarray_dataarray_schema(cls):
 
 
 def is_dataarray_schema(val: typing.Any):
-    return type(val) == type and hasattr(val, "__xradio_array_schema")
+    return type(val) is type and hasattr(val, "__xradio_array_schema")
 
 
 def _dataset_new(cls, *args, data_vars=None, coords=None, attrs=None, **kwargs):
@@ -416,14 +432,19 @@ def xarray_dataset_schema(cls):
     # Replace __new__
     cls.__new__ = _dataset_new
 
-    # Register type
-    check.register_dataset_type(schema)
+    # Register type. A subclass of another dataset schema inherits its
+    # "type" literal, so it is registered only if it declares "type" itself:
+    # otherwise it would take over the registration of its base.
+    if "type" in inspect.get_annotations(cls) or not any(
+        "__xradio_dataset_schema" in vars(base) for base in cls.__mro__[1:]
+    ):
+        check.register_dataset_type(schema)
 
     return cls
 
 
 def is_dataset_schema(val: typing.Any):
-    return type(val) == type and hasattr(val, "__xradio_dataset_schema")
+    return type(val) is type and hasattr(val, "__xradio_dataset_schema")
 
 
 def _dict_new(cls, *args, **kwargs):
@@ -469,4 +490,4 @@ def dict_schema(cls):
 
 
 def is_dict_schema(val: typing.Any):
-    return type(val) == type and hasattr(val, "__xradio_dict_schema")
+    return type(val) is type and hasattr(val, "__xradio_dict_schema")

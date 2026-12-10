@@ -6,18 +6,34 @@ xradio.testing.
 All functions that depend on casacore have been moved to this module.
 """
 
-from contextlib import contextmanager
 import datetime
 import itertools
+from collections.abc import Generator, Iterable
+from contextlib import contextmanager
 from pathlib import Path
-from typing import Generator, Tuple, Dict, Any, Optional, Iterable
+from typing import Any
 
 import numpy as np
 
-import casacore.tables as tables
-from casacore.tables import default_ms, default_ms_subtable
-from casacore.tables.tableutil import makedminfo, maketabdesc
-from casacore.tables.msutil import complete_ms_desc, makearrcoldesc, required_ms_desc
+from xradio._utils._casacore.backend import (
+    complete_ms_desc,
+    default_ms,
+    default_ms_subtable,
+    makearrcoldesc,
+    makedminfo,
+    maketabdesc,
+    required_ms_desc,
+    tables,
+)
+
+# Start of the MAIN table TIME column of the generated test MSs, in casacore
+# time (seconds since MJD 0, 1858-11-17). Also used as the TIME of the rows of
+# the GAIN_CURVE and PHASE_CAL subtables.
+_CASACORE_TO_DATETIME_CORRECTION = 3_506_716_800.0
+TEST_MS_START_TIME = (
+    datetime.datetime(2025, 5, 1, 1, 1, tzinfo=datetime.UTC).timestamp()
+    + _CASACORE_TO_DATETIME_CORRECTION
+)
 
 # 2 observations, 2 fields, 2 states
 # 2 SPWs, 4 polarizations
@@ -215,12 +231,12 @@ def _gen_test_ms_impl(
 def gen_test_ms(
     msname: str,
     *,
-    descr: Optional[Dict[str, Any]] = None,
+    descr: dict[str, Any] | None = None,
     opt_tables: bool = True,
     vlbi_tables: bool = True,
     required_only: bool = True,
     misbehave: bool = False,
-) -> Tuple[str, Dict[str, Any]]:
+) -> tuple[str, dict[str, Any]]:
     """
     Generate an MS on disk and return both the path and the generated description.
 
@@ -245,7 +261,7 @@ def gen_minimal_ms(
     misbehave: bool = False,
     include_optional_tables: bool = True,
     include_vlbi_tables: bool = True,
-) -> Tuple[str, Dict[str, Any]]:
+) -> tuple[str, dict[str, Any]]:
     """
     Generate a minimal MSv2 dataset with sensible defaults used across tests/benchmarks.
     """
@@ -280,7 +296,7 @@ def make_ms_empty(name: str, descr: dict = None, complete: bool = False):
     else:
         tabdesc = required_ms_desc("MAIN")
 
-    datacoldesc = tables.makearrcoldesc(
+    datacoldesc = makearrcoldesc(
         "DATA",
         0.1 + 0.1j,
         valuetype="complex",
@@ -290,9 +306,9 @@ def make_ms_empty(name: str, descr: dict = None, complete: bool = False):
         comment="The data column",
     )
     del datacoldesc["desc"]["shape"]
-    tabdesc.update(tables.maketabdesc(datacoldesc))
+    tabdesc.update(maketabdesc(datacoldesc))
 
-    weightspeccoldesc = tables.makearrcoldesc(
+    weightspeccoldesc = makearrcoldesc(
         "WEIGHT_SPECTRUM",
         1.0,
         valuetype="float",
@@ -302,9 +318,9 @@ def make_ms_empty(name: str, descr: dict = None, complete: bool = False):
         comment="Weight for each data point",
     )
     del weightspeccoldesc["desc"]["shape"]
-    tabdesc.update(tables.maketabdesc(weightspeccoldesc))
+    tabdesc.update(maketabdesc(weightspeccoldesc))
 
-    vis = tables.default_ms(name, tabdesc=tabdesc, dminfo=makedminfo(tabdesc))
+    vis = default_ms(name, tabdesc=tabdesc, dminfo=makedminfo(tabdesc))
     assert vis.nrows() == 0
 
 
@@ -387,7 +403,7 @@ def gen_main_table(
         ms_data_man_info = makedminfo(ms_desc, dmgroups_spec)
 
     if "STATE" not in descr:
-        vis = tables.default_ms(mspath, tabdesc=ms_desc, dminfo=makedminfo(ms_desc))
+        vis = default_ms(mspath, tabdesc=ms_desc, dminfo=makedminfo(ms_desc))
         assert vis.nrows() == 0
         return
     # else:
@@ -433,14 +449,7 @@ def gen_main_table(
         # Make Ids
 
         # TIME
-        CASACORE_TO_DATETIME_CORRECTION = 3_506_716_800.0
-        start = (
-            datetime.datetime(
-                2025, 5, 1, 1, 1, tzinfo=datetime.timezone.utc
-            ).timestamp()
-            + CASACORE_TO_DATETIME_CORRECTION
-        )
-        time_col = np.arange(nrows) + start
+        time_col = np.arange(nrows) + TEST_MS_START_TIME
         msv2.putcol("TIME", time_col)
 
         # (TIME_EXTRA_PREC): nothing for now
@@ -451,7 +460,7 @@ def gen_main_table(
         # combinations without repetitions: baselines as list of tuples
         ants = np.arange(nants)
         baselines = list(itertools.combinations(ants, 2))
-        ant1_ant2 = list(zip(*baselines))
+        ant1_ant2 = list(zip(*baselines, strict=False))
 
         # TODO: needs fixes for rounding
         _reps = np.tile(ant1_ant2[0], int(nrows / len(baselines)))
@@ -561,8 +570,8 @@ def gen_subt_ddi(mspath: str, spws_descr: dict, pol_setup_descr: dict):
         ddis = list(
             itertools.product(list(spws_descr.values()), pol_setup_descr.values())
         )
-        spw_ids = list(zip(*ddis))[0]
-        pol_ids = list(zip(*ddis))[1]
+        spw_ids = list(zip(*ddis, strict=False))[0]
+        pol_ids = list(zip(*ddis, strict=False))[1]
         ddi_tbl.putcol("SPECTRAL_WINDOW_ID", spw_ids)
         ddi_tbl.putcol("POLARIZATION_ID", pol_ids)
         ddi_tbl.putcol("FLAG_ROW", np.broadcast_to(False, nrows))
@@ -605,7 +614,7 @@ def gen_subt_spw(mspath: str, spw_descr: dict, nchans: int, misbehave=False):
                     spw_tbl.removecolkeyword("CHAN_WIDTH", "QuantumUnits")
                 # or alternatively
                 # spw_tbl.putcol("CHAN_WIDTH", np.full((1, nchans), 20000.0), startrow=spw, nrow=1)
-            spw_tbl.putcell("CHAN_FREQ", spw, np.full(nchans, 10e0))
+            spw_tbl.putcell("CHAN_FREQ", spw, 10e0 + np.arange(nchans))
             spw_tbl.putcell("EFFECTIVE_BW", spw, widths)
             spw_tbl.putcell("TOTAL_BANDWIDTH", spw, sum(widths))
             spw_tbl.putcell("RESOLUTION", spw, widths)
@@ -881,7 +890,6 @@ def gen_subt_ephem(mspath: str, misbehave=False):
     with tables.table(
         str(ephem0_path), tabledesc=tabdesc, nrow=1, readonly=False, ack=False
     ) as tbl:
-
         if misbehave:
             del tabdesc["RA"]["keywords"]
             del keywords["posrefsys"]
@@ -944,7 +952,7 @@ def open_opt_subtable(
     Generator[tables.table, None, None]
         context for an optional subtable created as per MSv2 specs
     """
-    subt_desc = tables.complete_ms_desc(tbl_name)
+    subt_desc = complete_ms_desc(tbl_name)
     # table = tables.table(mspath + "/" + tbl_name, tabledesc=subt_desc,
     #                dminfo=makedminfo(subt_desc), ack=False, readonly=False)
     table = default_ms_subtable(tbl_name, mspath + "/" + tbl_name, subt_desc)
@@ -1556,7 +1564,7 @@ def gen_subt_gain_curve(mspath: str, ant_descr: dict):
             "keywords": {},
         },
         "TIME": {
-            "valueType": "int",
+            "valueType": "double",
             "dataManagerType": "StandardStMan",
             "dataManagerGroup": "StandardStMan",
             "option": 0,
@@ -1567,7 +1575,7 @@ def gen_subt_gain_curve(mspath: str, ant_descr: dict):
             },
         },
         "INTERVAL": {
-            "valueType": "int",
+            "valueType": "double",
             "dataManagerType": "StandardStMan",
             "dataManagerGroup": "StandardStMan",
             "option": 0,
@@ -1630,8 +1638,8 @@ def gen_subt_gain_curve(mspath: str, ant_descr: dict):
         tbl.putcol("ANTENNA_ID", np.arange(0, nants))
         tbl.putcol("FEED_ID", np.repeat(0, nants))
         tbl.putcol("SPECTRAL_WINDOW_ID", np.repeat(0, nants))
-        tbl.putcol("TIME", np.repeat(1e12, nants))
-        tbl.putcol("INTERVAL", np.repeat(2, nants))
+        tbl.putcol("TIME", np.repeat(TEST_MS_START_TIME, nants))
+        tbl.putcol("INTERVAL", np.repeat(2.0, nants))
         tbl.putcol("TYPE", np.repeat("(”POWER(EL)", nants))
         tbl.putcol("NUM_POLY", np.repeat(num_poly, nants))
         tbl.putcol("GAIN", np.broadcast_to(0.85, (nants, nreceptors, num_poly)))
@@ -1680,7 +1688,7 @@ def gen_subt_phase_cal(mspath: str, ant_descr: dict):
             "keywords": {},
         },
         "TIME": {
-            "valueType": "int",
+            "valueType": "double",
             "dataManagerType": "StandardStMan",
             "dataManagerGroup": "StandardStMan",
             "option": 0,
@@ -1691,7 +1699,7 @@ def gen_subt_phase_cal(mspath: str, ant_descr: dict):
             },
         },
         "INTERVAL": {
-            "valueType": "int",
+            "valueType": "double",
             "dataManagerType": "StandardStMan",
             "dataManagerGroup": "StandardStMan",
             "option": 0,
@@ -1760,8 +1768,8 @@ def gen_subt_phase_cal(mspath: str, ant_descr: dict):
         tbl.putcol("ANTENNA_ID", np.arange(0, nants))
         tbl.putcol("FEED_ID", np.repeat(0, nants))
         tbl.putcol("SPECTRAL_WINDOW_ID", np.repeat(0, nants))
-        tbl.putcol("TIME", np.repeat(1e12, nants))
-        tbl.putcol("INTERVAL", np.repeat(2, nants))
+        tbl.putcol("TIME", np.repeat(TEST_MS_START_TIME, nants))
+        tbl.putcol("INTERVAL", np.repeat(2.0, nants))
         tbl.putcol("NUM_TONES", np.repeat(ntones, nants))
         tbl.putcol(
             "TONE_FREQUENCY", np.broadcast_to(1.234e9, (nants, ntones, nreceptors))
@@ -1780,7 +1788,7 @@ def build_processing_set_from_msv2(
     in_file: str | Path,
     out_file: str | Path,
     *,
-    partition_scheme: Optional[Iterable[dict]] = None,
+    partition_scheme: Iterable[dict] | None = None,
     persistence_mode: str = "w",
     parallel_mode: str = "partition",
     **convert_kwargs: Any,
@@ -1806,7 +1814,7 @@ def build_msv4_partition(
     out_root: str | Path,
     *,
     msv4_id: str = "msv4id",
-    partition_kwargs: Optional[Dict[str, Any]] = None,
+    partition_kwargs: dict[str, Any] | None = None,
     use_table_iter: bool = False,
     persistence_mode: str = "w",
 ) -> Path:
@@ -1834,7 +1842,7 @@ def build_minimal_msv4_xdt(
     *,
     out_root: str | Path | None = None,
     msv4_id: str = "msv4id",
-    partition_kwargs: Optional[Dict[str, Any]] = None,
+    partition_kwargs: dict[str, Any] | None = None,
     use_table_iter: bool = False,
     persistence_mode: str = "w",
 ) -> Path:

@@ -1,20 +1,61 @@
-from typing import get_type_hints, get_args
-from .typing import get_dims, get_types, get_role, Role, get_annotated, is_optional
-
-import typing
-import inspect
 import ast
 import dataclasses
-import numpy
+import inspect
 import itertools
 import textwrap
+import typing
+import warnings
+from typing import get_args, get_type_hints
 
-from xradio.schema.metamodel import *
+import numpy
+
+from xradio.schema.metamodel import (
+    ArraySchema,
+    ArraySchemaRef,
+    AttrSchemaRef,
+    DatasetSchema,
+    DictSchema,
+    ValueSchema,
+)
+from xradio.schema.typing import (
+    Role,
+    get_annotated,
+    get_dims,
+    get_role,
+    get_types,
+    is_optional,
+)
 
 
 def extract_field_docstrings(klass):
     """
-    Extracts docstrings of all fields from a class
+    Extracts docstrings of all fields from a class, including the fields it
+    inherits from schema base classes
+
+    The class and its dataclass bases are visited in reverse method
+    resolution order, so a docstring in a derived class takes precedence. A
+    field that a class redeclares without a docstring keeps the docstring of
+    its base class.
+
+    :param klass: Class to extract docstrings from
+    :returns: Dictionary of attributes to clean docstrings
+    """
+
+    docstrings = {}
+    for cls in reversed(klass.__mro__):
+        # Only classes processed by dataclasses contribute fields (the same
+        # rule that dataclasses.fields() follows)
+        if cls is not klass and "__dataclass_fields__" not in vars(cls):
+            continue
+        for name, docstring in _extract_own_field_docstrings(cls).items():
+            if docstring is not None or name not in docstrings:
+                docstrings[name] = docstring
+    return docstrings
+
+
+def _extract_own_field_docstrings(klass):
+    """
+    Extracts docstrings of the fields declared in the body of a class
 
     :param klass: Class to extract docstrings from
     :returns: Dictionary of attributes to clean docstrings
@@ -29,10 +70,10 @@ def extract_field_docstrings(klass):
 
     # Expect module containing a class definition
     if not isinstance(module, ast.Module) or len(module.body) != 1:
-        raise valueError(f"Expected parser to generate ast.Module, got {module}!")
+        raise ValueError(f"Expected parser to generate ast.Module, got {module}!")
     cls = module.body[0]
     if not isinstance(cls, ast.ClassDef):
-        raise valueError(f"Expected a class definition, got {ast.dump(cls)}!")
+        raise ValueError(f"Expected a class definition, got {ast.dump(cls)}!")
 
     # Go through body, collect dostrings
     docstrings = {}
@@ -40,12 +81,16 @@ def extract_field_docstrings(klass):
         # Handle both annotated and unannotated case
         if isinstance(assign, ast.AnnAssign):
             if not isinstance(assign.target, ast.Name):
-                warnings.warn(f"Expected name in assignment {ast.dump(assign)}!")
+                warnings.warn(
+                    f"Expected name in assignment {ast.dump(assign)}!", stacklevel=2
+                )
                 continue
             names = [assign.target.id]
         elif isinstance(assign, ast.Assign):
             if not all(isinstance(name, ast.Name) for name in assign.targets):
-                warnings.warn(f"Expected names in assignment {ast.dump(assign)}!")
+                warnings.warn(
+                    f"Expected names in assignment {ast.dump(assign)}!", stacklevel=2
+                )
                 continue
             names = [name.id for name in assign.targets]
         else:
@@ -87,6 +132,51 @@ def _check_invalid_dims(
     return valid_dims
 
 
+def _check_alternatives(
+    schemas: list[ArraySchema], klass_name: str, field_name: str
+) -> None:
+    """
+    Check that the type attribute can select one of alternative array schemas
+
+    Each schema must have a ``type`` attribute. Each fixes it to literal
+    values, which no other schema allows, except at most one, which may
+    leave it free (a plain string) and so takes every other value.
+
+    :param schemas: Alternative array schemas of a field
+    :param klass_name: Name of the class with the field
+    :param field_name: Name of the field
+    :raises ValueError: If the type attribute cannot tell the schemas apart
+    """
+
+    seen = {}
+    free = None
+    for schema in schemas:
+        type_attrs = [attr for attr in schema.attributes if attr.name == "type"]
+        if not type_attrs:
+            raise ValueError(
+                f"In '{klass_name}', field '{field_name}': alternative array "
+                f"schema {schema.schema_name} has no 'type' attribute!"
+            )
+        literals = type_attrs[0].literal
+        if not literals:
+            if free is not None:
+                raise ValueError(
+                    f"In '{klass_name}', field '{field_name}': alternative array "
+                    f"schemas {free} and {schema.schema_name} both leave the "
+                    "'type' attribute free!"
+                )
+            free = schema.schema_name
+            continue
+        for literal in literals:
+            if literal in seen:
+                raise ValueError(
+                    f"In '{klass_name}', field '{field_name}': alternative array "
+                    f"schemas {seen[literal]} and {schema.schema_name} both "
+                    f"allow type '{literal}'!"
+                )
+            seen[literal] = schema.schema_name
+
+
 def value_schema(ann: typing.Any, klass_name: str, field_name: str) -> "ValueSchema":
     """
     Take attribute type annotation and convert into type name and
@@ -104,7 +194,6 @@ def value_schema(ann: typing.Any, klass_name: str, field_name: str) -> "ValueSch
 
     # Optional?
     if is_optional(ann):
-
         # Optional is actually represented as a union... Construct
         # same union type without the "None" type.
         typs = [typ for typ in get_args(ann) if typ is not None.__class__]
@@ -123,13 +212,16 @@ def value_schema(ann: typing.Any, klass_name: str, field_name: str) -> "ValueSch
 
     # Is a type?
     if isinstance(ann, type):
-        # Array type?
+        # Array type? Look the schema up per class, as check_array does: a
+        # subclass that is not decorated itself inherits its base's attribute
         if hasattr(ann, "__xradio_array_schema"):
-            return ValueSchema("dataarray", array_schema=ann.__xradio_array_schema)
+            return ValueSchema(
+                "dataarray", array_schema=xarray_dataclass_to_array_schema(ann)
+            )
 
         # Dictionary type?
         if hasattr(ann, "__xradio_dict_schema"):
-            return ValueSchema("dict", dict_schema=ann.__xradio_dict_schema)
+            return ValueSchema("dict", dict_schema=xarray_dataclass_to_dict_schema(ann))
 
         # Check that it is an allowable type
         if ann not in [bool, str, int, float, bool]:
@@ -140,17 +232,37 @@ def value_schema(ann: typing.Any, klass_name: str, field_name: str) -> "ValueSch
         return ValueSchema(ann.__name__)
 
     # Is a list
-    if typing.get_origin(ann) in [typing.List, list]:
+    if typing.get_origin(ann) in [list, list]:
         args = typing.get_args(ann)
 
-        # Must be a string list
-        if args != (str,):
-            raise ValueError(
-                f"In '{klass_name}', field '{field_name}' has"
-                f" annotation {ann}, but only str, int, float, list[str] or Literal allowed!"
+        # Must be a list of strings, a list of floats, a list of lists of
+        # floats (e.g. a transformation matrix) or a list of dictionaries
+        # (each conforming to a dictionary schema, looked up per class as for
+        # a dictionary type)
+        if args == (str,):
+            return ValueSchema("list[str]")
+        if args == (float,):
+            return ValueSchema("list[float]")
+        if (
+            len(args) == 1
+            and typing.get_origin(args[0]) is list
+            and typing.get_args(args[0]) == (float,)
+        ):
+            return ValueSchema("list[list[float]]")
+        if (
+            len(args) == 1
+            and isinstance(args[0], type)
+            and hasattr(args[0], "__xradio_dict_schema")
+        ):
+            return ValueSchema(
+                "list[dict]", dict_schema=xarray_dataclass_to_dict_schema(args[0])
             )
 
-        return ValueSchema("list[str]")
+        raise ValueError(
+            f"In '{klass_name}', field '{field_name}' has"
+            f" annotation {ann}, but only str, int, float, list[str], list[float],"
+            f" list[list[float]], a list of a dictionary schema or Literal allowed!"
+        )
 
     # Is a literal?
     if typing.get_origin(ann) is typing.Literal:
@@ -262,8 +374,8 @@ def extract_xarray_dataclass(klass, allow_undefined_coords: bool = False):
             except TypeError as e:
                 raise ValueError(
                     f"Could not get annotation in '{klass.__name__}' field '{field.name}': {e}"
-                )
-            vschema = value_schema(get_annotated(typ), klass.__name__, field.name)
+                ) from e
+            vschema = value_schema(ann, klass.__name__, field.name)
             if is_optional(typ):
                 vschema.optional = True
 
@@ -293,7 +405,8 @@ def extract_xarray_dataclass(klass, allow_undefined_coords: bool = False):
                 f"to be annotated with either Coord, Data or Attr!"
             )
 
-        # Defined using a dataclass, i.e. Coordof/Dataof?
+        # Defined using a dataclass, i.e. Coordof/Dataof? Dataof[A | B] gives
+        # alternative array schemas, which the type attribute selects
         dataclass = typing.get_args(get_annotated(typ))[0]
         if dataclasses.is_dataclass(dataclass):
             # Recursively get array schema for data class
@@ -308,12 +421,29 @@ def extract_xarray_dataclass(klass, allow_undefined_coords: bool = False):
                 arr_schema_fields["dimensions"], field.name
             )
 
+            alternatives = [
+                dataclasses.replace(
+                    xarray_dataclass_to_array_schema(alternative),
+                    dimensions=check_invalid_dims(
+                        xarray_dataclass_to_array_schema(alternative).dimensions,
+                        field.name,
+                    ),
+                )
+                for alternative in typing.get_args(get_annotated(typ))[1:]
+                if dataclasses.is_dataclass(alternative)
+            ]
+            if alternatives:
+                _check_alternatives(
+                    [arr_schema, *alternatives], klass.__name__, field.name
+                )
+
             # Repackage as reference
             schema_ref = ArraySchemaRef(
                 name=field.name,
                 optional=is_optional(typ),
                 default=None if field.default is dataclasses.MISSING else field.default,
                 docstring=field_docstrings.get(field.name),
+                alternatives=alternatives or None,
                 **arr_schema_fields,
             )
 
@@ -394,8 +524,9 @@ def xarray_dataclass_to_array_schema(klass):
     refer to using CoordOf or DataOf
     """
 
-    # Cached?
-    if hasattr(klass, "__xradio_array_schema"):
+    # Cached? Only a schema made for this very class counts: one inherited
+    # from a schema base class describes the base
+    if "__xradio_array_schema" in vars(klass):
         return klass.__xradio_array_schema
 
     # Extract from data class
@@ -427,7 +558,7 @@ def xarray_dataclass_to_array_schema(klass):
         dtypes=[numpy.dtype(dt).str for dt in data_vars[0].dtypes],
         coordinates=coordinates,
         attributes=attributes,
-        class_docstring=inspect.cleandoc(klass.__doc__),
+        class_docstring=inspect.getdoc(klass),
         data_docstring=data_vars[0].docstring,
     )
     klass.__xradio_array_schema = schema
@@ -442,8 +573,9 @@ def xarray_dataclass_to_dataset_schema(klass):
     refer to using CoordOf or DataOf
     """
 
-    # Cached?
-    if hasattr(klass, "__xradio_dataset_schema"):
+    # Cached? Only a schema made for this very class counts: one inherited
+    # from a schema base class describes the base
+    if "__xradio_dataset_schema" in vars(klass):
         return klass.__xradio_dataset_schema
 
     # Extract from data class
@@ -454,7 +586,7 @@ def xarray_dataclass_to_dataset_schema(klass):
     all_dvars = coordinates + data_vars
     all_dimensions = dict()
     for dvar in all_dvars:
-        for dims in dvar.dimensions:
+        for dims in dvar.all_dimensions():
             all_dimensions.update(dict.fromkeys(dims))
 
     # Identify dimensions that are always required, because it is mentioned in
@@ -464,31 +596,24 @@ def xarray_dataclass_to_dataset_schema(klass):
         if not dvar.optional:
             req_dimensions |= dvar.required_dimensions()
 
-    # Build powerset of all options
-    # (Theoretically we could try to be fancy here and filter out options
-    #  that "make no sense". E.g. if there are some dimensions A and B
-    #  that are always used together, but never appear individually,
-    #  we should not list A and B separately as options. The test would
-    #  be to check whether for every dimensionality option there exists
-    #  a mapping of data variables to allowed dimensions [possibly empty
-    #  if the data variable is optional], such that the superset of all
-    #  dimensions matches. Likely overkill for now.)
-    opt_dimensions = all_dimensions.keys() - req_dimensions
-    dimensions = [req_dimensions]
-    for dim in opt_dimensions:
-        dimensions += [dims | set([dim]) for dims in dimensions]
-
-    # Reorder consistently / convert to lists
-    dimensions = [[dim for dim in all_dimensions if dim in dims] for dims in dimensions]
+    # A dataset has the required dimensions, and may have any combination of
+    # the others (instead of listing every combination, which grows as 2^n).
+    # Both follow declaration order, so that the JSON export is deterministic
+    # (a set here would make it depend on per-process string hashing)
+    dimensions = [[dim for dim in all_dimensions if dim in req_dimensions]]
+    optional_dimensions = [dim for dim in all_dimensions if dim not in req_dimensions]
 
     # Make class
     schema = DatasetSchema(
         schema_name=f"{klass.__module__}.{klass.__qualname__}",
         dimensions=dimensions,
+        # None rather than an empty list when there are none, so that the
+        # JSON export omits the field (it omits values that are the default)
+        optional_dimensions=optional_dimensions or None,
         coordinates=coordinates,
         data_vars=data_vars,
         attributes=attributes,
-        class_docstring=inspect.cleandoc(klass.__doc__),
+        class_docstring=inspect.getdoc(klass),
     )
     klass.__xradio_dataset_schema = schema
     return schema
@@ -501,8 +626,9 @@ def xarray_dataclass_to_dict_schema(klass):
     This should work on any class annotated with :py:func:`~xradio.schema.bases.dict_schema`
     """
 
-    # Cached?
-    if hasattr(klass, "__xradio_dict_schema"):
+    # Cached? Only a schema made for this very class counts: one inherited
+    # from a schema base class describes the base
+    if "__xradio_dict_schema" in vars(klass):
         return klass.__xradio_dict_schema
 
     # Get docstrings and type hints
@@ -529,7 +655,7 @@ def xarray_dataclass_to_dict_schema(klass):
     schema = DictSchema(
         schema_name=f"{klass.__module__}.{klass.__qualname__}",
         attributes=attributes,
-        class_docstring=inspect.cleandoc(klass.__doc__),
+        class_docstring=inspect.getdoc(klass),
     )
     klass.__xradio_dict_schema = schema
     return schema

@@ -1,8 +1,8 @@
 """Contains optimised functions to be used within other modules."""
 
 import numpy as np
-import xarray as xr
 import pandas as pd
+import xarray as xr
 
 
 def cast_to_str(x):
@@ -44,7 +44,9 @@ def get_pad_value(col_dtype: np.dtype) -> object:
         return complex(np.nan, np.nan)
     elif np.issubdtype(col_dtype, np.bool_):
         return False
-    elif np.issubdtype(col_dtype, str):
+    elif np.issubdtype(col_dtype, str) or isinstance(
+        col_dtype, getattr(np.dtypes, "StringDType", ())
+    ):
         return ""
     else:
         raise RuntimeError(
@@ -67,7 +69,7 @@ def to_python_type(x):
         return x.item()
     elif isinstance(x, np.ndarray):
         return x.tolist()
-    elif isinstance(x, (list, tuple)):
+    elif isinstance(x, list | tuple):
         return type(x)(to_python_type(v) for v in x)
     elif isinstance(x, dict):
         return {k: to_python_type(v) for k, v in x.items()}
@@ -113,12 +115,53 @@ def check_if_consistent(
     _type_
         _description_
     """
+    if array.size == 0:
+        return array
+
     if array.ndim == 0:
         return array.item()
 
     array_unique = unique_1d(array)
-    assert len(array_unique) == 1, array_name + " is not consistent." + err_msg
+    if len(array_unique) != 1:
+        raise RuntimeError(
+            f"{array_name} is not consistent, {err_msg=}.\n{len(array)=}, {len(array_unique)=}, {array_unique=}"
+        )
+
     return array_unique[0]
+
+
+class NonMonotonicAxisError(ValueError):
+    """An axis that must increase neither increases nor decreases."""
+
+
+def is_decreasing(values: np.ndarray, message: str) -> bool:
+    """
+    Whether an axis that must increase is decreasing, which a reader can
+    reverse.
+
+    Parameters
+    ----------
+    values : np.ndarray
+        Values of the axis.
+    message : str
+        Message of the error for any other order.
+
+    Returns
+    -------
+    bool
+        True if every step is negative, False if every step is positive.
+
+    Raises
+    ------
+    NonMonotonicAxisError
+        If the axis does neither, which includes repeated values.
+    """
+    steps = np.diff(values)
+    if np.all(steps > 0):
+        return False
+    if np.all(steps < 0):
+        return True
+    raise NonMonotonicAxisError(message)
 
 
 def unique_1d(array: np.ndarray) -> np.ndarray:

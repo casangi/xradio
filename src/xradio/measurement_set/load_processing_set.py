@@ -1,15 +1,17 @@
 import os
-from typing import Dict, Union
-import xarray as xr
 import time
+
+import xarray as xr
+
+from xradio.schema.check import is_extension_type
 
 
 def load_processing_set(
     ps_store: str,
     sel_parms: dict = None,
     data_group_name: str = None,
-    include_variables: Union[list, None] = None,
-    drop_variables: Union[list, None] = None,
+    include_variables: list | None = None,
+    drop_variables: list | None = None,
     load_sub_datasets: bool = True,
 ) -> xr.DataTree:
     """Loads a processing set into memory.
@@ -46,9 +48,11 @@ def load_processing_set(
     xarray.DataTree
         In memory representation of processing set using xr.DataTree.
     """
-    from xradio._utils.zarr.common import _get_file_system_and_items
-    import s3fs
     import posixpath
+
+    import s3fs
+
+    from xradio._utils.zarr.common import _get_file_system_and_items
 
     file_system, ms_store_list = _get_file_system_and_items(ps_store)
 
@@ -61,34 +65,27 @@ def load_processing_set(
             if isinstance(file_system, s3fs.core.S3FileSystem):
                 ms_store = s3fs.S3Map(root=ms_store, s3=file_system, check=False)
 
+            # Each tree is bound to a local before its accessor is used, which
+            # keeps the steps readable. (xr_ms is a non-cached accessor that
+            # holds its tree strongly, so chained calls on a temporary tree
+            # would also work; see AGENT.md, Writing xarray Accessors.)
+            ms_xdt = xr.open_datatree(
+                ms_store,
+                engine="zarr",
+                drop_variables=drop_variables,
+                cache=False,
+                chunks=None,
+                consolidated=False,
+            )
             if ms_xds_isel:
-                ms_xdt = (
-                    xr.open_datatree(
-                        ms_store,
-                        engine="zarr",
-                        drop_variables=drop_variables,
-                        cache=False,
-                        chunks=None,
-                        consolidated=False,
-                    )
-                    .isel(ms_xds_isel)
-                    .xr_ms.sel(data_group_name=data_group_name)
-                )
-            else:
-                ms_xdt = xr.open_datatree(
-                    ms_store,
-                    engine="zarr",
-                    drop_variables=drop_variables,
-                    cache=False,
-                    chunks=None,
-                    consolidated=False,
-                ).xr_ms.sel(data_group_name=data_group_name)
+                ms_xdt = ms_xdt.isel(ms_xds_isel)
+            ms_xdt = ms_xdt.xr_ms.sel(data_group_name=data_group_name)
 
             if include_variables is not None:
                 vars_to_drop = [
-                    v for v in ms_xdt.ds.data_vars if v not in include_variables
+                    v for v in ms_xdt.dataset.data_vars if v not in include_variables
                 ]
-                ms_xdt.ds = ms_xdt.ds.drop_vars(vars_to_drop)
+                ms_xdt.dataset = ms_xdt.dataset.drop_vars(vars_to_drop)
 
             ps_xdt[ms_name] = ms_xdt
 
@@ -104,17 +101,20 @@ def load_processing_set(
 
         if (include_variables is not None) or data_group_name:
             for ms_name, ms_xdt in ps_xdt.items():
-
+                if is_extension_type(ms_xdt.attrs.get("type")):
+                    continue
                 ms_xdt = ms_xdt.xr_ms.sel(data_group_name=data_group_name)
 
                 if include_variables is not None:
-                    for data_vars in ms_xdt.ds.data_vars:
+                    for data_vars in ms_xdt.dataset.data_vars:
                         if data_vars not in include_variables:
-                            ms_xdt.ds = ms_xdt.ds.drop_vars(data_vars)
+                            ms_xdt.dataset = ms_xdt.dataset.drop_vars(data_vars)
                 ps_xdt[ms_name] = ms_xdt
 
     if not load_sub_datasets:
         for ms_xdt in ps_xdt.children.values():
+            if is_extension_type(ms_xdt.attrs.get("type")):
+                continue
             ms_xdt_names = list(ms_xdt.keys())
             for sub_xds_name in ms_xdt_names:
                 if "xds" in sub_xds_name:
@@ -130,10 +130,10 @@ class ProcessingSetIterator:
         self,
         sel_parms: dict,
         input_data_store: str,
-        input_data: Union[Dict, xr.DataTree, None] = None,
+        input_data: dict | xr.DataTree | None = None,
         data_group_name: str = None,
-        include_variables: Union[list, None] = None,
-        drop_variables: Union[list, None] = None,
+        include_variables: list | None = None,
+        drop_variables: list | None = None,
         load_sub_datasets: bool = True,
         in_memory: bool = False,
     ):
@@ -180,9 +180,9 @@ class ProcessingSetIterator:
         self.in_memory = in_memory
         self._ms_name_list = list(sel_parms.keys())
         self._index = 0
-        self._current_ms_name: Union[str, None] = None
-        self._current_ms_xdt: Union[xr.DataTree, None] = None
-        self._cache: Dict[str, xr.DataTree] = {}
+        self._current_ms_name: str | None = None
+        self._current_ms_xdt: xr.DataTree | None = None
+        self._cache: dict[str, xr.DataTree] = {}
         self._load_time: float = 0.0
         self._longest_load_time: float = 0.0
         # logger.debug("ProcessingSetIterator initialized with " + str(len(self._ms_name_list)) + " ms_xdts to iterate over.")
@@ -217,8 +217,6 @@ class ProcessingSetIterator:
         return load_time, self._longest_load_time
 
     def __next__(self):
-        import toolviper.utils.logger as logger
-
         # logger.debug("ProcessingSetIterator __next__ called. Current index: " + str(self._index))
         # logger.debug("Memory usage at start of __next__: " + str(get_rss_gb()) + " GB")
         if self._index >= len(self._ms_name_list):

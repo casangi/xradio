@@ -20,13 +20,6 @@ Setting up a Development Environment
    conda create --name xradio python=3.13 --no-default-packages
    conda activate xradio
 
-..
-
-   📝 On macOS, if one wants to use the functions to convert MSv2=>MSv4,
-   it is required to pre-install ``python-casacore`` . This can be done
-   using ``conda install -c conda-forge python-casacore``. See more
-   alternatives below.
-
 - Clone XRADIO repository, move into directory and install:
 
 .. code:: sh
@@ -43,6 +36,28 @@ development environment. The ``[all]`` ensures that all dependencies so
 that you can run tests, the interactive Jupyter notebooks and build the
 documentation (the dependencies can be found in the
 `pyproject.toml <https://github.com/casangi/xradio/blob/main/pyproject.toml>`__).
+
+- Install the `pre-commit <https://pre-commit.com/>`__ git hooks (the
+  ``pre-commit`` package itself is installed as part of ``[all]``):
+
+.. code:: sh
+
+   pre-commit install
+
+Once installed, every ``git commit`` automatically runs the checks
+configured in
+`.pre-commit-config.yaml <https://github.com/casangi/xradio/blob/main/.pre-commit-config.yaml>`__:
+`Ruff <https://docs.astral.sh/ruff/>`__ (formatting, linting and import
+sorting), ``pyupgrade``, ``absolufy-imports`` and various file hygiene
+checks. The same checks run in a GitHub Action on every push and pull
+request, so committing without the hooks installed just moves the
+failure to CI. If a hook rewrites files during a commit, the commit is
+aborted — re-stage the modified files (``git add``) and commit again.
+To run all checks by hand over the whole repository:
+
+.. code:: sh
+
+   pre-commit run --all-files
 
 Building documentation
 ----------------------
@@ -75,10 +90,10 @@ Submitting Code
      git checkout -b feature-or-fix-name
 
 (If you create the branch in your cloned repository remember to link it
-to the GitHub issue). 
+to the GitHub issue).
 
-- Make your code changes and add unit tests. 
-- Run the tests locally using `pytest <https://github.com/pytest-dev/pytest>`__. 
+- Make your code changes and add unit tests.
+- Run the tests locally using `pytest <https://github.com/pytest-dev/pytest>`__.
 - After running `Black <https://github.com/psf/black>`__ add, commit and push your code changes to the GitHub branch:
 
 .. code:: sh
@@ -105,26 +120,20 @@ schemas <overview.rst#Dataset-types>`__).
 
 The user-facing API is implemented in the ``.py`` files located at the
 top level of each sub-package directory, while private functions are
-housed in a dedicated sub-directory, such as ``_measurement_set``. This
-sub-directory contains folders for each supported storage backend, as
+housed in a dedicated sub-directory, such as ``measurement_set/_utils``.
+This sub-directory contains folders for each supported storage backend, as
 well as a ``_utils`` folder for common functions used across backends.
 
-For instance, in the ``measurement_set`` sub-package, XRADIO currently
-supports a ``zarr``-based backend. Additionally, we offer limited
-support for ``casacore`` table Measurement Set v2 (``MS v2``), through a
-conversion function that allows users to convert data from Measurement
-Set v2 (stored in Casacore tables) to Measurement Set v4 (stored using
-zarr). The conversion function for MS v2 requires the optional
-dependency ``python-casacore``, or alternatively CASA’s ``casatools``
-backend (see `casatools I/O
-backend <measurement_set/guides/backends.md>`__).
+For instance, the ``measurement_set`` sub-package has ``zarr``, Measurement
+Set v2 (``MS v2``, stored in casacore tables) and ASDM backends (see the
+`Measurement Set overview <measurement_set/overview.rst>`__). The MS v2
+backend requires the optional dependency
+`arcae <https://github.com/ska-sa/arcae>`__, which provides casacore table
+access with self-contained wheels for Linux and macOS.
 
-.. raw:: html
+.. Diagram source: _images/xradio_package_subpackages_modules_v4.tex (make diagrams)
 
-   <!-- Source Google Drawings of the diagrams are in gdrive: CASA/Documentation/XRADIO/Diagrams -->
-
-
-.. figure:: /_images/xradio_package_subpackages_modules_v4.png
+.. figure:: /_images/xradio_package_subpackages_modules_v4.svg
    :alt: diagram showing the XRADIO architecture: dependencies, modules, functions, etc.
    :align: center
    :name: figure-xradio-architecture_2
@@ -132,7 +141,7 @@ backend <measurement_set/guides/backends.md>`__).
 
    Figure 1: XRADIO Architecture.
 
-    
+
 
 Dependencies
 ------------
@@ -148,17 +157,15 @@ XRADIO is built using the following core packages:
   `v3 <https://zarr-specs.readthedocs.io/en/latest/specs.html>`__): Used
   as a storage backend for scalable, chunked and compressed
   n-dimensional data.
-- Optionally,
-  `python-casacore <https://github.com/casacore/python-casacore>`__
+- Optionally, `arcae <https://github.com/ska-sa/arcae>`__
   (`Casacore Table Data System (CTDS) File
   Formats <https://casacore.github.io/casacore-notes/260.pdf>`__): Used
-  to convert data from MS v2 to MS v4 in Zarr format, with ongoing
-  development toward a lightweight, pure Python replacement.
-  Alternatively, the `casatools I/O
-  backend <measurement_set/guides/backends.md>`__ can be used.
-- Optionally, `pyasdm <https://github.com/casangi/pyasdm>`__ (under
-  development): A Python-based storage backend in progress, designed for
-  accessing ASDM (Astronomy Science Data Model) data.
+  to read MS v2 data as MS v4 and to read/write CASA images.
+- Optionally, `pyasdm <https://github.com/casangi/pyasdm>`__: A pure
+  Python library to access ASDM (ALMA Science Data
+  Model) data, used by the ASDM backend (the ``xradio_asdm`` Xarray
+  engine).
+
 
 Schema Conventions
 ------------------
@@ -219,10 +226,15 @@ Lazy and Eager Functions
 Coding Conventions
 ------------------
 
-- **Formatting**: All code should be formatted using
-  `Black <https://github.com/psf/black>`__. A GitHub Action will trigger
-  on every push and pull request to check if the code has been correctly
-  formatted.
+- **Formatting and Linting**: All code is formatted and linted with
+  `Ruff <https://docs.astral.sh/ruff/>`__: ``ruff format`` (a
+  Black-compatible formatter) and ``ruff check`` (import sorting plus
+  lint rules for common defects; the rule selection lives in
+  ``[tool.ruff.lint]`` of
+  `pyproject.toml <https://github.com/casangi/xradio/blob/main/pyproject.toml>`__).
+  Both run automatically through the pre-commit hooks (see `Setting up
+  a Development Environment`_), and a GitHub Action checks them on
+  every push and pull request.
 - **Naming Conventions**:
 
   - Use descriptive names. For example, use ``image_size`` instead of

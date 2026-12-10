@@ -1161,6 +1161,13 @@ SHARED_BAND_RECORDS = 4096
 # reads of the rows of a band of fewer rows than a tile would read its tiles
 # again)
 SHARED_BAND_CALL_BYTES = 2**20
+# The most rows, as a fraction of the partition's, of a read that shares the
+# whole cells of its rows (tiles of every channel, _shares_bands)
+SHARED_BAND_MAX_ROWS_FRACTION = 0.25
+# The fewest channels, as a fraction of all, of a read that shares the whole
+# cells of its rows (tiles of every channel, _shares_bands), unless they are
+# the MSv4's last ones
+SHARED_BAND_MIN_CHANNELS_FRACTION = 0.125
 
 
 class _SharedBand:
@@ -2491,27 +2498,35 @@ class MSv2MainColumnArray(MSv2BackendArray):
     def _shares_bands(
         self, ranges: tuple[tuple[int, int], tuple[int, int]], nrow: int
     ) -> bool:
-        """Whether a read of ``nrow`` rows and of the channel and polarization
+        """
+        Whether a read of ``nrow`` rows and of the channel and polarization
         ``ranges`` shares bands of tiles (SHARED_BANDS, not 0): the tiles hold
         every polarization, and the ranges hold part of a band (a range of
-        fewer polarizations, or channels from or to inside a band). Of tiles
-        of every channel, the band is the whole cells of the rows, so that
-        the reads of the chunks of channels and polarizations of a block of
-        rows (a time chunk) make one arcae call instead of one each. It is
-        shared while it holds at most GETCOL_MAX_BYTES and the rows are at
-        most a quarter of the partition's, so that the reads of other blocks
-        keep the threads busy while one read reads the band and the reads of
-        its other parts wait for it (the reads of larger blocks read their
-        own values, in parallel). Nor is it shared by a range of every
-        channel (of fewer polarizations: a selection of polarizations would
-        leave the others to no read, so the band would be read for them and
-        kept until idle), or of fewer than an eighth of the channels (a
-        selection of a few channels, likewise), unless they are the last
-        channels of the MSv4 (the last chunk of channels, which takes its
-        part of the band of the other chunks; with ``reverse_channels``, the
-        first channels of the MSv2). A band of which no read takes the rest
-        (of a selection of the last channels, or of a chunk of channels
-        alone) is kept until idle (SHARED_BAND_IDLE_S)."""
+        fewer polarizations, or channels from or to inside a band).
+
+        Of tiles of every channel, the band is the whole cells of the rows,
+        so that the reads of the chunks of channels and polarizations of a
+        block of rows (a time chunk) make one arcae call instead of one
+        each. Such a band is not shared by a read:
+
+        - of rows whose cells hold more than GETCOL_MAX_BYTES, or of more
+          than SHARED_BAND_MAX_ROWS_FRACTION of the partition's rows: while
+          one read reads the band, the reads of its other parts wait for it,
+          and the reads of other blocks keep the threads busy (the reads of
+          larger blocks read their own values, in parallel);
+        - of every channel (of fewer polarizations): a selection of
+          polarizations would leave the others to no read, so the band would
+          be read for them and kept until idle;
+        - of fewer than SHARED_BAND_MIN_CHANNELS_FRACTION of the channels (a
+          selection of a few channels, likewise), unless they are the last
+          channels of the MSv4 (the last chunk of channels, which takes its
+          part of the band of the other chunks; with ``reverse_channels``,
+          the first channels of the MSv2).
+
+        A band of which no read takes the rest (of a selection of the last
+        channels, or of a chunk of channels alone) is kept until idle
+        (SHARED_BAND_IDLE_S).
+        """
         if SHARED_BANDS.max_bytes <= 0 or not self.tiling.all_pols:
             return False
         (c0, c1), (p0, p1) = ranges
@@ -2520,8 +2535,8 @@ class MSv2MainColumnArray(MSv2BackendArray):
         if tile_channels >= n_chan and (
             c1 - c0 == n_chan
             or nrow * n_chan * n_pol * self.grid_dtype.itemsize > GETCOL_MAX_BYTES
-            or 4 * nrow > self.index.nrows
-            or ((c1 - c0) * 8 < n_chan and not last)
+            or nrow > SHARED_BAND_MAX_ROWS_FRACTION * self.index.nrows
+            or (c1 - c0 < SHARED_BAND_MIN_CHANNELS_FRACTION * n_chan and not last)
         ):
             return False
         return (

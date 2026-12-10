@@ -814,6 +814,49 @@ def test_read_only_descriptions_without_arcae_calls(tmp_path, lockoptions, unsyn
     )
 
 
+@pytest.mark.parametrize(
+    "lockoptions, unsynced",
+    [({"option": "usernoread"}, True), ("nolock", True), ("default", False)],
+)
+def test_read_only_data_managers_without_arcae_calls(tmp_path, lockoptions, unsynced):
+    """A read-only table that never synchronizes with the table's writers
+    reads its data manager info once (a copy for every call): that of its
+    open. Other tables ask arcae every time. Closed, it fails as other
+    tables do."""
+    path = str(tmp_path / "dm.tbl")
+    desc = tables.maketabdesc(
+        [tables.makescacoldesc("S", 0), tables.makearrcoldesc("A", 0.0, ndim=1)]
+    )
+    tables.table(path, desc, nrow=2, readonly=False).close()
+    calls = []
+    with tables.table(path, lockoptions=lockoptions) as tb:
+        arcae_table = tb._t
+        expected = arcae_table.getdminfo()
+
+        class Spy:
+            def __getattr__(self, name):
+                calls.append(name)
+                return getattr(arcae_table, name)
+
+        tb._t = Spy()
+        try:
+            got = tb.getdminfo()
+            assert got == expected
+            got.clear()
+            group = tb.getdminfo("A")
+            assert "A" in group["COLUMNS"]
+            group["COLUMNS"].clear()
+            with tables.table(path, readonly=False) as writer:
+                writer.addcols(tables.makescacoldesc("T", 0.0))
+            got = tb.getdminfo()
+            assert got == expected or not unsynced
+        finally:
+            tb._t = arcae_table
+    assert calls == ["getdminfo"] * (1 if unsynced else 3)
+    with pytest.raises(ValueError, match="TableProxy is closed"):
+        tb.getdminfo()
+
+
 def test_query_name_writes_a_reference_table(tmp_path):
     path, ref = str(tmp_path / "plain.tbl"), str(tmp_path / "ref.tbl")
     desc = tables.maketabdesc([tables.makescacoldesc("S", 0)])

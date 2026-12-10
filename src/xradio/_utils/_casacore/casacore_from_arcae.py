@@ -227,12 +227,13 @@ class table:
         self._coldescs = None
         # whether _coldescs holds every column of the table description
         self._all_coldescs = False
-        # number of rows, table description and column names of an
-        # unsynchronized read-only table (or a read-only selection: its rows
-        # are fixed), once read
+        # number of rows, table description, column names and data manager
+        # info of an unsynchronized read-only table (or a read-only selection:
+        # its rows are fixed), once read
         self._nrows = None
         self._desc = None
         self._colnames = None
+        self._dminfo = None
         self._unsynced = False
         if _arcae_table is not None:
             self._t = _arcae_table
@@ -369,7 +370,12 @@ class table:
         return self._t.tabledesc()
 
     def getdminfo(self, columnname=None):
-        dminfo = self._t.getdminfo()
+        if self._unsynced and not self._closed:
+            if self._dminfo is None:
+                self._dminfo = self._t.getdminfo()
+            dminfo = copy.deepcopy(self._dminfo)
+        else:
+            dminfo = self._t.getdminfo()
         if columnname is None:
             return dminfo
         for group in dminfo.values():

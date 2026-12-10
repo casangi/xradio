@@ -1164,13 +1164,19 @@ SHARED_BAND_CALL_BYTES = 2**20
 
 
 class _SharedBand:
-    """A band of SHARED_BANDS: the values of the rows of a read, its channels
-    (of a repeated array, one) and every polarization (None until ``ready``
-    is set, and if its read failed); which (channel, polarization) values no
-    read needed yet; which channels no read took since it was kept (or since
-    the reads of a round took every channel), and whether there is none; the
-    bytes of its values (those claimed for them while they are read); when a
-    read last used it."""
+    """
+    A band that SHARED_BANDS keeps:
+
+    - ``values``: the values of the rows of a read, of its channels (of a
+      repeated array, one) and of every polarization; None until ``ready``
+      is set, and if its read failed;
+    - ``left``: which (channel, polarization) values no read needed yet;
+    - ``fresh``: which channels no read took in this round (``take``), and
+      ``channels_needed``: whether there is none;
+    - ``nbytes``: the bytes of its values (those claimed for them while
+      they are read);
+    - ``used``: when a read last used it.
+    """
 
     __slots__ = (
         "values",
@@ -1182,17 +1188,30 @@ class _SharedBand:
         "used",
     )
 
-    def __init__(self, left: np.ndarray, nbytes: int, channels: Any):
+    def __init__(self, left: np.ndarray, nbytes: int, taken: tuple):
         self.values: np.ndarray | None = None
         self.left = left
-        # (the channels that no read took since the band was kept; ``left``
-        # also lacks the values that reads of an earlier round took)
         self.fresh = np.ones(left.shape[0], dtype=bool)
-        self.fresh[channels] = False
-        self.channels_needed = not self.fresh.any()
         self.ready = threading.Event()
         self.nbytes = nbytes
         self.used = time.monotonic()
+        self.take(taken)
+
+    def take(self, taken: tuple) -> None:
+        """A read needs the values ``taken`` (as for ``_SharedBands.claim``):
+        none of them is left, and their channels are taken in this round. A
+        round starts when the band is kept (whatever values the reads of an
+        earlier round took, of a band kept again), and again with the first
+        read after the reads of a round took every channel (e.g. of the next
+        compute)."""
+        channels = taken[0]
+        if isinstance(channels, np.ndarray):
+            channels = channels.reshape(-1)
+        self.left[taken] = False
+        if not self.fresh.any():
+            self.fresh[:] = True
+        self.fresh[channels] = False
+        self.channels_needed = not self.fresh.any()
 
 
 class _SharedBands:
@@ -1207,26 +1226,30 @@ class _SharedBands:
     another range of their channels or polarizations: a cache of one tile for
     a range of all the polarizations of whole tiles, each arcae instance its
     own. So the reads of the chunks of a band of tiles (chunks of channels
-    across bands, one polarization of two per chunk) each read its tiles. Here
-    the first read that needs part of a band reads it whole (``claim``,
-    ``publish``); the others take their part, or wait while it is read. A
-    band is dropped once every value was needed by a read (``claim``), and if
-    its read failed. The bands kept and read, with their flags (of the values
-    no read needed yet, and of the channels), hold at most ``max_bytes`` (0
-    keeps none; each band's values are an array of their own, ``publish``): a
-    band that does not fit is not kept, and the reads that need it read
-    their own values, as without the store. A band is dropped before all its
-    values were needed only to make room (the least recently used first), if
-    no read used it for SHARED_BAND_IDLE_S or every channel was needed by a
-    read since it was kept or since the reads of a round took every channel
-    (it waits for reads of other polarizations, which a selection of one
-    polarization never makes; a band kept again, of which reads of an
-    earlier round took values, waits for the reads of its channels, as does
-    a band of which the next round took part), and by a timer once no read
-    used it for SHARED_BAND_IDLE_S. Of a band not kept (no room, dropped,
-    its read failed) the values that no read needed yet are recorded (at most
-    SHARED_BAND_RECORDS bands, holding at most an eighth of ``max_bytes``):
-    kept later, it is dropped once the reads of those values took them.
+    across bands, one polarization of two per chunk) each read its tiles.
+
+    Policy:
+
+    - the first read that needs part of a band reads it whole (``claim``,
+      ``publish``); the others take their part, or wait while it is read;
+    - a band is dropped once every value was needed by a read, and if its
+      read failed;
+    - the bands kept and read, with their flags, hold at most ``max_bytes``
+      (0 keeps none; a band counts the bytes of its values, ``publish``): a
+      band that does not fit is not kept, and the reads that need it read
+      their own values, as without the store;
+    - to make room, the bands already read that no read used for
+      SHARED_BAND_IDLE_S, or of which every channel was needed in this round
+      (``_SharedBand.take``: it waits only for reads of other
+      polarizations, which a selection of one polarization never makes),
+      are dropped, the least recently used first;
+    - a timer drops the bands that no read used for SHARED_BAND_IDLE_S;
+    - of a band not kept (no room, dropped, its read failed), the values
+      that no read needed yet are recorded (at most SHARED_BAND_RECORDS
+      bands, holding at most an eighth of ``max_bytes``; the oldest dropped
+      first): kept later, it is dropped once the reads of those values took
+      them.
+
     Keyed by the read (its partition, open token, column and rows) and the
     band (of the cells of a repeated array: ranges of times and baselines).
     In a fork child, the parent's bands are not used.
@@ -1283,19 +1306,10 @@ class _SharedBands:
         """
         with self._lock:
             now = time.monotonic()
-            channels = taken[0]
-            if isinstance(channels, np.ndarray):
-                channels = channels.reshape(-1)
             band = self._bands.get(key)
             if band is not None:
                 band.used = now
-                band.left[taken] = False
-                if not band.fresh.any():
-                    # (every channel was taken: another round of reads, e.g.
-                    # of the next compute)
-                    band.fresh[:] = True
-                band.fresh[channels] = False
-                band.channels_needed = not band.fresh.any()
+                band.take(taken)
                 if band.ready.is_set() and not band.left.any():
                     self._drop(key, band)
                 else:
@@ -1310,22 +1324,25 @@ class _SharedBands:
             if not left.any():
                 return None, False
             need = nbytes + left.nbytes + left.shape[0]  # (with its flags)
-            for old_key, old in list(self._bands.items()):
-                if self._nbytes + need <= self.max_bytes:
-                    break
-                # (idle, or every channel was needed by the reads of a round:
-                # the band waits for reads of other polarizations, if any)
-                if old.ready.is_set() and (
-                    now - old.used >= SHARED_BAND_IDLE_S or old.channels_needed
-                ):
-                    self._drop(old_key, old)
-                    self._record(old_key, old.left)
-            if self._nbytes + need > self.max_bytes:
+            if not self._make_room(need, now):
                 self._record(key, left)
                 return None, False
-            band = self._bands[key] = _SharedBand(left, nbytes, channels)
+            band = self._bands[key] = _SharedBand(left, nbytes, taken)
             self._nbytes += need
             return band, True
+
+    def _make_room(self, need: int, now: float) -> bool:
+        """Whether ``need`` more bytes fit, once the ready bands that may make
+        room (idle, or of which every channel was needed in this round) were
+        dropped, the least recently used first, until they fit."""
+        for key, band in list(self._bands.items()):
+            if self._nbytes + need <= self.max_bytes:
+                break
+            if band.ready.is_set() and (
+                now - band.used >= SHARED_BAND_IDLE_S or band.channels_needed
+            ):
+                self._drop(key, band)
+        return self._nbytes + need <= self.max_bytes
 
     def publish(self, key: tuple, band: _SharedBand, values: np.ndarray | None) -> None:
         """The values of a claimed band (None: its read failed): an array of
@@ -1337,7 +1354,6 @@ class _SharedBands:
             kept = self._bands.get(key) is band  # (not if cleared meanwhile)
             if kept and (values is None or not band.left.any()):
                 self._drop(key, band)
-                self._record(key, band.left)
             elif kept:
                 self._nbytes += values.nbytes - band.nbytes
                 band.nbytes = values.nbytes
@@ -1363,7 +1379,6 @@ class _SharedBands:
             for key, band in list(self._bands.items()):
                 if band.ready.is_set() and now - band.used >= SHARED_BAND_IDLE_S:
                     self._drop(key, band)
-                    self._record(key, band.left)
             if self._bands:
                 self._start_timer()
             else:
@@ -1384,9 +1399,10 @@ class _SharedBands:
                 self._left_nbytes -= self._left.popitem(last=False)[1].nbytes
 
     def _drop(self, key: tuple, band: _SharedBand) -> None:
-        """Drop a kept band."""
+        """Drop a kept band, recording its values that no read needed yet."""
         del self._bands[key]
         self._nbytes -= band.left.nbytes + band.fresh.nbytes + band.nbytes
+        self._record(key, band.left)
 
 
 SHARED_BANDS = _SharedBands(

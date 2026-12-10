@@ -38,6 +38,13 @@ from xradio.measurement_set._utils._msv2._tables.table_query import (
     open_table_ro,
 )
 
+try:
+    # xarray's promotion rules for the fill value of missing cells when
+    # unstacking (Variable._unstack_once)
+    from xarray.core.dtypes import maybe_promote
+except ImportError:  # pragma: no cover - only if xarray moves it
+    maybe_promote = None
+
 CASACORE_TO_PD_TIME_CORRECTION = 3_506_716_800.0
 # Elements per read call of the vectorized sub-table loads (python-casacore #130)
 SUBTABLE_READ_MAX_ELEMS = DEFAULT_MAX_ELEMS
@@ -521,6 +528,47 @@ def add_units_measures(
     return mvars
 
 
+def _factorized_keys(
+    xds: xr.Dataset, key_dims: list[str]
+) -> tuple[list[np.ndarray], list[np.ndarray]] | None:
+    """
+    The codes of the rows of a sub-table in the sorted values of each of its
+    key columns, and those values (as set_index() factorizes them), or None
+    if the dataset has no rows or has indexes, or a key is not a numeric
+    column of rows without NaN.
+    """
+    if xds.sizes.get("row", 0) == 0 or xds.xindexes:
+        return None
+    codes, levels = [], []
+    for name in key_dims:
+        key = xds.variables.get(name)
+        if key is None or key.dims != ("row",) or key.dtype.kind not in "iuf":
+            return None
+        key_codes, key_levels = pd.factorize(key.values, sort=True)
+        if key_codes.min() < 0:  # NaN
+            return None
+        codes.append(key_codes)
+        levels.append(key_levels)
+    return codes, levels
+
+
+def _key_index_variables(
+    xds: xr.Dataset, key_dims: list[str], levels: list[np.ndarray]
+) -> dict[str, xr.Variable]:
+    """
+    The variables of the key dimensions of an unstacked sub-table, indexed as
+    set_index() and unstack() index them: by the values as Python scalars (so
+    of 64 bits), with coordinates of the dtype of the column.
+    """
+    variables = {}
+    for name, key_levels in zip(key_dims, levels, strict=True):
+        index = PandasIndex(
+            pd.Index(key_levels.tolist()), name, coord_dtype=xds.variables[name].dtype
+        )
+        variables.update(index.create_variables({name: xds.variables[name]}))
+    return variables
+
+
 def _unstack_full_product(xds: xr.Dataset, key_dims: list[str]) -> xr.Dataset | None:
     """
     The dataset of redimension_ms_subtable() for a sub-table whose rows hold
@@ -545,20 +593,11 @@ def _unstack_full_product(xds: xr.Dataset, key_dims: list[str]) -> xr.Dataset | 
         such a product of numeric keys (or a column is not a numpy array of
         rows)
     """
-    n_rows = xds.sizes.get("row", 0)
-    if n_rows == 0 or xds.xindexes:
+    keys = _factorized_keys(xds, key_dims)
+    if keys is None:
         return None
-    variables = xds.variables
-    codes, levels = [], []
-    for name in key_dims:
-        key = variables.get(name)
-        if key is None or key.dims != ("row",) or key.dtype.kind not in "iuf":
-            return None
-        key_codes, key_levels = pd.factorize(key.values, sort=True)
-        if key_codes.min() < 0:  # NaN
-            return None
-        codes.append(key_codes)
-        levels.append(key_levels)
+    codes, levels = keys
+    n_rows = xds.sizes["row"]
     shape = tuple(len(key_levels) for key_levels in levels)
     if math.prod(shape) != n_rows:
         return None
@@ -567,15 +606,8 @@ def _unstack_full_product(xds: xr.Dataset, key_dims: list[str]) -> xr.Dataset | 
         return None
     order = np.argsort(flat_codes)
 
-    unstacked = {}
-    for name, key_levels in zip(key_dims, levels, strict=True):
-        # indexed as set_index() and unstack() index it: by the values as Python
-        # scalars (so of 64 bits), with coordinates of the dtype of the column
-        index = PandasIndex(
-            pd.Index(key_levels.tolist()), name, coord_dtype=variables[name].dtype
-        )
-        unstacked.update(index.create_variables({name: variables[name]}))
-    for name, var in variables.items():
+    unstacked = _key_index_variables(xds, key_dims, levels)
+    for name, var in xds.variables.items():
         if name in unstacked:
             continue
         if "row" not in var.dims:
@@ -587,6 +619,92 @@ def _unstack_full_product(xds: xr.Dataset, key_dims: list[str]) -> xr.Dataset | 
             )
         else:
             return None
+    rxds = xr.Dataset(unstacked, attrs=xds.attrs).set_coords(list(xds.coords))
+    rxds.encoding = xds.encoding
+    return rxds
+
+
+def _unstack_sparse_product(xds: xr.Dataset, key_dims: list[str]) -> xr.Dataset | None:
+    """
+    The dataset of redimension_ms_subtable() for a sub-table of numeric keys
+    whose rows miss or repeat combinations of the values of its keys (as
+    WEATHER tables where some antennas have no row at some times), made as
+    set_index(), drop_duplicates(), unstack() and the retyping of
+    redimension_ms_subtable() make it, without their MultiIndex: the first
+    row of every combination placed in arrays of the dtypes, fill values and
+    memory layouts that unstack() gives (since xarray 2026.12, which reshapes
+    rows that hold every combination once in key order where earlier
+    versions fill and transpose them), the data variables cast back to their
+    dtypes.
+
+    Parameters
+    ----------
+    xds : xr.Dataset
+        dataset of the sub-table, with dimension row
+    key_dims : list[str]
+        key columns of the sub-table
+
+    Returns
+    -------
+    xr.Dataset | None
+        xds with its rows unstacked into key_dims, or None if it has no rows
+        or has indexes, a key is not numeric or holds NaN, or a variable is
+        not a numpy array
+    """
+    keys = _factorized_keys(xds, key_dims)
+    if keys is None or maybe_promote is None:
+        return None
+    codes, levels = keys
+    shape = tuple(len(key_levels) for key_levels in levels)
+    # drop_duplicates(): the first row of every combination, in row order
+    flat_codes = np.ravel_multi_index(codes, shape)
+    unique_codes, first_rows = np.unique(flat_codes, return_index=True)
+    rows = np.sort(first_rows)
+    # (unstack() reshapes rows that hold every combination once, in key order,
+    # since xarray 2026.12)
+    full_ordered = len(rows) == math.prod(shape) and np.array_equal(
+        flat_codes[rows], unique_codes
+    )
+    codes = [key_codes[rows] for key_codes in codes]
+
+    unstacked = _key_index_variables(xds, key_dims, levels)
+    data_vars = set(xds.data_vars)
+    for name, var in xds.variables.items():
+        if name in unstacked:
+            continue
+        if type(var.data) is not np.ndarray:
+            return None
+        if "row" not in var.dims:
+            unstacked[name] = var.copy(deep=False)
+            continue
+        # (the rows kept, indexed as isel() indexes them)
+        kept = var.data[
+            tuple(rows if dim == "row" else slice(None) for dim in var.dims)
+        ]
+        # unstack(): the row axis last, made the key axes (of an array filled
+        # where a combination has no row, unless the rows are reshaped)
+        values = np.moveaxis(kept, var.dims.index("row"), -1)
+        new_shape = values.shape[:-1] + shape
+        if full_ordered:
+            data = values.reshape(new_shape)
+        else:
+            if math.prod(new_shape) > kept.size:
+                dtype, fill_value = maybe_promote(var.dtype)
+                data = np.full_like(kept, fill_value, dtype=dtype, shape=new_shape)
+            else:
+                data = np.empty_like(kept, shape=new_shape)
+            data[(..., *codes)] = values
+        # transpose(*key_dims, ...): the key axes first (a view)
+        n_other = values.ndim - 1
+        data = data.transpose(*range(n_other, data.ndim), *range(n_other))
+        dims = tuple(key_dims) + tuple(dim for dim in var.dims if dim != "row")
+        if name in data_vars and data.dtype != var.dtype:
+            # (the retyping of redimension_ms_subtable: with astype(), which
+            # keeps the attributes but not the encoding)
+            with np.errstate(invalid="ignore"):
+                unstacked[name] = xr.Variable(dims, data.astype(var.dtype), var.attrs)
+        else:
+            unstacked[name] = xr.Variable(dims, data, var.attrs, var.encoding)
     rxds = xr.Dataset(unstacked, attrs=xds.attrs).set_coords(list(xds.coords))
     rxds.encoding = xds.encoding
     return rxds
@@ -637,6 +755,12 @@ def redimension_ms_subtable(xds: xr.Dataset, subt_name: str) -> xr.Dataset:
     rxds = xds.copy()
     try:
         unstacked = _unstack_full_product(xds, key_dims)
+        if unstacked is None:
+            try:
+                unstacked = _unstack_sparse_product(xds, key_dims)
+            except Exception:
+                # (then the general path below makes it, or warns why it cannot)
+                unstacked = None
         if unstacked is not None:
             return unstacked
         # drop_duplicates() needed (https://github.com/casangi/xradio/issues/185). Examples:

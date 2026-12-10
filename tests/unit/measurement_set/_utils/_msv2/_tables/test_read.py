@@ -599,13 +599,11 @@ def test_redimension_ms_subtable_full_product(key_dtype, time_dtype, shuffle):
             assert not np.shares_memory(var.values, xds[name].values), name
 
 
-@pytest.mark.parametrize("rows", ["duplicated", "repeated", "missing", "nan_time"])
-def test_redimension_ms_subtable_not_full_product(rows):
-    """Rows with duplicated or missing combinations of the keys, or NaN keys,
-    are left to set_index(), drop_duplicates() and unstack()."""
-    from xradio.measurement_set._utils._msv2._tables import read as read_module
-
-    xds = phase_cal_rows_xds()
+def phase_cal_sparse_rows_xds(rows, shuffle=False):
+    """A dataset of PHASE_CAL rows that are not every combination of the keys
+    once: with a combination duplicated, the first row repeated, the first
+    row missing or a NaN time."""
+    xds = phase_cal_rows_xds(shuffle=shuffle)
     if rows == "duplicated":  # (and another missing: as many rows as combinations)
         spw = xds.SPECTRAL_WINDOW_ID.values.copy()
         spw[1] = spw[0]
@@ -616,8 +614,85 @@ def test_redimension_ms_subtable_not_full_product(rows):
         xds = xds.isel(row=slice(1, None))
     else:
         xds = xds.assign_coords(TIME=xds.TIME.where(xds.NUM_TONES != 4))
+    return xds
+
+
+@pytest.mark.parametrize("rows", ["duplicated", "repeated", "missing", "nan_time"])
+def test_redimension_ms_subtable_not_full_product(rows):
+    """Rows with duplicated or missing combinations of the keys, or NaN keys,
+    are not unstacked as a full product; rows with NaN keys are left to
+    set_index(), drop_duplicates() and unstack()."""
+    from xradio.measurement_set._utils._msv2._tables import read as read_module
+
+    xds = phase_cal_sparse_rows_xds(rows)
 
     assert read_module._unstack_full_product(xds, PHASE_CAL_KEYS) is None
+    if rows == "nan_time":
+        assert read_module._unstack_sparse_product(xds, PHASE_CAL_KEYS) is None
+
+
+@pytest.mark.parametrize("shuffle", [False, True])
+@pytest.mark.parametrize("rows", ["duplicated", "repeated", "missing"])
+def test_redimension_ms_subtable_sparse_product(rows, shuffle, monkeypatch):
+    """
+    Rows with duplicated or missing combinations of the keys are unstacked
+    without set_index() and unstack(), into the dataset that these and the
+    retyping of the data variables give: the same values, dtypes, order,
+    coordinates, indexes, attributes, encodings and memory layouts (whether
+    unstack() fills, reshapes or only reorders the rows; xarray before 2026.12
+    fills and transposes the rows it now reshapes, which these reshape).
+    """
+    import xarray as xr
+
+    from xradio.measurement_set._utils._msv2._tables import read as read_module
+
+    xds = phase_cal_sparse_rows_xds(rows, shuffle)
+    xds["NUM_TONES"].encoding = {"dtype": "int16"}
+    xds["CODE"] = ("row", np.array([f"c{row}" for row in range(xds.sizes["row"])]))
+    original = xds.copy(deep=True)
+
+    assert read_module._unstack_sparse_product(xds, PHASE_CAL_KEYS) is not None
+    res = read_module.redimension_ms_subtable(xds, "PHASE_CAL")
+    monkeypatch.setattr(read_module, "_unstack_sparse_product", lambda *args: None)
+    expected = read_module.redimension_ms_subtable(xds, "PHASE_CAL")
+
+    assert "row" not in expected.dims
+    xr.testing.assert_identical(res, expected)
+    xr.testing.assert_identical(xds, original)
+    assert list(res.variables) == list(expected.variables)
+    assert list(res.coords) == list(expected.coords)
+    assert res.encoding == expected.encoding
+    for name, var in res.variables.items():
+        assert var.dtype == expected[name].dtype, name
+        assert var.encoding == expected[name].encoding, name
+        if name in PHASE_CAL_KEYS:
+            assert res.indexes[name].dtype == expected.indexes[name].dtype
+        elif (
+            expected[name].values.flags.c_contiguous
+            or not var.values.flags.c_contiguous
+        ):
+            # (not a full product that older xarray fills and transposes)
+            assert var.values.strides == expected[name].values.strides, name
+
+
+def test_redimension_ms_subtable_sparse_product_fails(monkeypatch):
+    """Rows that cannot be unstacked without set_index() and unstack() are
+    unstacked with these (not left as rows, with a warning)."""
+    import xarray as xr
+
+    from xradio.measurement_set._utils._msv2._tables import read as read_module
+
+    def fail(xds, key_dims):
+        raise ValueError("cannot unstack")
+
+    xds = phase_cal_sparse_rows_xds("missing")
+    monkeypatch.setattr(read_module, "_unstack_sparse_product", lambda *args: None)
+    expected = read_module.redimension_ms_subtable(xds, "PHASE_CAL")
+    monkeypatch.setattr(read_module, "_unstack_sparse_product", fail)
+    res = read_module.redimension_ms_subtable(xds, "PHASE_CAL")
+
+    assert "row" not in res.dims
+    xr.testing.assert_identical(res, expected)
 
 
 def test_is_ephem_subtable_ms(ms_minimal_required):

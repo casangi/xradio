@@ -1,401 +1,651 @@
+"""
+Schemas of the xradio calibration datasets.
+
+A calibration dataset holds the solutions of one calibration solve, of one
+calibration type: for example the bandpass, or the phases, delays and rates
+of a fringe fit. Each calibration type has its own dataset schema, which
+fixes its ``type`` attribute (for example ``"bandpass_calibration"``), so
+that :py:func:`~xradio.schema.check.check_datatree` checks every calibration
+dataset of a data tree against the schema of its type. The schemas share the
+coordinates, the sampling arrays and the attributes defined here, and the
+quantities of :py:mod:`xradio.schema.measures`. The catalogue
+(:py:data:`CALIBRATION_DATASET_SCHEMAS`) covers the range of shapes that
+calibration data takes, without being exhaustive. An application can declare
+a calibration type that it lacks as an extension dataset (see the schema
+documentation), deriving its schema from :py:class:`CalibrationXdsBase`.
+
+The datasets follow these conventions:
+
+* One data variable per calibrated quantity, named for the quantity, for
+  example ``GAIN``, or ``PHASE``, ``DELAY`` and ``RATE``. Each has one
+  ``units`` attribute, fixed by its schema, and exactly the dimensions on
+  which the quantity depends. Quantities of different units are never stacked
+  into one data variable.
+* A missing dimension and a dimension of length one are different: a
+  quantity without a ``frequency`` dimension does not depend on frequency,
+  while one whose ``frequency`` dimension has length one has a single
+  solution for the band (as a delay does).
+* Dimensions are ordered ``direction``, ``time``, ``antenna_name``,
+  ``frequency``, ``receptor_label``, then the label dimension of the
+  components of a quantity: ``parameter_label`` or ``cartesian_pos_label``.
+* ``receptor_label`` holds receptor positions, as the ``receptor_label`` of
+  the ``antenna_xds`` of the calibrated measurement sets, whose
+  ``polarization_type`` gives the polarization of the receptor at each
+  position.
+* A Jones matrix is a ``GAIN`` over ``receptor_label`` (rows: the receptor
+  at each position) and ``parameter_label`` (columns: the nominal
+  polarizations ``X`` and ``Y``, or ``R`` and ``L``, to which each receptor
+  responds). Its element ``(receptor_label=pos, parameter_label=p)`` is the
+  response of the receptor at position ``pos`` to polarization ``p``. The
+  layout is row major: with the rows named by their polarizations,
+  flattening the two dimensions gives the elements in the order of the
+  correlations of the measurement set ``polarization`` coordinate, for
+  example ``XX``, ``XY``, ``YX``, ``YY``. The ``jones_structure`` attribute
+  says which elements of the matrix a ``GAIN`` holds.
+* One boolean ``FLAG`` per dataset marks whole solutions bad. It has the
+  dimensions that the quantities of the dataset have, except
+  ``receptor_label``, ``parameter_label`` and ``cartesian_pos_label``: these
+  index the components of one solution, which is unusable if one of them is.
+* ``direction`` indexes the directions (facets) within one field of view of
+  a direction-dependent calibration. Only the direction-dependent calibration
+  types have it.
+
+These conventions and the catalogue are translated from the gain-skeletons
+demonstrator (https://github.com/JSKenyon/gain-skeletons), following the
+correspondence of VIPER-CalSchemaSynthesis
+(https://github.com/dessmalljive/VIPER-CalSchemaSynthesis), with the units,
+measures and coordinates of the xradio schemas.
+"""
+
 from __future__ import annotations
 
-from typing import Literal, Optional, Union
-from xradio.schema.bases import (
-    xarray_dataset_schema,
-    xarray_dataarray_schema,
-    dict_schema,
-)
-
-from xradio.schema.typing import Attr, Coord, Coordof, Data, Dataof
-
-from xradio.measurement_set.schema import (
-    CreatorDict,
-    AntennaNameArray,
-    AntennaName,
-    BaselineId,
-    BaselineArray,
-    BaselineAntennaNameArray,
-    ScanArray,
-    Time,
-    TimeCoordArray,
-    Frequency,
-    FrequencyArray,
-    ReceptorLabel,
-    Polarization,
-    PolarizationArray,
-    TimeSamplingArray,
-    EffectiveChannelWidthArray,
-    FrequencyCentroidArray,
-)
-
+import dataclasses
+from dataclasses import KW_ONLY
+from typing import Literal
 
 import numpy
 
+from xradio.measurement_set.schema import QuantityInPerSquareMetersArray
+from xradio.schema.bases import (
+    dict_schema,
+    xarray_dataarray_schema,
+    xarray_dataset_schema,
+)
+from xradio.schema.coordinates import (
+    AntennaNameArrayBase,
+    FrequencyCoordArrayBase,
+    ReceptorLabelArrayBase,
+    TimeCoordArrayBase,
+)
+from xradio.schema.dimensions import (
+    ZD,
+    AntennaName,
+    CartesianPosLabel,
+    Frequency,
+    ReceptorLabel,
+    SkyDirLabel,
+    Time,
+)
+from xradio.schema.info import CreatorDictBase, SchemaVersionAttrs
+from xradio.schema.measures import (
+    FrequencySamplingArrayBase,
+    QuantityArrayBase,
+    QuantityInMetersArray,
+    QuantityInRadiansArray,
+    QuantityInSecondsArray,
+    SkyCoordArray,
+    SpectralCoordArray,
+    TimeSamplingArrayBase,
+)
+from xradio.schema.typing import Attr, Coord, Coordof, Data, Dataof
+
+CALIBRATION_SCHEMA_VERSION = "0.0.1"
+""" Current version of the calibration schemas (semantic versioning).
+Calibration datasets carry it in their ``schema_version`` attribute. """
+
+# Dimensions
 Direction = Literal["direction"]
+""" Direction dimension: the directions (facets) within one field of view of
+a direction-dependent calibration. """
+ParameterLabel = Literal["parameter_label"]
+""" Labels of the components of one calibrated quantity, such as the columns
+of a Jones matrix. """
+
+# Units
+UnitsDimensionless = Literal["dimensionless"]
+""" Units of dimensionless quantities (spelled as in the measurement set
+schema). """
 
 
-# Note: this isn't in measurement_set.schema but I'm pretty sure that's where it belongs
+# Coordinates
 @xarray_dataarray_schema
-class ReceptorLabelArray:
-    """
-    Model of the receptor_label coordinate upgraded to be plottable
-    """
+class TimeCoordArray(TimeCoordArrayBase):
+    """Time coordinate of the calibration datasets: the midpoint of the time
+    interval of each solution. See also
+    :py:class:`~xradio.schema.measures.TimeArray`."""
 
-    data: Data[ReceptorLabel, str]
-
-
-@xarray_dataarray_schema
-class AntennaReceptorCalibrationParameterArray:
-    """
-    A baseclass for AntennaReceptorCalibrationParameterArrays; each
-    subclass is allowed to be more specific about the Data type and
-    required to specify its own units.
-    """
-
-    data: Data[
-        tuple[Direction, Time, AntennaName, Frequency, ReceptorLabel],  # Direction,
-        Union[numpy.float32, numpy.float64, numpy.complex64, numpy.complex128],
-    ]
-
-    direction: Coord[Direction, str]
-    time: Coordof[TimeCoordArray]
-    antenna_name: Coordof[AntennaNameArray]
-    frequency: Coordof[FrequencyArray]
-    receptor_label: Coordof[ReceptorLabelArray]
+    integration_time: Attr[QuantityInSecondsArray] | None = None
+    """ The nominal solution interval. Units of seconds. """
 
 
 @xarray_dataarray_schema
-class AntennaPolarizationCalibrationParameterArray:
-    data: Data[
-        tuple[Direction, Time, AntennaName, Frequency, Polarization],  # Direction,
-        Union[numpy.float32, numpy.float64, numpy.complex64, numpy.complex128],
-    ]
+class FrequencyCoordArray(FrequencyCoordArrayBase):
+    """Frequency coordinate of the calibration datasets: the center of the
+    frequency interval of each solution, a channel for channel-resolved
+    solutions or the band for one solution per band (a ``frequency``
+    dimension of length one), with ``channel_width`` the width of the
+    interval."""
 
-    direction: Coord[Direction, str]
-    time: Coordof[TimeCoordArray]
-    antenna_name: Coordof[AntennaNameArray]
-    frequency: Coordof[FrequencyArray]
-    receptor_label: Coordof[ReceptorLabelArray]
-
-
-@xarray_dataarray_schema
-class BaselineCalibrationParameterArray:
-    """
-    Calibration parameters for antennas; these can be real or complex
-    """
-
-    data: Data[
-        tuple[Direction, Time, BaselineId, Frequency, Polarization],
-        Union[numpy.float32, numpy.float64, numpy.complex64, numpy.complex128],
-    ]
-    direction: Coord[Direction, str]
-    time: Coordof[TimeCoordArray]
-    baseline_id: Coordof[BaselineArray]
-    frequency: Coordof[FrequencyArray]
-    polarization: Coordof[PolarizationArray]
-
-    long_name: Optional[Attr[str]] = "Baseline Calibration Parameter"
-
-
-############################################################
-## We flesh out how this works for fringefit parameters.
-##
-## We state that all the parameter values are real, and they all derive
-## their axes by inheritance from AntennaCalibrationParameterArray but
-## each of them has a different unit.
-##
-## I am not thrilled that we override the Data type being careful to
-## match the superclass dimensions and changing only the type, though.
-##############################################################
-
-##
-## Note: We would much prefer to say:
-##
-## PhaseCal = AntennaCalibrationParameterArrayFactory(AntennaCalibrationParameterArray,
-##                                                    long_name="Phase offset",
-##                                                    unit="rad")
-##
-## And then actually inline that instead in the FringeJones class
+    reference_frequency: Attr[SpectralCoordArray]
+    """ The frequency at which a parameterised frequency dependence has the
+    value of its offset: the phase ramp of a delay, for example, is
+    ``PHASE + 2 * pi * DELAY * (frequency - reference_frequency)``. """
+    spectral_window_name: Attr[str] | None = None
+    """ Name of the spectral window of the calibrated data, as the
+    ``spectral_window_name`` of its frequency coordinate. """
 
 
 @xarray_dataarray_schema
-class PhaseCalibrationParameterArray(AntennaReceptorCalibrationParameterArray):
-    """A phase-offset calibration parameter for use in (e.g.) fringe fit tables"""
-
-    data: Data[
-        tuple[Direction, Time, AntennaName, Frequency, ReceptorLabel], numpy.float64
-    ]
-
-    long_name: Optional[Attr[str]] = "Phase offset"
-    units: Attr[UnitsRadians] = "rad"
+class AntennaNameArray(AntennaNameArrayBase):
+    """Antenna name coordinate of the calibration datasets: the names of the
+    calibrated antennas, as in the ``antenna_xds`` of the calibrated
+    measurement sets."""
 
 
 @xarray_dataarray_schema
-class DelayCalibrationParameterArray(AntennaReceptorCalibrationParameterArray):
-    """A delay calibration parameter for use in (e.g.) fringe fit tables"""
+class ReceptorLabelArray(ReceptorLabelArrayBase):
+    """Receptor label coordinate of the calibration datasets: the positions
+    of the receptors of the feed of each antenna (the rows of a Jones
+    matrix). The labels are those of the ``receptor_label`` coordinate of the
+    ``antenna_xds`` of the calibrated measurement sets, whose
+    ``polarization_type`` gives the polarization of the receptor at each
+    position for each antenna. The labels are positions, for example
+    ``pol_0`` and ``pol_1``, not polarizations, so that they are the same for
+    linear and circular feeds."""
 
-    data: Data[
-        tuple[Direction, Time, AntennaName, Frequency, ReceptorLabel], numpy.float64
-    ]
-    long_name: Optional[Attr[str]] = "Delay"
-    units: Attr[UnitsSeconds] = "s"
+    long_name: Attr[str] | None = "Receptor label"
 
 
 @xarray_dataarray_schema
-class RateCalibrationParameterArray(AntennaReceptorCalibrationParameterArray):
-    """A dimensionless delay-rate calibration parameter for use in (e.g.) fringe fit tables"""
+class ParameterLabelArray:
+    """Parameter label coordinate: the labels of the components of one
+    calibrated quantity. For a Jones matrix, the columns, labelled by the
+    nominal polarizations to which each receptor responds (``X`` and ``Y``
+    for linear feeds, ``R`` and ``L`` for circular feeds). It never labels
+    different quantities: each quantity is a data variable of its own."""
 
-    data: Data[
-        tuple[Direction, Time, AntennaName, Frequency, ReceptorLabel], numpy.float64
-    ]
-    long_name: Optional[Attr[str]] = "Rate"
+    data: Data[ParameterLabel, str]
+    """ Component labels. """
+    long_name: Attr[str] | None = "Parameter label"
+
+
+@xarray_dataarray_schema
+class DirectionCoordArray:
+    """Direction coordinate of the direction-dependent calibration datasets:
+    an index of the directions (facets) within one field of view. The optional
+    ``DIRECTION_CENTER`` data variable gives the sky coordinates of each
+    direction."""
+
+    data: Data[Direction, numpy.int64 | numpy.int32]
+    """ Direction index. """
+    long_name: Attr[str] | None = "Direction index"
+
+
+# Calibrated quantities. The quantities in units that the xradio schemas
+# share (radians, seconds, meters and electrons per square meter) are the
+# quantity arrays of xradio.schema.measures and xradio.measurement_set.schema.
+@xarray_dataarray_schema
+class GainArray:
+    """Complex gains: elements of the Jones matrices of the antennas. Which
+    elements a dataset holds is given by its ``jones_structure`` attribute."""
+
+    data: Data[ZD, numpy.complex64 | numpy.complex128]
+    """ Complex gain. """
     units: Attr[UnitsDimensionless] = "dimensionless"
+    """ Units of the gains. Should be ``"dimensionless"``. """
 
 
-## Every calibration parameter comes with an error. I would really
-## prefer not to repeat the units; I hope we can mandate that they are
-## implicitly those of the parameter itself without needed to enforce
-## that at the schema level?
 @xarray_dataarray_schema
-class ParameterErrorArray:
+class QuantityDimensionlessArray(QuantityArrayBase):
     """
-    Calibration parameter errors; these must be real
+    Quantity without units, such as a delay rate or an optical depth
     """
 
-    data: Data[
-        Union[
-            tuple[
-                Direction,
-                Time,
-                AntennaName,
-                Frequency,
-                ReceptorLabel,
-            ],
-            tuple[
-                Direction,
-                Time,
-                AntennaName,
-                Frequency,
-                Polarization,
-            ],
-            tuple[Direction, Time, BaselineId, Frequency, Polarization],
-        ],
-        Union[numpy.float32, numpy.float64],
-    ]
-    direction: Coord[Direction, str]
+    units: Attr[UnitsDimensionless]
+
+
+@xarray_dataarray_schema
+class SolutionFlagArray:
+    """Solution flags: ``True`` marks a whole solution bad, every component
+    of every calibrated quantity of the dataset at that point."""
+
+    data: Data[ZD, bool]
+    """ Solution flag. """
+    long_name: Attr[str] | None = "Solution flag"
+
+
+# Sampling data variables
+@xarray_dataarray_schema
+class TimeSamplingArray(TimeSamplingArrayBase):
+    """Time sampling of the solutions, such as the ``TIME_CENTROID`` of the
+    data from which each solution was derived, which includes the effects of
+    missing data unlike the ``time`` coordinate."""
+
+    data: Data[tuple[Time] | tuple[Time, AntennaName], float]
+    """ Time centroid of the data of each solution (of each antenna). """
+    time: Coordof[TimeCoordArray]
+    antenna_name: Coordof[AntennaNameArray] | None = None
+
+
+@xarray_dataarray_schema
+class FrequencyCentroidArray(FrequencySamplingArrayBase):
+    """Frequency centroid of the data from which each solution was derived,
+    which includes the effects of missing data unlike the ``frequency``
+    coordinate."""
+
+    data: Data[tuple[Frequency] | tuple[Time, AntennaName, Frequency], float]
+    """ Frequency centroid of the data of each solution (of each antenna). """
+    frequency: Coordof[FrequencyCoordArray]
+    time: Coordof[TimeCoordArray] | None = None
+    antenna_name: Coordof[AntennaNameArray] | None = None
+
+
+@xarray_dataarray_schema
+class EffectiveChannelWidthArray(FrequencySamplingArrayBase):
+    """Effective width of the frequency interval of each solution, which
+    includes the effects of missing data unlike ``channel_width``."""
+
+    data: Data[tuple[Frequency] | tuple[Time, AntennaName, Frequency], float]
+    """ Effective frequency width of the data of each solution (of each
+    antenna). """
+    frequency: Coordof[FrequencyCoordArray]
+    time: Coordof[TimeCoordArray] | None = None
+    antenna_name: Coordof[AntennaNameArray] | None = None
+
+
+# Information
+@dict_schema
+class CreatorDict(CreatorDictBase):
+    """Software that created the calibration dataset."""
+
+
+# Dataset bases
+@dataclasses.dataclass(init=True, repr=False, eq=False, frozen=True)
+class CalibrationXdsBase(SchemaVersionAttrs):
+    """Base of the calibration dataset schemas: what every calibration
+    dataset holds besides its calibrated quantities and their coordinates.
+    Each calibration type derives its schema from it (or from
+    :py:class:`SpectralCalibrationXdsBase`), adding its coordinates, its
+    quantities, its ``FLAG`` and its ``type``."""
+
+    _: KW_ONLY
+
+    creator: Attr[CreatorDict]
+    """ Creator information (software, version). """
+    creation_date: Attr[str]
+    """ Date the calibration dataset was created. Format: YYYY-MM-DDTHH:mm:ss.SSS (ISO 8601). """
+    description: Attr[str] | None = None
+    """ Description of the calibration solutions. """
+    reference_antenna: Attr[str] | None = None
+    """ Name of the reference antenna, if the solve used one. """
+
+    field_name: Coord[Time, str] | None = None
+    """ Name of the field of each solution, if each solution derives from the
+    data of one field. """
+    scan_name: Coord[Time, str] | None = None
+    """ Name of the scan of each solution, if each solution derives from the
+    data of one scan. """
+
+    TIME_CENTROID: Dataof[TimeSamplingArray] | None = None
+    """ The time centroid of the data of each solution, which includes the
+    effects of missing data unlike the ``time`` coordinate. """
+
+
+@dataclasses.dataclass(init=True, repr=False, eq=False, frozen=True)
+class SpectralCalibrationXdsBase(CalibrationXdsBase):
+    """Base of the schemas of the calibration types with a ``frequency``
+    dimension: :py:class:`CalibrationXdsBase` with the frequency sampling of
+    the solutions."""
+
+    _: KW_ONLY
+
+    FREQUENCY_CENTROID: Dataof[FrequencyCentroidArray] | None = None
+    """ The frequency centroid of the data of each solution, which includes
+    the effects of missing data unlike the ``frequency`` coordinate. """
+    EFFECTIVE_CHANNEL_WIDTH: Dataof[EffectiveChannelWidthArray] | None = None
+    """ The width of the frequency interval of each solution, which includes
+    the effects of missing data unlike ``channel_width``. """
+
+
+# Calibration types, direction independent
+@xarray_dataset_schema
+class PhenomenologicalGainXds(SpectralCalibrationXdsBase):
+    """General Jones matrix of each antenna, which describes its response
+    without attributing it to a physical cause (conventionally ``J``):
+    ``GAIN`` holds every element of the matrix, the rows on
+    ``receptor_label`` and the columns on ``parameter_label``."""
+
     time: Coordof[TimeCoordArray]
     antenna_name: Coordof[AntennaNameArray]
-    baseline_id: Coordof[BaselineArray]
-    frequency: Coordof[FrequencyArray]
+    frequency: Coordof[FrequencyCoordArray]
     receptor_label: Coordof[ReceptorLabelArray]
-    polarization: Coordof[PolarizationArray]
+    parameter_label: Coordof[ParameterLabelArray]
+    """ The nominal polarizations to which each receptor responds, the
+    columns of the Jones matrix, for example ``["X", "Y"]`` or
+    ``["R", "L"]``. """
 
-
-# We expect that a given CalibrationFlagArray will have either
-# (a) both a baseline and a polarization dimension; OR
-# (b) both an antenna_name and a receptor_label dimension
-
-
-@xarray_dataarray_schema
-class CalibrationFlagArray:
-    """
-    An array of Boolean or integer values with the same shape as the
-    calibration parameters (either baseline or antenna based),
-    representing the cumulative flags applying to this data matrix.
-    """
-
-    data: Data[
-        Union[
-            tuple[
-                Direction,
-                Time,
-                AntennaName,
-                Frequency,
-                ReceptorLabel,
-            ],
-            tuple[
-                Direction,
-                Time,
-                AntennaName,
-                Frequency,
-                Polarization,
-            ],
-            tuple[
-                Direction,
-                Time,
-                BaselineId,
-                Frequency,
-                Polarization,
-            ],
-        ],
-        bool,
+    GAIN: Data[
+        tuple[Time, AntennaName, Frequency, ReceptorLabel, ParameterLabel],
+        GainArray,
     ]
-    """ Flag value.  Data is flagged as bad if the array element is
-    ``True`` or nonzero."""
-    direction: Coord[Direction, str]
-    time: Coordof[TimeCoordArray]
-    antenna_name: Optional[Coordof[AntennaNameArray]]  # Only SD
-    baseline_id: Optional[Coordof[BaselineArray]]  # Only IF
-    frequency: Coordof[FrequencyArray]
-    receptor_label: Optional[Coordof[ReceptorLabelArray]] = None
-    polarization: Optional[Coordof[PolarizationArray]] = None
-    #
-    long_name: Optional[Attr[str]] = "Calibration flags"
+    """ Jones matrix elements: the response of the receptor at each position
+    to each nominal polarization. """
+    FLAG: Data[tuple[Time, AntennaName, Frequency], SolutionFlagArray]
+    """ Solution flags. """
+
+    _: KW_ONLY
+
+    type: Attr[Literal["phenomenological_gain_calibration"]] = (
+        "phenomenological_gain_calibration"
+    )
+    """ Type of dataset. Should be ``"phenomenological_gain_calibration"``. """
+    jones_structure: Attr[Literal["full"]] = "full"
+    """ ``GAIN`` holds every element of the Jones matrix. """
 
 
 @xarray_dataset_schema
-class FringeJonesXds:
-    """A class for the FringeJonesXds, as used in the fringefit task.
+class AntennaGainXds(SpectralCalibrationXdsBase):
+    """Electronic gain (conventionally ``G``): one complex gain per receptor,
+    the diagonal of the Jones matrix, usually one solution per band (a
+    ``frequency`` dimension of length one)."""
 
-    Each calibration type will need to specify its own Xds in this way.
-    """
-
-    # --- Required data variables ---
-    CALPARAM_PHASE: Dataof[PhaseCalibrationParameterArray]
-    CALPARAM_DELAY: Dataof[DelayCalibrationParameterArray]
-    CALPARAM_RATE: Dataof[RateCalibrationParameterArray]
-
-    CALERROR_PHASE: Dataof[ParameterErrorArray]
-    CALERROR_DELAY: Dataof[ParameterErrorArray]
-    CALERROR_RATE: Dataof[ParameterErrorArray]
-
-    SNR: Dataof[ParameterErrorArray]
-    # --- Required Coordinates ---
-    direction: Coord[Direction, str]
     time: Coordof[TimeCoordArray]
-    """
-    The time coordinate is the mid-point of the solution interval used to solve for
-    the calibration parameters.
-    """
     antenna_name: Coordof[AntennaNameArray]
-    """Antenna name. Maps to ``attrs['antenna_xds'].antenna_name``. """
-
-    frequency: Coordof[FrequencyArray]
-    """Center frequencies for each frequency interval used in calibration. """
-
+    frequency: Coordof[FrequencyCoordArray]
     receptor_label: Coordof[ReceptorLabelArray]
-    """
-    Labels for polarization receptor types, e.g. ``['X','Y']``, ``['R','L']``, ``['P','Q']``.
-    """
-    # --- Required Attributes ---
 
-    schema_version: Attr[str]
-    """Semantic version of calibration xds data format."""
-    creator: Attr[CreatorDict]
-    """Creator information (software, version)."""
-    creation_date: Attr[str]
-    """Date calibration dataset was created. Format: YYYY-MM-DDTHH:mm:ss.SSS (ISO 8601)"""
+    GAIN: Data[tuple[Time, AntennaName, Frequency, ReceptorLabel], GainArray]
+    """ Complex gain of each receptor. """
+    FLAG: Data[tuple[Time, AntennaName, Frequency], SolutionFlagArray]
+    """ Solution flags. """
 
-    type_version: Attr[str]
-    """A calibration-specific version number."""
+    _: KW_ONLY
 
-    type: Attr[Literal["antenna_calibration", "baseline_calibration"]] = (
-        "antenna_calibration"
+    type: Attr[Literal["antenna_gain_calibration"]] = "antenna_gain_calibration"
+    """ Type of dataset. Should be ``"antenna_gain_calibration"``. """
+    jones_structure: Attr[Literal["diagonal"]] = "diagonal"
+    """ ``GAIN`` holds the diagonal of the Jones matrix. """
+
+
+@xarray_dataset_schema
+class TroposphericGainXds(SpectralCalibrationXdsBase):
+    """Tropospheric gain (conventionally ``T``): one complex gain per
+    antenna, the same for all its receptors (a scalar Jones matrix), so
+    without a ``receptor_label`` dimension."""
+
+    time: Coordof[TimeCoordArray]
+    antenna_name: Coordof[AntennaNameArray]
+    frequency: Coordof[FrequencyCoordArray]
+
+    GAIN: Data[tuple[Time, AntennaName, Frequency], GainArray]
+    """ Complex gain of each antenna. """
+    FLAG: Data[tuple[Time, AntennaName, Frequency], SolutionFlagArray]
+    """ Solution flags. """
+
+    _: KW_ONLY
+
+    type: Attr[Literal["tropospheric_gain_calibration"]] = (
+        "tropospheric_gain_calibration"
     )
-    """The type of calibration data stored in this xds."""
-
-    # --- Optional Coordinates ---
-
-    field_name: Optional[Coordof[Coord[Time, str]]] = None
-    """Field name."""
-
-    scan_name: Optional[Coordof[ScanArray]] = None
-    """Scan name to identify data taken in the same logical scan."""
-
-    # --- Optional data variables / arrays ---
-
-    # Note to self: we need this stuff too, we were asked for it!
-    TIME_CENTROID: Optional[Dataof[TimeSamplingArray]] = None
-    """
-    The time centroid of the visibility, includes the effects of missing data
-    unlike the ``time`` coordinate, see :py:class:`~xradio.measurement_set.schema.TimeArray`.
-    """
-    TIME_CENTROID_EXTRA_PRECISION: Optional[Dataof[TimeSamplingArray]] = None
-    """Additional precision for ``TIME_CENTROID``"""
-    EFFECTIVE_CHANNEL_WIDTH: Optional[Dataof[EffectiveChannelWidthArray]] = None
-    """The channel bandwidth that includes the effects of missing data."""
-    FREQUENCY_CENTROID: Optional[Dataof[FrequencyCentroidArray]] = None
-    """Includes the effects of missing data unlike ``frequency``."""
-
-    # --- Optional Attributes ---
-
-    # Note that we do not need a spectral_window attribute because the
-    # FrequencyArray coordinate is already required to have one
-
-    reference_antenna: Optional[Attr[str]] = None
-    """The reference antenna (if any) used for this calibration."""
+    """ Type of dataset. Should be ``"tropospheric_gain_calibration"``. """
+    jones_structure: Attr[Literal["scalar"]] = "scalar"
+    """ ``GAIN`` is a scalar Jones matrix. """
 
 
-## The BaselineCalibrationXds is now obsolete, but I am not ready to
-## delete it yet; I need a concrete BaslineCalibration example fleshed
-## out before I let it go.
+@xarray_dataset_schema
+class OpacityXds(SpectralCalibrationXdsBase):
+    """Atmospheric opacity: the optical depth of the atmosphere. It does not
+    depend on polarization, so it has no ``receptor_label`` dimension."""
 
-# @xarray_dataset_schema
-# class BaselineCalibrationXds:
-#     """Calibration dataset for baseline effects"""
+    time: Coordof[TimeCoordArray]
+    antenna_name: Coordof[AntennaNameArray]
+    frequency: Coordof[FrequencyCoordArray]
 
-#     # --- Required Coordinates ---
-#     time: Coordof[TimeCoordArray]
-#     """
-#     The time coordinate is the reference time for the calibration parameters
-#     """
-#     baseline_id: Coordof[BaselineArray]
-#     """ Baseline ID """
-#     frequency: Coordof[FrequencyArray]
-#     """Center frequencies for each channel."""
-#     polarization: Coordof[PolarizationArray]
-#     """
-#     Labels for polarization types, e.g. ``['XX','XY','YX','YY']``, ``['RR','RL','LR','LL']``.
-#     """
-#     calibration_parameter_name: Coordof[CalibrationParameterNameArray]
-#     """Calibration parameter name. """
+    OPACITY: Data[tuple[Time, AntennaName, Frequency], QuantityDimensionlessArray]
+    """ Optical depth. """
+    FLAG: Data[tuple[Time, AntennaName, Frequency], SolutionFlagArray]
+    """ Solution flags. """
 
-#     # --- Required data variables ---
+    _: KW_ONLY
 
-#     BASELINE_CALIBRATION_PARAMETER: Dataof[BaselineCalibrationParameterArray]
-#     """Calibration parameters for baselines"""
+    type: Attr[Literal["opacity_calibration"]] = "opacity_calibration"
+    """ Type of dataset. Should be ``"opacity_calibration"``. """
 
-#     PARAMETER_ERROR: Dataof[ParameterErrorArray]
-#     """Error estimates for calibration paramters"""
 
-#     FLAGS: Dataof[CalibrationFlagArray]
+@xarray_dataset_schema
+class BandpassXds(SpectralCalibrationXdsBase):
+    """Bandpass (conventionally ``B``): one complex gain per receptor, the
+    diagonal of the Jones matrix, resolved in frequency."""
 
-#     baseline_antenna1_name: Coordof[BaselineAntennaNameArray]
-#     """Antenna name for 1st antenna in baseline. Maps to ``attrs['antenna_xds'].antenna_name``"""
+    time: Coordof[TimeCoordArray]
+    antenna_name: Coordof[AntennaNameArray]
+    frequency: Coordof[FrequencyCoordArray]
+    receptor_label: Coordof[ReceptorLabelArray]
 
-#     baseline_antenna2_name: Coordof[BaselineAntennaNameArray]
-#     """Antenna name for 2nd antenna in baseline. Maps to ``attrs['antenna_xds'].antenna_name``"""
+    GAIN: Data[tuple[Time, AntennaName, Frequency, ReceptorLabel], GainArray]
+    """ Complex gain of each receptor and channel. """
+    FLAG: Data[tuple[Time, AntennaName, Frequency], SolutionFlagArray]
+    """ Solution flags. """
 
-#     units: Dataof[CalibrationParameterUnitArray]
+    _: KW_ONLY
 
-#     # --- Required Attributes ---
+    type: Attr[Literal["bandpass_calibration"]] = "bandpass_calibration"
+    """ Type of dataset. Should be ``"bandpass_calibration"``. """
+    jones_structure: Attr[Literal["diagonal"]] = "diagonal"
+    """ ``GAIN`` holds the diagonal of the Jones matrix. """
 
-#     schema_version: Attr[str]
-#     """Semantic version of calibration xds data format."""
-#     creator: Attr[CreatorDict]
-#     """Creator information (software, version)."""
-#     creation_date: Attr[str]
-#     """Date calibration dataset was created. Format: YYYY-MM-DDTHH:mm:ss.SSS (ISO 8601)"""
 
-# type: Attr[Literal["antenna_calibration", "baseline_calibration"]] = (
-#         "baseline_calibration"
-#     )
-#     """
-#     Dataset type
-#     """
+@xarray_dataset_schema
+class LeakageXds(SpectralCalibrationXdsBase):
+    """Polarization leakage (conventionally ``D``): the off-diagonal elements
+    of the Jones matrix, the response of the receptor at each position to the
+    other polarization, resolved in frequency."""
 
-#     # --- Optional Coordinates ---
-#     polarization_mixed: Optional[Coord[tuple[BaselineId, Polarization], str]] = None
-#     """
-#     If the polarizations are not constant over baseline. For mixed polarizations one would
-#     use ['PP', 'PQ', 'QP', 'QQ'] as the polarization labels and then specify here the
-#     actual polarization basis for each baseline using labels from the set of all
-#     combinations of 'X', 'Y', 'R' and 'L'.
-#     """
-#     field_name: Optional[Coordof[Coord[Time, str]]] = None
-#     """Field name."""
-#     scan_name: Optional[Coordof[ScanArray]] = None
-#     """Scan name to identify data taken in the same logical scan"""
+    time: Coordof[TimeCoordArray]
+    antenna_name: Coordof[AntennaNameArray]
+    frequency: Coordof[FrequencyCoordArray]
+    receptor_label: Coordof[ReceptorLabelArray]
 
-#     # --- Optional Attributes ---
+    GAIN: Data[tuple[Time, AntennaName, Frequency, ReceptorLabel], GainArray]
+    """ Leakage of each receptor and channel: the off-diagonal element of
+    its row of the Jones matrix. """
+    FLAG: Data[tuple[Time, AntennaName, Frequency], SolutionFlagArray]
+    """ Solution flags. """
+
+    _: KW_ONLY
+
+    type: Attr[Literal["leakage_calibration"]] = "leakage_calibration"
+    """ Type of dataset. Should be ``"leakage_calibration"``. """
+    jones_structure: Attr[Literal["off_diagonal"]] = "off_diagonal"
+    """ ``GAIN`` holds the off-diagonal elements of the Jones matrix. """
+
+
+@xarray_dataset_schema
+class DelayXds(SpectralCalibrationXdsBase):
+    """Delay (conventionally ``K``): a phase offset and a delay per receptor,
+    which together give the phase ramp
+    ``PHASE + 2 * pi * DELAY * (frequency - reference_frequency)`` across the
+    band. One ramp is solved per band, so the ``frequency`` dimension has
+    length one."""
+
+    time: Coordof[TimeCoordArray]
+    antenna_name: Coordof[AntennaNameArray]
+    frequency: Coordof[FrequencyCoordArray]
+    receptor_label: Coordof[ReceptorLabelArray]
+
+    PHASE: Data[
+        tuple[Time, AntennaName, Frequency, ReceptorLabel], QuantityInRadiansArray
+    ]
+    """ Phase at the reference frequency. """
+    DELAY: Data[
+        tuple[Time, AntennaName, Frequency, ReceptorLabel], QuantityInSecondsArray
+    ]
+    """ Delay: the slope of the phase ramp, divided by ``2 * pi``. """
+    FLAG: Data[tuple[Time, AntennaName, Frequency], SolutionFlagArray]
+    """ Solution flags. """
+
+    _: KW_ONLY
+
+    type: Attr[Literal["delay_calibration"]] = "delay_calibration"
+    """ Type of dataset. Should be ``"delay_calibration"``. """
+
+
+@xarray_dataset_schema
+class AntennaPositionsXds(CalibrationXdsBase):
+    """Antenna position corrections: an offset of the position of each
+    antenna, which depends on neither frequency nor polarization, so it has
+    neither a ``frequency`` nor a ``receptor_label`` dimension."""
+
+    time: Coordof[TimeCoordArray]
+    antenna_name: Coordof[AntennaNameArray]
+    cartesian_pos_label: Coord[CartesianPosLabel, str]
+    """ Labels of the components of the offsets, typically ``("x", "y", "z")``. """
+
+    ANTENNA_POSITION_OFFSET: Data[
+        tuple[Time, AntennaName, CartesianPosLabel], QuantityInMetersArray
+    ]
+    """ Offset to add to the geocentric position of each antenna
+    (``ANTENNA_POSITION`` of the ``antenna_xds``). """
+    FLAG: Data[tuple[Time, AntennaName], SolutionFlagArray]
+    """ Solution flags. """
+
+    _: KW_ONLY
+
+    type: Attr[Literal["antenna_positions_calibration"]] = (
+        "antenna_positions_calibration"
+    )
+    """ Type of dataset. Should be ``"antenna_positions_calibration"``. """
+
+
+@xarray_dataset_schema
+class FringeFitXds(SpectralCalibrationXdsBase):
+    """Fringe fit: the phase, delay and delay rate of each receptor, and the
+    dispersive delay of each antenna, from one solve. The dispersive delay
+    does not depend on polarization, so it has no ``receptor_label``
+    dimension."""
+
+    time: Coordof[TimeCoordArray]
+    antenna_name: Coordof[AntennaNameArray]
+    frequency: Coordof[FrequencyCoordArray]
+    receptor_label: Coordof[ReceptorLabelArray]
+
+    PHASE: Data[
+        tuple[Time, AntennaName, Frequency, ReceptorLabel], QuantityInRadiansArray
+    ]
+    """ Phase at the time of the solution and the reference frequency. """
+    DELAY: Data[
+        tuple[Time, AntennaName, Frequency, ReceptorLabel], QuantityInSecondsArray
+    ]
+    """ Delay: the slope of the phase across frequency, divided by
+    ``2 * pi``. """
+    RATE: Data[
+        tuple[Time, AntennaName, Frequency, ReceptorLabel],
+        QuantityDimensionlessArray,
+    ]
+    """ Delay rate: the time derivative of the delay. """
+    DISPERSIVE_DELAY: Data[tuple[Time, AntennaName, Frequency], QuantityInSecondsArray]
+    """ Dispersive delay: the group delay of a dispersive medium such as the
+    ionosphere, which scales as the inverse square of the frequency, at the
+    reference frequency. """
+    FLAG: Data[tuple[Time, AntennaName, Frequency], SolutionFlagArray]
+    """ Solution flags. """
+
+    _: KW_ONLY
+
+    type: Attr[Literal["fringe_fit_calibration"]] = "fringe_fit_calibration"
+    """ Type of dataset. Should be ``"fringe_fit_calibration"``. """
+
+
+# Calibration types, direction dependent
+@xarray_dataset_schema
+class DirectionDependentPhenomenologicalGainXds(SpectralCalibrationXdsBase):
+    """Direction-dependent general Jones matrix: a
+    :py:class:`PhenomenologicalGainXds` with a ``direction`` dimension first,
+    which indexes the directions (facets) within one field of view."""
+
+    direction: Coordof[DirectionCoordArray]
+    time: Coordof[TimeCoordArray]
+    antenna_name: Coordof[AntennaNameArray]
+    frequency: Coordof[FrequencyCoordArray]
+    receptor_label: Coordof[ReceptorLabelArray]
+    parameter_label: Coordof[ParameterLabelArray]
+    """ The nominal polarizations to which each receptor responds, the
+    columns of the Jones matrix, for example ``["X", "Y"]`` or
+    ``["R", "L"]``. """
+
+    GAIN: Data[
+        tuple[Direction, Time, AntennaName, Frequency, ReceptorLabel, ParameterLabel],
+        GainArray,
+    ]
+    """ Jones matrix elements in each direction. """
+    FLAG: Data[tuple[Direction, Time, AntennaName, Frequency], SolutionFlagArray]
+    """ Solution flags. """
+
+    sky_dir_label: Coord[SkyDirLabel, str] | None = None
+    """ Coordinate labels of sky directions (typically shape 2 and 'ra', 'dec'). """
+    DIRECTION_CENTER: Data[tuple[Direction], SkyCoordArray] | None = None
+    """ Sky coordinates of the center of each direction. """
+
+    _: KW_ONLY
+
+    type: Attr[Literal["dd_phenomenological_gain_calibration"]] = (
+        "dd_phenomenological_gain_calibration"
+    )
+    """ Type of dataset. Should be ``"dd_phenomenological_gain_calibration"``. """
+    jones_structure: Attr[Literal["full"]] = "full"
+    """ ``GAIN`` holds every element of the Jones matrix. """
+
+
+@xarray_dataset_schema
+class IonosphereXds(CalibrationXdsBase):
+    """Ionospheric total electron content in each direction, which depends on
+    neither frequency nor polarization, so it has neither a ``frequency`` nor
+    a ``receptor_label`` dimension."""
+
+    direction: Coordof[DirectionCoordArray]
+    time: Coordof[TimeCoordArray]
+    antenna_name: Coordof[AntennaNameArray]
+
+    TOTAL_ELECTRON_CONTENT: Data[
+        tuple[Direction, Time, AntennaName], QuantityInPerSquareMetersArray
+    ]
+    """ Column density of electrons along the line of sight. """
+    FLAG: Data[tuple[Direction, Time, AntennaName], SolutionFlagArray]
+    """ Solution flags. """
+
+    sky_dir_label: Coord[SkyDirLabel, str] | None = None
+    """ Coordinate labels of sky directions (typically shape 2 and 'ra', 'dec'). """
+    DIRECTION_CENTER: Data[tuple[Direction], SkyCoordArray] | None = None
+    """ Sky coordinates of the center of each direction. """
+
+    _: KW_ONLY
+
+    type: Attr[Literal["ionosphere_calibration"]] = "ionosphere_calibration"
+    """ Type of dataset. Should be ``"ionosphere_calibration"``. """
+
+
+CALIBRATION_DATASET_SCHEMAS = (
+    PhenomenologicalGainXds,
+    AntennaGainXds,
+    TroposphericGainXds,
+    OpacityXds,
+    BandpassXds,
+    LeakageXds,
+    DelayXds,
+    AntennaPositionsXds,
+    FringeFitXds,
+    DirectionDependentPhenomenologicalGainXds,
+    IonosphereXds,
+)
+""" The calibration dataset schemas of xradio, direction independent ones
+first. """

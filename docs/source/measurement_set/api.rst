@@ -34,7 +34,8 @@ sorts distinct frequencies and the engine raises an error, see :doc:`Conventions
 
 The engine accepts the options of the converter that shape the processing set (``partition_scheme``,
 ``partition_filter``, ``main_chunksize``, ``with_pointing``, ``pointing_chunksize`` and the ``*_interpolate`` options),
-and ``drop_variables``, ``skip_columns``, ``partition_cache`` and ``on_partition_error`` (see :py:func:`open_msv2`). A
+and ``drop_variables``, ``skip_columns``, ``partition_cache``, ``on_partition_error`` and ``memory_cache`` (see
+:py:func:`open_msv2`). A
 partition that cannot be opened is left out with a ``RuntimeWarning`` (``on_partition_error="skip"``, the default; the
 other MSv4s keep their names); ``on_partition_error="raise"`` raises instead. Non-monotonic frequencies raise either way;
 ``partition_filter`` can leave those partitions out. An MS without MAIN rows opens as an empty

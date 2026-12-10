@@ -131,6 +131,14 @@ def open_msv2(
           remedy (for a weight from WEIGHT_SPECTRUM or SIGMA_SPECTRUM, every
           read of a partition
           with such a cell; see the API documentation).
+        - memory_cache : bool. False (default): a lazy variable is read from
+          the MS every time it is computed. True: a variable loaded whole
+          (``.load()``, ``.values``, ``.compute()`` with
+          array_backend="xarray") keeps its values, shared by its copies
+          (the variables of later expressions on the tree): it is not read
+          again, nor are its selections, and the values are held in memory as
+          long as the tree or a copy of the variable. Selections of a
+          variable not loaded whole, and Dask chunks, are read as with False.
 
     Returns
     -------

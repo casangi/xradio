@@ -164,6 +164,7 @@ DEFAULTS = {
     "partition_cache": None,
     "on_partition_error": "skip",
     "skip_columns": None,
+    "memory_cache": False,
 }
 
 
@@ -185,6 +186,7 @@ def test_options_are_forwarded_unchanged(driver_calls, tmp_path):
         "partition_cache": "read",
         "on_partition_error": "raise",
         "skip_columns": ["MODEL_DATA"],
+        "memory_cache": True,
     }
     xr.open_datatree(pathlib.Path(ms), engine=_ENGINE, chunks={}, **options)
     assert driver_calls[-1] == (ms, options)

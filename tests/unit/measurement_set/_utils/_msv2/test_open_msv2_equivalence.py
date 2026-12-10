@@ -7,6 +7,7 @@ Also: open_msv2, the partition memo, partition errors, open-time reads and
 file handles.
 """
 
+import collections
 import contextlib
 import copy
 import hashlib
@@ -1196,6 +1197,83 @@ def test_tree_memo_copies_the_attrs_of_indexes(backend_ms, builds):
     change(second)
     assert index_attrs(open_tree()) == expected
     assert len(builds) == 1
+
+
+# --- memory_cache ---------------------------------------------------------------
+
+
+@pytest.fixture
+def loads(monkeypatch):
+    """The reads of the lazy MAIN arrays (_read_selection calls), by column."""
+    counts = collections.Counter()
+    read_selection = backend_arrays.MSv2MainColumnArray._read_selection
+
+    def spy(self, selections):
+        counts[self.col] += 1
+        return read_selection(self, selections)
+
+    monkeypatch.setattr(backend_arrays.MSv2MainColumnArray, "_read_selection", spy)
+    return counts
+
+
+@pytest.mark.parametrize("memory_cache", [False, True])
+def test_memory_cache(backend_ms, loads, memory_cache):
+    """With memory_cache=True, a lazy variable loaded whole keeps its values
+    for the later computations of the tree (copies of the variable), and
+    its selections, as with xarray-ms; by default each loads it from the MS
+    again. The values are the same; selections of a variable not loaded
+    whole and Dask chunks are read every time."""
+    msname = backend_ms("dense")
+    main = ["VISIBILITY", "FLAG", "WEIGHT", "UVW"]
+
+    def open_tree(memory_cache=memory_cache, **options):
+        return xr.open_datatree(
+            msname,
+            engine=ENGINE,
+            partition_cache="read",
+            memory_cache=memory_cache,
+            **options,
+        )
+
+    reference = open_tree(memory_cache=False)
+    name = sorted(reference.children)[0]
+    expected = reference[name].to_dataset()[main].compute()
+    tree = open_tree()
+    loads.clear()
+    for computation in range(3):
+        loaded = tree[name].to_dataset()[main].compute()  # (copies the variables)
+        xr.testing.assert_identical(loaded, expected)
+        assert len(loads) == len(main)
+        assert set(loads.values()) == {1 if memory_cache else computation + 1}
+    selected = expected.VISIBILITY.isel(time=slice(0, 2))
+    loads.clear()
+    for _ in range(2):
+        xr.testing.assert_identical(
+            tree[name].to_dataset().VISIBILITY.isel(time=slice(0, 2)).compute(),
+            selected,
+        )
+    assert sum(loads.values()) == (0 if memory_cache else 2)
+    # (another open, a copy of the tree in the tree memo: values of its own;
+    # selections of a variable not loaded whole are read every time)
+    other = open_tree()
+    loads.clear()
+    for _ in range(2):
+        other[name].to_dataset().VISIBILITY.isel(time=slice(0, 2)).compute()
+    assert list(loads.values()) == [2]
+    loads.clear()
+    other[name].to_dataset()[main].compute()
+    assert len(loads) == len(main) and set(loads.values()) == {1}
+    # (Dask chunks are read by every computation)
+    loads.clear()
+    chunked = open_tree(chunks={})[name].to_dataset()
+    for _ in range(2):
+        chunked.VISIBILITY.compute()
+    assert list(loads.values()) == [2 * chunked.VISIBILITY.data.npartitions]
+
+
+def test_memory_cache_must_be_a_bool(backend_ms):
+    with pytest.raises(TypeError, match="memory_cache must be a bool"):
+        xr.open_datatree(backend_ms("dense"), engine=ENGINE, memory_cache="yes")
 
 
 @pytest.mark.skipif(not hasattr(os, "fork"), reason="needs os.fork")

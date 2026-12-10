@@ -10,7 +10,8 @@ stored in the MS (its XRADIO_PARTITIONS sub-table), then read from it or
 from a per-process memo while the MS is unchanged (see partition_cache.py).
 The trees of opens are memoised too (``TREE_MEMO``): an open of an MS none
 of whose tables changed since an open with the same options gets a copy of
-its tree.
+its tree. With ``memory_cache``, the values of a lazy variable loaded whole
+are kept with the tree (``_keep_loaded_values``).
 """
 
 import collections
@@ -226,6 +227,7 @@ def open_msv2_tree(
     partition_cache: str | None = None,
     on_partition_error: str = "skip",
     skip_columns: str | Iterable[str] | None = None,
+    memory_cache: bool = False,
 ) -> xr.DataTree:
     """
     Open an MSv2 as a processing set DataTree of lazy MSv4s (see
@@ -249,6 +251,8 @@ def open_msv2_tree(
         )
     drop_variables = _check_names("drop_variables", drop_variables)
     skip_columns = _check_names("skip_columns", skip_columns)
+    if not isinstance(memory_cache, bool):
+        raise TypeError(f"memory_cache must be a bool, got {type(memory_cache)}")
     if partition_filter is not None and not callable(partition_filter):
         raise TypeError(
             f"partition_filter must be a callable, got {type(partition_filter)}"
@@ -363,6 +367,9 @@ def open_msv2_tree(
                 )
             PARTITIONS_MEMO.discard_path(path)
             mode = "rebuild" if mode in ("auto", "rebuild") else "off"
+    if memory_cache:
+        # (after TREE_MEMO: the values loaded are this open's own)
+        _keep_loaded_values(tree)
     end = time.perf_counter()
     xradio_logger().info(
         f"Opened {path} with the xradio_msv2 engine: {len(tree.children)} MSv4s of "
@@ -373,6 +380,29 @@ def open_msv2_tree(
         f"{end - built:.2f} s)"
     )
     return tree
+
+
+def _keep_loaded_values(tree: xr.DataTree) -> None:
+    """
+    Keep the values of every lazy variable of ``tree`` (the main data and
+    pointing variables) once loaded whole (``memory_cache``): each gets a
+    MemoryCachedArray of its own under the wrappers that xarray adds (as an
+    engine that opens its datasets with ``xr.open_dataset`` gets). xarray
+    gives every copy of a variable a new MemoryCachedArray of its own
+    (``Variable._copy``); this one is shared by the copies, so that a
+    variable loaded whole (``.load()``, ``.values``: with ``chunks=None``)
+    is not read again from the MS by a later computation, nor are its
+    selections, and its values are held in memory as long as the tree or a
+    copy of the variable. A selection of a variable not loaded whole is read
+    as without it, and so is each Dask chunk (neither is kept).
+    """
+    for node in tree.subtree:
+        ds = node.dataset
+        for name, var in ds.variables.items():
+            if name not in ds.xindexes and isinstance(
+                var._data, xr.core.indexing.LazilyIndexedArray
+            ):
+                var.data = xr.core.indexing.MemoryCachedArray(var._data)
 
 
 def _check_main_is_current(path: str, expected_nrows: int | None = None) -> bool:

@@ -15,6 +15,7 @@ import xarray as xr
 from xradio.calibration_set import schema as cal
 from xradio.schema.check import _DATASET_TYPES, check_dataset, check_datatree
 from xradio.schema.dataclass import xarray_dataclass_to_dataset_schema
+from xradio.schema.export import export_schema_json_file, import_schema_json_file
 
 ANT = ("time", "antenna_name")
 UNPOL = (*ANT, "frequency")
@@ -262,6 +263,18 @@ def test_datatree_of_calibration_datasets_conforms():
     )
     issues = check_datatree(tree)
     assert not issues, str(issues)
+
+
+@pytest.mark.parametrize("cal_type", CATALOGUE)
+def test_exported_schema_checks_the_same(tmp_path, cal_type):
+    """The JSON export of a schema accepts and rejects what the schema does."""
+    export_schema_json_file(CATALOGUE[cal_type].schema, tmp_path / "schema.json")
+    schema = import_schema_json_file(tmp_path / "schema.json")
+    for complete in (False, True):
+        issues = check_dataset(make_calibration_xds(cal_type, complete), schema)
+        assert not issues, str(issues)
+    xds = make_calibration_xds(cal_type)
+    assert check_dataset(xds.drop_vars("FLAG"), schema)
 
 
 @pytest.mark.parametrize(

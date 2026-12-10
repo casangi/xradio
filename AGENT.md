@@ -58,7 +58,8 @@ xradio/
 ├── Makefile                  # python-format (legacy Black target), schema-export
 ├── MANIFEST.in               # sdist include list
 ├── .readthedocs.yaml         # RTD build (installs docs/sphinx.txt + .[casacore])
-├── schemas/                  # JSON exports of VisibilityXds, SpectrumXds, ImageXds (`make schema-export`)
+├── schemas/                  # JSON exports of VisibilityXds, SpectrumXds, ImageXds, and of the calibration
+│                             #   dataset schemas in schemas/calibration/ (`make schema-export`)
 ├── src/xradio/
 │   ├── __init__.py           # ONLY suppresses Zarr v3 warnings (UnstableSpecificationWarning, consolidated-meta). No __version__.
 │   (src/_xradio_xarray_backends.py, a top level module next to xradio/: xarray backend
@@ -85,6 +86,8 @@ xradio/
 │   │       ├── legacy.py      #     upgrade of image zarr stores written by xradio <= 1.2.3 or of older schema versions
 │   │       ├── _blocks.py     #     RegionReader: batched dask computation of the writers' pixel regions
 │   │       └── _casacore/, _fits/, _zarr/, casacore.py, fits.py, zarr.py, image_factory.py, common.py
+│   ├── calibration_set/      # Calibration dataset schemas (schema.py, under development): one dataset per
+│   │                         #   solve, one schema per calibration type (CALIBRATION_DATASET_SCHEMAS), no IO
 │   ├── schema/               # Home-grown xarray-dataclasses reimpl (Data/Coord/Attr + decorators + check.py)
 │   │   ├── coordinates.py     #   coordinate bases (time, frequency, antenna, baseline, scan, receptor label)
 │   │   ├── dimensions.py      #   shared dimension literals (time, frequency, polarization, antenna_name, ...)
@@ -98,7 +101,7 @@ xradio/
 ├── tests/
 │   ├── unit/                 # mirrors src/ tree; per-area conftest.py
 │   └── stakeholder/          # higher-level integration tests
-├── docs/source/             # Sphinx docs (RTD); overview.rst, measurement_set/, image_data/, notebooks
+├── docs/source/             # Sphinx docs (RTD); overview.rst, measurement_set/, image_data/, calibration/, notebooks
 └── scripts/export_schema.py # CLI: export a dataset schema to JSON (used by `make schema-export`)
 ```
 
@@ -415,9 +418,10 @@ grep -rn "zarr_format=ZARR_FORMAT\|consolidate_metadata\|consolidated=" src/xrad
 conda run -n zinc python -m pytest                 # full suite (testpaths=[tests], --strict-markers, --import-mode=importlib)
 conda run -n zinc python -m pytest tests/unit      # unit only
 PATH=<env>/bin:$PATH PYTHONPATH=src make schema-export   # regenerate schemas/{VisibilityXds,SpectrumXds,ImageXds}.json
+                                                        # and schemas/calibration/<type>Xds.json
 ```
 
-- `make schema-export` uses the `python` on `PATH`. Re-run it after any change to a schema class or schema docstring (image, MS, and `schema/measures.py`, `schema/coordinates.py` and `schema/info.py`, whose base field docstrings feed the MSv4 JSON): `tests/unit/schema/test_export.py` fails when `schemas/*.json` are out of date.
+- `make schema-export` uses the `python` on `PATH`. Re-run it after any change to a schema class or schema docstring (image, MS, calibration, and `schema/measures.py`, `schema/coordinates.py` and `schema/info.py`, whose base field docstrings feed the MSv4 and calibration JSON): `tests/unit/schema/test_export.py` fails when `schemas/*.json` or `schemas/calibration/*.json` are out of date, or when `schemas/calibration/` holds a file for a type that `CALIBRATION_DATASET_SCHEMAS` lacks. A new calibration type goes into `CALIBRATION_DATASET_SCHEMAS`, `scripts/export_schema.py` and the Makefile's `CALIBRATION_SCHEMAS`.
 
 - **Public testing helpers** live in `xradio.testing` (pytest-free, reused by external projects / benchviper ASV benchmarks):
   - `assert_xarray_datasets_equal(test, true, *, rtol=1e-7, atol=0.0, check_attrs=True, check_encoding=False)`

@@ -11,9 +11,9 @@ coordinates, the sampling arrays and the attributes defined here, and the
 quantities of :py:mod:`xradio.schema.measures`. The catalogue
 (:py:data:`CALIBRATION_DATASET_SCHEMAS`) covers the range of shapes that
 calibration data takes, without being exhaustive. An application can declare
-a calibration type that it lacks as an extension dataset (see the schema
-documentation), deriving its schema from :py:class:`CalibrationXdsBase`,
-:py:class:`DirectionalCalibrationXdsBase` or
+a calibration type that it lacks as an extension dataset (see
+:ref:`extension datasets`), deriving its schema from
+:py:class:`CalibrationXdsBase`, :py:class:`DirectionalCalibrationXdsBase` or
 :py:class:`SpectralCalibrationXdsBase`.
 
 The datasets follow these conventions:

@@ -61,10 +61,10 @@ astronomy data:
      - ``.img.zarr``
      - Representation of celestial objects and antenna patterns
      - Schema design in progress
-   * - Calibration Data
-     - 0.0.0
+   * - :doc:`Calibration Data <calibration/overview>`
+     - |CALIBRATION_SCHEMA_VERSION|
      - ?
-     - Information for instrument calibration
+     - Calibration solutions, such as gains, bandpasses and delays
      - Schema design in progress
    * - Aperture Models
      - –

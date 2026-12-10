@@ -50,7 +50,11 @@ keeps MAIN open for the reads of a tree, a read opens it only where none is
 kept for the tree: in a process that did not open the MS (a dask or
 multiprocessing worker), the first read of the tree; in any process, the
 first read after its kept MAIN was closed (the open of the MS opens one for
-the reads of its own process, ``KEPT_MAIN.opened_ahead``).
+the reads of its own process, ``KEPT_MAIN.opened_ahead``). In the process
+that opened the MS too, the first read of arrays of the tree restored from
+a pickle (a task pickled and run there: by dask.distributed with threads,
+say) opens one in place of a kept MAIN that no such read opened, as a
+worker's first read does.
 
 Changes after the open: the reads take the partitions as the open made
 them and never look at the MS on disk for changes (xradio reads no lock
@@ -768,11 +772,12 @@ def _spare_fds(ms_path: str) -> bool:
 class _KeptMain:
     """A kept MAIN handle and its reads under way."""
 
-    __slots__ = ("table", "users", "retired", "used")
+    __slots__ = ("table", "users", "retired", "used", "restored")
 
     def __init__(self, table: Any):
         self.table, self.users, self.retired = table, 0, False
         self.used = time.monotonic()  # (when its last read ended)
+        self.restored = False  # (opened by a read of a restored index)
 
 
 class _KeptMainTables:
@@ -806,6 +811,8 @@ class _KeptMainTables:
     a kept handle would keep the write lock and the writable state that a
     writer of the process leaves on it when it closes; nor with casatools.
     In a fork child, the parent's handles are neither used nor closed.
+    A read of arrays restored from a pickle opens a handle in place of one
+    that no such read opened (``table``), as a worker's first read does.
     Closed at exit.
     """
 
@@ -826,20 +833,27 @@ class _KeptMainTables:
         return len(self._entries)
 
     @contextlib.contextmanager
-    def table(self, ms_path: str, token: str | None):
+    def table(self, ms_path: str, token: str | None, restored: bool = False):
         """MAIN of ``ms_path`` for a read of the tree of the open token
         ``token``, and the token it is kept for: the handle kept for the
         tree, or one that the read opens and closes (another backend than
         arcae, ``token`` None, ``max_tables`` 0, or it cannot be opened, say
         for too many open files: then the kept handles that no read uses are
-        closed first; token None)."""
+        closed first; token None). A read of arrays restored from a pickle
+        (``restored``) opens one in place of a kept handle that no such read
+        opened (the open's, say; its reads under way keep it until they
+        end)."""
         if BACKEND != "arcae" or self.max_tables <= 0:
             token = None
         key, entry = (ms_path, token), None
         if token is not None:
             with self._lock:
                 try:
+                    kept = self._entries.get(key)
+                    if restored and kept is not None and not kept.restored:
+                        self._retire(key)
                     entry = self._entry(key)
+                    entry.restored |= restored
                 except Exception as exc:
                     xradio_logger().debug(f"MAIN of {ms_path} was not kept: {exc}")
                     for unused in [k for k, e in self._entries.items() if not e.users]:
@@ -1499,7 +1513,9 @@ class PartitionIndex:
     baseline) index of every row is taken from the per-process memo
     (``INDEX_MEMO``), or rebuilt from the MS (``calc_indx_for_row_split``, the
     converter's own) and checked against the shape and token. Pickles to
-    these fields only (not its memo key, made by every process).
+    these fields only (not its memo key, made by every process); restored
+    from a pickle (``restored``), it reads with a MAIN that a read of such
+    an index opened (``KEPT_MAIN.table``).
 
     Parameters
     ----------
@@ -1530,6 +1546,7 @@ class PartitionIndex:
         "token",
         "open_token",
         "_memo_key",
+        "_restored",
     )
 
     def __init__(
@@ -1550,6 +1567,7 @@ class PartitionIndex:
         self.token = str(token)
         self.open_token = None if open_token is None else str(open_token)
         self._memo_key = None
+        self._restored = False
         if len(self.shape) != 2:
             raise ValueError(f"A (time, baseline) shape is expected, got {shape}")
 
@@ -1590,13 +1608,22 @@ class PartitionIndex:
 
     def __getstate__(self) -> dict:
         return {
-            name: getattr(self, name) for name in self.__slots__ if name != "_memo_key"
+            name: getattr(self, name)
+            for name in self.__slots__
+            if not name.startswith("_")
         }
 
     def __setstate__(self, state: dict) -> None:
         self._memo_key = None
+        self._restored = True
         for name, value in state.items():
             setattr(self, name, value)
+
+    @property
+    def restored(self) -> bool:
+        """Whether the index was restored from a pickle (in a worker, or in
+        the process that opened the MS)."""
+        return self._restored
 
     @property
     def nrows(self) -> int:
@@ -2656,7 +2683,11 @@ class MSv2MainColumnArray(MSv2BackendArray):
                     if out.size:
                         # (opened in the thread / process that reads)
                         table, token = stack.enter_context(
-                            KEPT_MAIN.table(self.index.ms_path, self.index.open_token)
+                            KEPT_MAIN.table(
+                                self.index.ms_path,
+                                self.index.open_token,
+                                self.index.restored,
+                            )
                         )
                         if token is not None:
                             share_key = (self.index.memo_key(), self.col)

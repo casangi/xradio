@@ -3131,7 +3131,9 @@ def test_open_token_survives_pickling(
     """The lazy arrays of a tree carry its open token (one per tree: those of
     MAIN and the pointing_xds built on read) and pickle with it: unpickled
     (as dask does for other processes) they read with the token of the
-    tree; with arcae, in this process, with the MAIN kept for it."""
+    tree; with arcae, also in this process, as in a worker: the first read
+    of one of them opens MAIN in place of the open's, which the other reads
+    of the tree then use."""
     from xradio.measurement_set._utils._msv2 import backend_pointing
 
     opened = []
@@ -3157,11 +3159,15 @@ def test_open_token_survives_pickling(
     for array in arrays:
         assert token_of(pickle.loads(pickler.dumps(array))) == token
     array = next(a for a in arrays if isinstance(a, MSv2MainColumnArray))
-    copied = pickle.loads(pickler.dumps(array))
     key = xr.core.indexing.BasicIndexer((slice(None),) * len(array.shape))
+    values = array[key]
     before = len(opened)
-    assert_same_values(copied[key], array[key])
-    assert len(opened) == before == (1 if BACKEND == "arcae" else 0)
+    for _ in range(2):
+        assert_same_values(pickle.loads(pickler.dumps(array))[key], values)
+    assert_same_values(array[key], values)
+    assert before == (1 if BACKEND == "arcae" else 0)
+    assert len(opened) == 2 * before
+    assert len(backend_arrays.KEPT_MAIN) == before
 
 
 def test_seeded_index_is_used_and_rebuilt_equal(backend_ms):
@@ -3348,6 +3354,24 @@ def test_rows_added_after_the_open_raise_changed(backend_ms, tmp_path):
     backend_arrays.clear_index_memo()  # rebuild: the same check
     with pytest.raises(MSv2ChangedError, match="rows"):
         lazy["FLAG"].values  # noqa: B018
+
+
+@pytest.mark.parametrize("pickler", [pickle, cloudpickle])
+def test_rows_added_after_the_open_raise_changed_in_restored_copies(ms_copy, pickler):
+    """Arrays restored from a pickle in the process that opened the MS (as
+    AstroVIPER's tests run pickled tasks) open MAIN at their first read, as
+    in a worker: rows added after the open raise MSv2ChangedError."""
+    from xradio._utils._casacore.backend import tables
+
+    msname = ms_copy("dense")
+    tree = xr.open_datatree(msname, engine="xradio_msv2", cache=False)
+    array = _lazy_arrays(tree, (MSv2MainColumnArray,))[0]
+    restored = pickle.loads(pickler.dumps(array))
+    with tables.table(msname, readonly=False, ack=False) as main_tb:
+        main_tb.addrows(1)
+    key = xr.core.indexing.BasicIndexer((slice(None),) * len(array.shape))
+    with pytest.raises(MSv2ChangedError, match=r"MAIN table has \d+ rows"):
+        restored[key]
 
 
 def test_rebuilt_index_with_other_baselines_raises_changed(backend_ms, tmp_path):

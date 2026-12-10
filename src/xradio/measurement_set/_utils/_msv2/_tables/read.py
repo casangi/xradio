@@ -1,5 +1,6 @@
 import collections
 import copy
+import functools
 import math
 import os
 import re
@@ -37,13 +38,6 @@ from xradio.measurement_set._utils._msv2._tables.table_query import (
     open_query,
     open_table_ro,
 )
-
-try:
-    # xarray's promotion rules for the fill value of missing cells when
-    # unstacking (Variable._unstack_once)
-    from xarray.core.dtypes import maybe_promote
-except ImportError:  # pragma: no cover - only if xarray moves it
-    maybe_promote = None
 
 CASACORE_TO_PD_TIME_CORRECTION = 3_506_716_800.0
 # Elements per read call of the vectorized sub-table loads (python-casacore #130)
@@ -534,15 +528,25 @@ def _factorized_keys(
     """
     The codes of the rows of a sub-table in the sorted values of each of its
     key columns, and those values (as set_index() factorizes them), or None
-    if the dataset has no rows or has indexes, or a key is not a numeric
-    column of rows without NaN.
+    if the dataset has no rows, has indexes or has a dimension named as a
+    key, or a key is not a numeric column of rows in native byte order
+    without NaN.
     """
-    if xds.sizes.get("row", 0) == 0 or xds.xindexes:
+    if (
+        xds.sizes.get("row", 0) == 0
+        or xds.xindexes
+        or any(name in xds.sizes for name in key_dims)
+    ):
         return None
     codes, levels = [], []
     for name in key_dims:
         key = xds.variables.get(name)
-        if key is None or key.dims != ("row",) or key.dtype.kind not in "iuf":
+        if (
+            key is None
+            or key.dims != ("row",)
+            or key.dtype.kind not in "iuf"
+            or not key.dtype.isnative  # (pandas cannot factorize it)
+        ):
             return None
         key_codes, key_levels = pd.factorize(key.values, sort=True)
         if key_codes.min() < 0:  # NaN
@@ -590,8 +594,8 @@ def _unstack_full_product(xds: xr.Dataset, key_dims: list[str]) -> xr.Dataset | 
     -------
     xr.Dataset | None
         xds with its rows unstacked into key_dims, or None if they are not
-        such a product of numeric keys (or a column is not a numpy array of
-        rows)
+        such a product of keys that _factorized_keys() factorizes (or a
+        column is not a numpy array of rows)
     """
     keys = _factorized_keys(xds, key_dims)
     if keys is None:
@@ -624,6 +628,24 @@ def _unstack_full_product(xds: xr.Dataset, key_dims: list[str]) -> xr.Dataset | 
     return rxds
 
 
+@functools.cache
+def _unstack_fill(dtype: np.dtype) -> tuple[np.dtype, Any]:
+    """
+    The dtype and value with which unstack() fills an array of dtype where
+    combinations of keys have no row: those of the cell that shift() adds,
+    since both promote dtype with xarray's rule for missing values (integers
+    to floats; bool, strings and bytes to object), which is not public API.
+    For an object dtype, a Python object, which np.full_like() puts in every
+    cell, as unstack() does (it converts a numpy scalar for each cell).
+    Memoised per dtype.
+    """
+    added = xr.Variable("x", np.zeros(1, dtype)).shift(x=1)
+    fill_value = added.values[0]
+    if added.dtype == object and isinstance(fill_value, np.generic):
+        fill_value = fill_value.item()
+    return added.dtype, fill_value
+
+
 def _unstack_sparse_product(xds: xr.Dataset, key_dims: list[str]) -> xr.Dataset | None:
     """
     The dataset of redimension_ms_subtable() for a sub-table of numeric keys
@@ -647,22 +669,27 @@ def _unstack_sparse_product(xds: xr.Dataset, key_dims: list[str]) -> xr.Dataset 
     Returns
     -------
     xr.Dataset | None
-        xds with its rows unstacked into key_dims, or None if it has no rows
-        or has indexes, a key is not numeric or holds NaN, or a variable is
-        not a numpy array
+        xds with its rows unstacked into key_dims, or None where it does not
+        apply: keys that _factorized_keys() does not factorize, more
+        combinations of the keys or bytes of a filled variable than an array
+        can hold, cells to fill in a data variable of a void dtype (astype()
+        cannot cast them back to it), or a variable that is not a numpy array
     """
     keys = _factorized_keys(xds, key_dims)
-    if keys is None or maybe_promote is None:
+    if keys is None:
         return None
     codes, levels = keys
     shape = tuple(len(key_levels) for key_levels in levels)
+    n_combinations = math.prod(shape)
+    if n_combinations > np.iinfo(np.intp).max:
+        return None
     # drop_duplicates(): the first row of every combination, in row order
     flat_codes = np.ravel_multi_index(codes, shape)
     unique_codes, first_rows = np.unique(flat_codes, return_index=True)
     rows = np.sort(first_rows)
     # (unstack() reshapes rows that hold every combination once, in key order,
     # since xarray 2026.12)
-    full_ordered = len(rows) == math.prod(shape) and np.array_equal(
+    full_ordered = len(rows) == n_combinations and np.array_equal(
         flat_codes[rows], unique_codes
     )
     codes = [key_codes[rows] for key_codes in codes]
@@ -689,7 +716,11 @@ def _unstack_sparse_product(xds: xr.Dataset, key_dims: list[str]) -> xr.Dataset 
             data = values.reshape(new_shape)
         else:
             if math.prod(new_shape) > kept.size:
-                dtype, fill_value = maybe_promote(var.dtype)
+                dtype, fill_value = _unstack_fill(var.dtype)
+                if math.prod(new_shape) * dtype.itemsize > np.iinfo(np.intp).max:
+                    return None  # (more bytes than an array can hold)
+                if name in data_vars and var.dtype.kind == "V":
+                    return None  # (astype() cannot cast the fill back to it)
                 data = np.full_like(kept, fill_value, dtype=dtype, shape=new_shape)
             else:
                 data = np.empty_like(kept, shape=new_shape)
@@ -752,17 +783,20 @@ def redimension_ms_subtable(xds: xr.Dataset, subt_name: str) -> xr.Dataset:
     }
     key_dims = subt_key_cols[subt_name]
 
-    rxds = xds.copy()
+    # The faster unstacks return None where they do not apply. An error they
+    # raise is a bug and is not caught, but for a lack of memory: the general
+    # path below needs at least as much (and warns if it fails).
     try:
         unstacked = _unstack_full_product(xds, key_dims)
         if unstacked is None:
-            try:
-                unstacked = _unstack_sparse_product(xds, key_dims)
-            except Exception:
-                # (then the general path below makes it, or warns why it cannot)
-                unstacked = None
-        if unstacked is not None:
-            return unstacked
+            unstacked = _unstack_sparse_product(xds, key_dims)
+    except MemoryError:
+        unstacked = None
+    if unstacked is not None:
+        return unstacked
+
+    rxds = xds.copy()
+    try:
         # drop_duplicates() needed (https://github.com/casangi/xradio/issues/185). Examples:
         # - Some early ALMA datasets have bogus WEATHER tables with many/most rows with
         #   (ANTENNA_ID=0, TIME=0) and no other columns to figure out the right IDs, such

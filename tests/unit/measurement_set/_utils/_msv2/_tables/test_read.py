@@ -675,23 +675,207 @@ def test_redimension_ms_subtable_sparse_product(rows, shuffle, monkeypatch):
             assert var.values.strides == expected[name].values.strides, name
 
 
-def test_redimension_ms_subtable_sparse_product_fails(monkeypatch):
-    """Rows that cannot be unstacked without set_index() and unstack() are
-    unstacked with these (not left as rows, with a warning)."""
+@pytest.mark.parametrize(
+    "dtype",
+    [
+        *(np.bool_, np.int8, np.int16, np.int32, np.int64),
+        *(np.uint8, np.uint16, np.uint32, np.uint64),
+        *(np.float32, np.float64, np.complex64, np.complex128),
+        *("datetime64[ns]", "timedelta64[ns]", "U3", "S3", object),
+    ],
+)
+def test_redimension_ms_subtable_sparse_product_dtypes(dtype, monkeypatch):
+    """
+    Variables of every dtype are unstacked with the dtypes and fill values of
+    set_index(), drop_duplicates() and unstack() where combinations of the
+    keys have no row: a data variable cast back to its dtype, a coordinate
+    not, the same values bit for bit (as Python objects in object arrays,
+    where the cells without a row share one fill value).
+    """
     import xarray as xr
 
     from xradio.measurement_set._utils._msv2._tables import read as read_module
 
-    def fail(xds, key_dims):
-        raise ValueError("cannot unstack")
+    # (two combinations missing: their cells share one fill value)
+    xds = phase_cal_sparse_rows_xds("missing").isel(row=slice(1, None))
+    column = ("row", np.arange(xds.sizes["row"]).astype(dtype))
+    xds = xds.assign(VALUE=column).assign_coords(LABEL=column)
 
-    xds = phase_cal_sparse_rows_xds("missing")
+    assert read_module._unstack_sparse_product(xds, PHASE_CAL_KEYS) is not None
+    res = read_module.redimension_ms_subtable(xds, "PHASE_CAL")
     monkeypatch.setattr(read_module, "_unstack_sparse_product", lambda *args: None)
     expected = read_module.redimension_ms_subtable(xds, "PHASE_CAL")
-    monkeypatch.setattr(read_module, "_unstack_sparse_product", fail)
+
+    xr.testing.assert_identical(res, expected)
+    for name in ("VALUE", "LABEL"):
+        values, expected_values = res[name].values, expected[name].values
+        assert values.dtype == expected_values.dtype, name
+        if values.dtype == object:
+            assert list(map(type, values.flat)) == list(map(type, expected_values.flat))
+            fills, expected_fills = (
+                {id(value) for value in array.flat if value != value}  # (NaN)
+                for array in (values, expected_values)
+            )
+            assert len(fills) == len(expected_fills) == 1, name
+        else:
+            assert values.tobytes() == expected_values.tobytes(), name
+
+
+@pytest.mark.parametrize("with_data", [False, True])
+def test_redimension_ms_subtable_too_many_combinations(with_data, monkeypatch):
+    """
+    Keys with more combinations than an array can hold are left to
+    set_index() and unstack(): these unstack the key columns alone, and with
+    a data variable, which cannot be unstacked, the rows are left as they
+    are, with a warning.
+    """
+    import types
+
+    import xarray as xr
+
+    from xradio.measurement_set._utils._msv2._tables import read as read_module
+
+    keys = ["ANTENNA1", "ANTENNA2", "FEED_ID", "SPECTRAL_WINDOW_ID", "TIME"]
+    n_rows = 6400  # (6400**5 combinations, more than 2**63)
+    xds = xr.Dataset(
+        coords={key: ("row", np.arange(n_rows) + i) for i, key in enumerate(keys)}
+    )
+    if with_data:
+        xds["OFFSET"] = ("row", np.ones(n_rows))
+    warnings = []
+    logger = types.SimpleNamespace(warning=warnings.append)
+    monkeypatch.setattr(read_module, "xradio_logger", lambda: logger)
+
+    assert read_module._unstack_sparse_product(xds, keys) is None
+    res = read_module.redimension_ms_subtable(xds, "FREQ_OFFSET")
+    assert len(warnings) == (1 if with_data else 0)
+    monkeypatch.setattr(read_module, "_unstack_sparse_product", lambda *args: None)
+    expected = read_module.redimension_ms_subtable(xds, "FREQ_OFFSET")
+
+    xr.testing.assert_identical(res, expected)
+    if with_data:
+        xr.testing.assert_identical(res, xds)
+    else:
+        assert dict(res.sizes) == dict.fromkeys(keys, n_rows)
+
+
+def unstacked_by_set_index(xds, subt_name, monkeypatch):
+    """redimension_ms_subtable() with set_index(), drop_duplicates() and
+    unstack() alone, and its warnings."""
+    import types
+
+    from xradio.measurement_set._utils._msv2._tables import read as read_module
+
+    warnings = []
+    logger = types.SimpleNamespace(warning=warnings.append)
+    with monkeypatch.context() as patch:
+        patch.setattr(read_module, "xradio_logger", lambda: logger)
+        patch.setattr(read_module, "_unstack_full_product", lambda *args: None)
+        patch.setattr(read_module, "_unstack_sparse_product", lambda *args: None)
+        return read_module.redimension_ms_subtable(xds, subt_name), warnings
+
+
+def left_to_set_index_xds(case):
+    """A sub-table that the unstacks without set_index() and unstack() cannot
+    make, its name and its keys."""
+    import xarray as xr
+
+    if case == "big_endian_keys":
+        return phase_cal_rows_xds(key_dtype=">i4"), "PHASE_CAL", PHASE_CAL_KEYS
+    if case == "key_dimension":
+        xds = phase_cal_rows_xds().assign(X=("ANTENNA_ID", np.arange(3.0)))
+        return xds, "PHASE_CAL", PHASE_CAL_KEYS
+    if case == "void_fill":
+        xds = phase_cal_sparse_rows_xds("missing")
+        xds = xds.assign(V=("row", np.zeros(xds.sizes["row"], "V4")))
+        return xds, "PHASE_CAL", PHASE_CAL_KEYS
+    # (3000**5 combinations, fewer than 2**63, of 8 values of 8 bytes: more)
+    keys = ["ANTENNA1", "ANTENNA2", "FEED_ID", "SPECTRAL_WINDOW_ID", "TIME"]
+    xds = xr.Dataset(
+        {"OFFSET": (("row", "dim_1"), np.ones((3000, 8)))},
+        coords={key: ("row", np.arange(3000) + i) for i, key in enumerate(keys)},
+    )
+    return xds, "FREQ_OFFSET", keys
+
+
+@pytest.mark.parametrize(
+    "case", ["big_endian_keys", "key_dimension", "void_fill", "too_many_bytes"]
+)
+def test_redimension_ms_subtable_left_to_set_index(case, monkeypatch):
+    """
+    The unstacks without set_index() and unstack() leave to these the
+    sub-tables they cannot make, which these cannot make either (they warn,
+    and leave the rows as they are): keys in non-native byte order (pandas
+    cannot factorize them), a dimension named as a key, cells to fill in a
+    data variable of a void dtype (astype() cannot cast them back to it),
+    filled arrays of more bytes than an array can hold.
+    """
+    import types
+
+    import xarray as xr
+
+    from xradio.measurement_set._utils._msv2._tables import read as read_module
+
+    xds, subt_name, key_dims = left_to_set_index_xds(case)
+    expected, expected_warnings = unstacked_by_set_index(xds, subt_name, monkeypatch)
+    warnings = []
+    logger = types.SimpleNamespace(warning=warnings.append)
+    monkeypatch.setattr(read_module, "xradio_logger", lambda: logger)
+
+    assert read_module._unstack_full_product(xds, key_dims) is None
+    assert read_module._unstack_sparse_product(xds, key_dims) is None
+    res = read_module.redimension_ms_subtable(xds, subt_name)
+
+    xr.testing.assert_identical(res, expected)
+    xr.testing.assert_identical(res, xds)
+    assert len(warnings) == len(expected_warnings) == 1
+
+
+@pytest.mark.parametrize(
+    "fast_path", ["_unstack_full_product", "_unstack_sparse_product"]
+)
+def test_redimension_ms_subtable_fast_path_fails(fast_path, monkeypatch):
+    """An error of the unstacks without set_index() and unstack() is a bug:
+    it is raised, not hidden by these making the dataset again or by their
+    warning."""
+    import types
+
+    from xradio.measurement_set._utils._msv2._tables import read as read_module
+
+    def fail(xds, key_dims):
+        raise IndexError("index 7 is out of bounds")
+
+    warnings = []
+    logger = types.SimpleNamespace(warning=warnings.append)
+    monkeypatch.setattr(read_module, "xradio_logger", lambda: logger)
+    monkeypatch.setattr(read_module, fast_path, fail)
+    xds = phase_cal_sparse_rows_xds("missing")
+
+    with pytest.raises(IndexError, match="index 7 is out of bounds"):
+        read_module.redimension_ms_subtable(xds, "PHASE_CAL")
+    assert not warnings
+
+
+@pytest.mark.parametrize(
+    "fast_path", ["_unstack_full_product", "_unstack_sparse_product"]
+)
+def test_redimension_ms_subtable_fast_path_out_of_memory(fast_path, monkeypatch):
+    """Arrays too large for memory in an unstack without set_index() and
+    unstack() leave the sub-table to these, which need as much memory (and
+    warn if they cannot have it)."""
+    import xarray as xr
+
+    from xradio.measurement_set._utils._msv2._tables import read as read_module
+
+    def out_of_memory(xds, key_dims):
+        raise MemoryError("Unable to allocate 566. TiB")
+
+    xds = phase_cal_sparse_rows_xds("missing")
+    expected, _ = unstacked_by_set_index(xds, "PHASE_CAL", monkeypatch)
+    monkeypatch.setattr(read_module, fast_path, out_of_memory)
     res = read_module.redimension_ms_subtable(xds, "PHASE_CAL")
 
-    assert "row" not in res.dims
+    assert "row" not in expected.dims
     xr.testing.assert_identical(res, expected)
 
 

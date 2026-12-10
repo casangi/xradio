@@ -1961,7 +1961,7 @@ def build_partition(
                 in_file,
                 "OBSERVATION",
                 rename_ids=subt_rename_ids["OBSERVATION"],
-                taql_where=f" where ROWID() = {observation_id}",
+                rows=observation_id,
             )
 
             if scan_intents == "None":

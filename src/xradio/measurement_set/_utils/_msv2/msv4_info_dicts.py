@@ -94,7 +94,7 @@ def create_observation_info(
         in_file,
         "OBSERVATION",
         rename_ids=subt_rename_ids["OBSERVATION"],
-        taql_where=f" where ROWID() = {observation_id}",
+        rows=observation_id,
     )
 
     observation_info = {
@@ -347,7 +347,7 @@ def create_processor_info(in_file: str, processor_id: int) -> dict[str, str]:
         in_file,
         "PROCESSOR",
         rename_ids=subt_rename_ids["PROCESSOR"],
-        taql_where=f" where ROWID() = {processor_id}",
+        rows=processor_id,
     )
 
     # Many telescopes (ASKAP, MeerKAT, SKA-Mid, VLBI, VLBA, ngEHT) seem to

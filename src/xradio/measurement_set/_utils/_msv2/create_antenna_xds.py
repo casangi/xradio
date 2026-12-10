@@ -122,7 +122,7 @@ def extract_antenna_info(
         in_file,
         "ANTENNA",
         rename_ids=subt_rename_ids["ANTENNA"],
-        taql_where=f" where (ROWID() IN [{','.join(map(str, unique_antenna_id))}])",  # order is not guaranteed
+        rows=unique_antenna_id,  # order is not guaranteed
     )
     generic_ant_xds = generic_ant_xds.assign_coords({"antenna_id": unique_antenna_id})
 
@@ -213,8 +213,8 @@ def extract_feed_info(
         in_file,
         "FEED",
         rename_ids=subt_rename_ids["FEED"],
-        taql_where=f" where (ANTENNA_ID IN [{','.join(map(str, antenna_id))}]) AND (FEED_ID IN [{','.join(map(str, feed_id))}])",
-    )  # Some Lofar and MeerKAT data have the spw column set to -1 so we can't use '(SPECTRAL_WINDOW_ID = {spectral_window_id})'
+        select={"ANTENNA_ID": antenna_id, "FEED_ID": feed_id},
+    )  # Some Lofar and MeerKAT data have the spw column set to -1 so we can't select SPECTRAL_WINDOW_ID
 
     if not generic_feed_xds:
         # Some MSv2 have a FEED table that does not cover all antenna_id (and feed_id)
@@ -325,7 +325,10 @@ def create_gain_curve_xds(
     generic_gain_curve_xds = load_generic_table(
         in_file,
         "GAIN_CURVE",
-        taql_where=f" where (ANTENNA_ID IN [{','.join(map(str, ant_xds.antenna_id.values))}]) AND (SPECTRAL_WINDOW_ID = {spectral_window_id})",
+        select={
+            "ANTENNA_ID": ant_xds.antenna_id.values,
+            "SPECTRAL_WINDOW_ID": spectral_window_id,
+        },
     )
 
     if not generic_gain_curve_xds.data_vars:
@@ -441,7 +444,11 @@ def create_phase_calibration_xds(
         in_file,
         "PHASE_CAL",
         timecols=["TIME"],
-        taql_where=f" {taql_time_range} AND (ANTENNA_ID IN [{','.join(map(str, ant_xds.antenna_id.values))}]) AND (SPECTRAL_WINDOW_ID = {spectral_window_id})",
+        taql_where=taql_time_range,
+        select={
+            "ANTENNA_ID": ant_xds.antenna_id.values,
+            "SPECTRAL_WINDOW_ID": spectral_window_id,
+        },
     )
 
     assert len(generic_phase_cal_xds.SPECTRAL_WINDOW_ID) == 1, (

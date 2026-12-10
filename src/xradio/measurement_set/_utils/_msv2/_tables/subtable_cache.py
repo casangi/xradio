@@ -16,8 +16,8 @@ selection. With a cache active (see ``activate_subtable_cache``):
 - ``load_generic_table`` reads the columns of the other sub-tables with
   vectorized, bounded reads instead of one ``row()`` dict per table row.
 - ``load_generic_table`` reads a small sub-table (``SUBTABLE_SELECT_MAX_*``)
-  whole once and selects the rows of every partition (TaQL wheres of integer
-  comparisons) in memory (``read_subtable_rows``).
+  whole once and selects the rows of every partition (``rows`` and
+  ``select`` without a TaQL where) in memory (``read_subtable_rows``).
 
 The output is identical to the uncached reads. The MS must not change during a
 conversion.

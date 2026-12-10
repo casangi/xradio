@@ -638,13 +638,15 @@ def extract_source_info(
         return data_vars, {"source_name": ("field_name", unknown)}, 0
 
     unique_source_id = unique_1d(source_id)
-    taql_where = f"where (SOURCE_ID IN [{','.join(map(str, unique_source_id))}]) AND (SPECTRAL_WINDOW_ID = {spectral_window_id})"
 
     source_xds = load_generic_table(
         path,
         "SOURCE",
         ignore=["SOURCE_MODEL"],  # Trying to read SOURCE_MODEL causes an error.
-        taql_where=taql_where,
+        select={
+            "SOURCE_ID": unique_source_id,
+            "SPECTRAL_WINDOW_ID": spectral_window_id,
+        },
     )
 
     if len(source_xds.data_vars) == 0:  # The source xds is empty.
@@ -797,12 +799,11 @@ def extract_field_info_and_check_ephemeris(
     unique_field_id = unique_1d(
         field_id
     )  # field_ids can be repeated so that the time mapping is correct if there are multiple fields. The load_generic_table required unique field_ids.
-    taql_where = f"where (ROWID() IN [{','.join(map(str, unique_field_id))}])"
     field_xds = load_generic_table(
         in_file,
         "FIELD",
         rename_ids=subt_rename_ids["FIELD"],
-        taql_where=taql_where,
+        rows=unique_field_id,
     )
 
     assert len(field_xds.poly_id) == 1, (
@@ -826,7 +827,7 @@ def extract_field_info_and_check_ephemeris(
     if "EPHEMERIS_ID" in field_xds:
         # Note: this assumes partition_scheme includes "FIELD_ID"
         ephemeris_id = check_if_consistent(
-            field_xds.EPHEMERIS_ID, "EPHEMERIS_ID", taql_where
+            field_xds.EPHEMERIS_ID, "EPHEMERIS_ID", f"field_id {unique_field_id}"
         )
 
         if ephemeris_id > -1:

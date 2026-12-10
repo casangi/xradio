@@ -19,7 +19,6 @@ from xradio.measurement_set._utils._msv2._tables.read import (
     load_generic_table,
     make_taql_where_between_min_max,
     table_exists,
-    table_has_column,
 )
 from xradio.measurement_set._utils._msv2._tables.read_pointing import (
     load_cached_pointing_generic_xds,
@@ -28,39 +27,6 @@ from xradio.measurement_set._utils._msv2.subtables import subt_rename_ids
 from xradio.measurement_set._utils._utils.interpolate import (
     rename_and_interpolate_to_time,
 )
-
-
-def make_taql_where_weather(
-    in_file: str, ant_xds_station_name_ids: xr.DataArray
-) -> str:
-    """
-    The use of taql_where with WEATHER is complicated because of ALMA and its
-    (ab)use of NS_WX_STATION_ID vs. ANTENNA_ID (all -1) (see read.py). We
-    cannot simply use a 'WHERE ANTENNA_ID=...'. This function produces a TaQL
-    where string that uses ANTENNA_ID/NS_WX_STATION_ID depending on waht is
-    found in the WEATHER subtable.
-
-    Parameters
-    ----------
-    in_file : str
-        Input MS name.
-    ant_xds_station_name_ids : xr.DataArray
-        station name data array from antenna_xds, with name/id information
-
-    Returns
-    -------
-    taql_where: str
-        WHERE substring safe to use in taql_where when loading WEATHER subtable
-    """
-    weather_path = os.path.join(in_file, "WEATHER")
-    if table_exists(weather_path) and table_has_column(
-        weather_path, "NS_WX_STATION_ID"
-    ):
-        taql_where = f"WHERE (NS_WX_STATION_ID IN [{','.join(map(str, ant_xds_station_name_ids.antenna_id.values))}])"
-    else:
-        taql_where = f"WHERE (ANTENNA_ID IN [{','.join(map(str, ant_xds_station_name_ids.antenna_id.values))}])"
-
-    return taql_where
 
 
 def prepare_generic_weather_xds_and_station_name(
@@ -119,13 +85,14 @@ def prepare_generic_weather_xds_and_station_name(
             )
 
     else:
-        taql_where = make_taql_where_weather(in_file, ant_position_with_ids)
+        # (in a WEATHER of importasdm, ANTENNA_ID selects NS_WX_STATION_ID: see
+        # load_generic_table)
         generic_weather_xds = load_generic_table(
             in_file,
             "WEATHER",
             timecols=["TIME"],
             rename_ids=subt_rename_ids["WEATHER"],
-            taql_where=taql_where,
+            select={"ANTENNA_ID": ant_position_with_ids.antenna_id.values},
         )
 
         if not generic_weather_xds.data_vars:
@@ -424,21 +391,14 @@ def create_pointing_xds(
         taql_time_range = make_taql_where_between_min_max(
             time_min_max, in_file, "POINTING", "TIME"
         )
-
-        if taql_time_range is None:
-            taql_where = f"WHERE (ANTENNA_ID IN [{','.join(map(str, ant_xds_name_ids.antenna_id.values))}])"
-        else:
-            taql_where = (
-                taql_time_range
-                + f" AND (ANTENNA_ID IN [{','.join(map(str, ant_xds_name_ids.antenna_id.values))}])"
-            )
         # Read POINTING table into a Xarray Dataset.
         generic_pointing_xds = load_generic_table(
             in_file,
             "POINTING",
             timecols=["TIME"],
             rename_ids=subt_rename_ids["POINTING"],
-            taql_where=taql_where,
+            taql_where=taql_time_range,
+            select={"ANTENNA_ID": ant_xds_name_ids.antenna_id.values},
         )
 
     if not generic_pointing_xds.data_vars:
@@ -599,10 +559,10 @@ def create_system_calibration_xds(
             "SYSCAL",
             timecols=["TIME"],
             rename_ids=subt_rename_ids["SYSCAL"],
-            taql_where=(
-                f" where (SPECTRAL_WINDOW_ID = {spectral_window_id})"
-                f" AND (ANTENNA_ID IN [{','.join(map(str, ant_xds.antenna_id.values))}])"
-            ),
+            select={
+                "SPECTRAL_WINDOW_ID": spectral_window_id,
+                "ANTENNA_ID": ant_xds.antenna_id.values,
+            },
         )
     except ValueError as _exc:
         return None
@@ -749,7 +709,7 @@ def create_phased_array_xds(
             # Some MSes carry COORDINATE_SYSTEM as a copy of COORDINATE_AXES
             # due to a past ambiguity on the PHASED_ARRAY schema
             ignore=["COORDINATE_SYSTEM"],
-            taql_where=f"where (ANTENNA_ID IN [{','.join(map(str, antenna_ids))}])",
+            select={"ANTENNA_ID": antenna_ids},
         )
     except ValueError as exc:
         xradio_logger().debug(

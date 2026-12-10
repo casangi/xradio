@@ -21,44 +21,6 @@ def test_table_exists(tab_name, expected_result, request):
 
 
 @pytest.mark.parametrize(
-    "tab_name, col_name, expected_result",
-    [
-        ("ms_minimal_required", "TIME", True),
-        ("ms_minimal_required", "WEIGHT_SPECTRUM", False),
-        ("ms_minimal_required", "WEIGHT", True),
-        ("ms_minimal_required", "DATA", True),
-        ("ms_minimal_required", "TIME_CENTROID", True),
-        ("ms_minimal_required", "FOO_INEXISTENT", False),
-    ],
-)
-def test_table_has_column(tab_name, col_name, expected_result, request):
-    from xradio.measurement_set._utils._msv2._tables.read import table_has_column
-
-    fixture = request.getfixturevalue(tab_name)
-    fname = fixture.fname if isinstance(fixture, tuple) else fixture
-    assert table_has_column(fname, col_name) == expected_result
-
-
-@pytest.mark.parametrize(
-    "tab_name, col_name, expected_raises",
-    [
-        ("ms_tab_nonexistent", "DATA", pytest.raises(RuntimeError)),
-        ("ms_tab_nonexistent", "ANY", pytest.raises(RuntimeError)),
-        ("generic_antenna_xds_min", "TIME", pytest.raises(RuntimeError)),
-        ("generic_source_xds_min", "ANTENNA1", pytest.raises(RuntimeError)),
-    ],
-)
-def test_table_has_column_raises(tab_name, col_name, expected_raises, request):
-    from xradio.measurement_set._utils._msv2._tables.read import table_has_column
-
-    fixture = request.getfixturevalue(tab_name)
-    fname = fixture.fname if isinstance(fixture, tuple) else fixture
-
-    with expected_raises:
-        _res = table_has_column(fname, col_name)
-
-
-@pytest.mark.parametrize(
     "times, to_datetime, expected_result",
     [
         (
@@ -1681,43 +1643,92 @@ def test_load_generic_table_memoized(ms_minimal_required):
     assert cache.stats["memo_misses"] == 0 and cache.stats["memo_hits"] == 0
 
 
+def test_load_generic_table_memo_of_selections(ms_minimal_required):
+    """A memoized sub-table loaded with a selection is memoized by selection."""
+    from xradio.measurement_set._utils._msv2._tables.read import load_generic_table
+    from xradio.measurement_set._utils._msv2._tables.subtable_cache import (
+        SubtableCache,
+        activate_subtable_cache,
+    )
+
+    fname = ms_minimal_required.fname
+    selections = [{"rows": 0}, {"rows": 1}, {"select": {"ANTENNA_ID": 1}}]
+    expected = [load_generic_table(fname, "FEED", **kwargs) for kwargs in selections]
+    assert not expected[0].identical(expected[1])
+    cache = SubtableCache()
+    with activate_subtable_cache(cache):
+        for _ in range(2):
+            for kwargs, xds in zip(selections, expected, strict=True):
+                actual = load_generic_table(fname, "FEED", **kwargs)
+                _assert_xds_bit_identical(xds, actual)
+    assert cache.stats["memo_misses"] == 3 and cache.stats["memo_hits"] == 3
+
+
 @pytest.mark.parametrize(
-    "taql_where, expected",
+    "rows, select, expected",
     [
-        (None, []),
-        ("  ", []),
-        (" where ROWID() = 2", [("ROWID()", [2])]),
-        ("where (ROWID() IN [0,2,3])", [("ROWID()", [0, 2, 3])]),
+        (None, None, ()),
+        (None, {}, ()),
+        (2, None, (("ROWID()", (2,)),)),
+        (np.array([0, 2, 3], dtype=np.int32), None, (("ROWID()", (0, 2, 3)),)),
         (
-            " WHERE (ANTENNA_ID IN [1, -1]) AND (SPECTRAL_WINDOW_ID = 0)",
-            [("ANTENNA_ID", [1, -1]), ("SPECTRAL_WINDOW_ID", [0])],
+            [3, 1],
+            {"ANTENNA_ID": np.array([1, -1]), "SPECTRAL_WINDOW_ID": np.uint8(0)},
+            (
+                ("ROWID()", (3, 1)),
+                ("ANTENNA_ID", (1, -1)),
+                ("SPECTRAL_WINDOW_ID", (0,)),
+            ),
         ),
-        (" where TIME > 3", None),
-        (" where (TIME BETWEEN 1 AND 2)", None),
-        (" where (ROWID() IN [1]", None),
-        (" where (ANTENNA_ID IN [1]) OR (FEED_ID = 0)", None),
-        (" where ANTENNA_ID IN []", None),
-        ("orderby TIME", None),
-        (" where ROWID() = 010", None),  # only decimal literals
-        (" where ROWID() = 1234567890123456789", None),  # not always an int64
-        (" where ROWID() = ٣", None),  # only ASCII digits
-        (" where\tROWID() = 1", None),  # only spaces
-        (" where ANTENNA_ID=-1", [("ANTENNA_ID", [-1])]),
-        (" where ROWID()IN [1]", [("ROWID()", [1])]),
-        (" where (S_SHORT IN [1])", None),  # only ROWID() and *_ID columns
-        (" where ASC = 1", None),  # (a TaQL keyword)
-        (" where XIN[1]", None),  # (TaQL: the cell element of XIN)
-        (" where ANTENNA_IDIN [1]", None),
+        ([], {"FEED_ID": np.array([], dtype=int)}, (("ROWID()", ()), ("FEED_ID", ()))),
     ],
 )
-def test_parse_taql_where(taql_where, expected):
-    from xradio.measurement_set._utils._msv2._tables.read import parse_taql_where
+def test_selection_terms(rows, select, expected):
+    """The terms of a selection: Python ints, in the order given."""
+    from xradio.measurement_set._utils._msv2._tables.read import _selection_terms
 
-    terms = parse_taql_where(taql_where)
-    if expected is None:
-        assert terms is None
-    else:
-        assert [(col, values.tolist()) for col, values in terms] == expected
+    terms = _selection_terms(rows, select)
+    assert terms == expected
+    assert all(type(value) is int for _, values in terms for value in values)
+
+
+@pytest.mark.parametrize(
+    "rows, select",
+    [([1.5], None), (None, {"ANTENNA_ID": ["1"]}), (None, {"S_BOOL": True})],
+)
+def test_selection_terms_not_integers(rows, select):
+    from xradio.measurement_set._utils._msv2._tables.read import _selection_terms
+
+    with pytest.raises(TypeError, match="are not integers"):
+        _selection_terms(rows, select)
+
+
+@pytest.mark.parametrize(
+    "taql_where, terms, antenna_id_col, expected",
+    [
+        (None, (), "ANTENNA_ID", ""),
+        ("where TIME > 3", (), "ANTENNA_ID", "where TIME > 3"),
+        (None, (("ROWID()", (0, 2)),), "ANTENNA_ID", "where (ROWID() IN [0,2])"),
+        (
+            "where TIME >= 1 AND TIME <= 2",
+            (("ANTENNA_ID", (1, -1)), ("SPECTRAL_WINDOW_ID", (0,))),
+            "ANTENNA_ID",
+            "where TIME >= 1 AND TIME <= 2 AND (ANTENNA_ID IN [1,-1])"
+            " AND (SPECTRAL_WINDOW_ID IN [0])",
+        ),
+        (
+            None,
+            (("ANTENNA_ID", (1, 3)), ("NS_WX_STATION_ID", (3,))),
+            "NS_WX_STATION_ID",
+            "where (NS_WX_STATION_ID IN [1,3]) AND (NS_WX_STATION_ID IN [3])",
+        ),
+    ],
+)
+def test_taql_where(taql_where, terms, antenna_id_col, expected):
+    """The TaQL where of a selection."""
+    from xradio.measurement_set._utils._msv2._tables.read import _taql_where
+
+    assert _taql_where(taql_where, terms, antenna_id_col) == expected
 
 
 def _load_selected_and_with_taql(monkeypatch, path, tname, **kwargs):
@@ -1740,7 +1751,7 @@ def _load_selected_and_with_taql(monkeypatch, path, tname, **kwargs):
 
     selected = load()
     with monkeypatch.context() as patch:
-        patch.setattr(read_module, "parse_taql_where", lambda taql_where: None)
+        patch.setattr(read_module, "_load_selected_rows", lambda *args: None)
         with_taql = load()
     assert with_taql[1] == 0
     return selected, with_taql[0]
@@ -1748,21 +1759,23 @@ def _load_selected_and_with_taql(monkeypatch, path, tname, **kwargs):
 
 @pytest.mark.parametrize("ignore", [[], ["S_UCHAR", "A_STRING"]])
 @pytest.mark.parametrize(
-    "taql_where",
+    "selection, expected_rows",
     [
-        None,
-        " where ROWID() = 5",
-        " where ROWID() = 40",  # no row
-        " where (ROWID() IN [0,4,8])",  # S_STRING values of one length
-        " where (ROWID() IN [7,1,3,3])",
-        " where (ROWID() IN [0,3])",  # A_VAR cells of one shape
-        " where (ROWID() IN [1,2,3])",  # A_UNDEF cells all defined
-        "WHERE (ANTENNA_ID IN [1,2]) AND (ROWID() IN [1,2,4,5,7])",
-        " where (ANTENNA_ID = 7)",  # no row
+        ({}, list(range(12))),
+        ({"rows": 5}, [5]),
+        ({"rows": 40}, []),
+        ({"rows": [0, 4, 8]}, [0, 4, 8]),  # S_STRING values of one length
+        ({"rows": [7, 1, 3, 3]}, [1, 3, 7]),
+        ({"rows": [0, 3]}, [0, 3]),  # A_VAR cells of one shape
+        ({"rows": [1, 2, 3]}, [1, 2, 3]),  # A_UNDEF cells all defined
+        ({"rows": [1, 2, 4, 5, 7], "select": {"ANTENNA_ID": [1, 2]}}, [1, 2, 4, 5, 7]),
+        ({"rows": [0, 1, 2, 3], "select": {"ANTENNA_ID": [2, 0]}}, [0, 2, 3]),
+        ({"select": {"ANTENNA_ID": 7}}, []),
+        ({"select": {"ANTENNA_ID": [2, 0], "S_SHORT": [-5, 0, 3]}}, [0, 5, 8]),
     ],
 )
 def test_load_generic_table_selects_rows_in_memory(
-    generic_cols_table, taql_where, ignore, monkeypatch
+    generic_cols_table, selection, expected_rows, ignore, monkeypatch
 ):
     """
     With a sub-table cache, the rows of a selection are taken from the table
@@ -1773,56 +1786,132 @@ def test_load_generic_table_selects_rows_in_memory(
 
     path, name = os.path.split(generic_cols_table)
     (actual, n_selected), expected = _load_selected_and_with_taql(
-        monkeypatch, path, name, timecols=["TIME"], ignore=ignore, taql_where=taql_where
+        monkeypatch, path, name, timecols=["TIME"], ignore=ignore, **selection
     )
     assert n_selected == 1
     _assert_xds_bit_identical(expected, actual)
+    if expected_rows:
+        assert (actual["S_SHORT"].values + 5).tolist() == expected_rows
+    else:
+        assert not actual.variables
 
 
 @pytest.mark.parametrize(
-    "taql_where, ignore",
+    "selection, ignore, expected_rows",
     [
-        (" where (ANTENNA_ID IN [1])", ["ANTENNA_ID"]),  # column not loaded
-        (" where (S_FLOAT = 1)", []),  # not a column named *_ID
-        (" where (S_BOOL = 1)", []),  # (a TaQL error)
-        (" where (TIME > 5e9)", []),  # not parsed
+        ({"select": {"ANTENNA_ID": [1]}}, ["ANTENNA_ID"], [1, 4, 7, 10]),  # not loaded
+        ({"select": {"S_FLOAT": 1}}, [], []),  # not a column of integers
+        ({"select": {"S_BOOL": 1}}, [], "where (S_BOOL IN [1])"),  # (a TaQL error)
+        ({"taql_where": " where (TIME > 5e9)"}, [], list(range(1, 12))),
+        (
+            {"taql_where": "where TIME > 5e9", "select": {"ANTENNA_ID": [1]}},
+            [],
+            [1, 4, 7, 10],
+        ),
     ],
 )
 def test_load_generic_table_selection_with_taql(
-    generic_cols_table, taql_where, ignore, monkeypatch
+    generic_cols_table, selection, ignore, expected_rows, monkeypatch
 ):
-    """Selections that cannot be made in memory are read with TaQL."""
+    """Selections that cannot be made in memory, and those with a TaQL where,
+    are read with TaQL: the rows they select (or the error of the TaQL where)."""
     import os
 
     path, name = os.path.split(generic_cols_table)
     (actual, n_selected), expected = _load_selected_and_with_taql(
-        monkeypatch, path, name, ignore=ignore, taql_where=taql_where
+        monkeypatch, path, name, ignore=ignore, **selection
     )
     assert n_selected == 0
-    if isinstance(expected, str):
+    if isinstance(expected_rows, str):
         assert actual == expected
+        assert expected.startswith("RuntimeError: Error in TaQL command")
+        assert expected_rows in expected
     else:
         _assert_xds_bit_identical(expected, actual)
+        if expected_rows:
+            assert (actual["S_SHORT"].values + 5).tolist() == expected_rows
+        else:
+            assert not actual.variables
 
 
 @pytest.mark.parametrize(
-    "kind, taql_where, ignore, n_selected",
+    "selection, col",
     [
-        ("importasdm", None, [], 1),
-        ("importasdm", " WHERE (NS_WX_STATION_ID IN [1,3])", [], 1),
-        ("importasdm", " WHERE (ANTENNA_ID IN [-1])", [], 1),
-        ("importasdm", " WHERE (ANTENNA_ID IN [-1])", ["NS_WX_STATION_ID"], 0),
-        ("standard", None, [], 1),
-        ("standard", " WHERE (ANTENNA_ID IN [1,3])", [], 1),
+        ({"rows": []}, "ROWID()"),
+        ({"rows": 1, "select": {"ANTENNA_ID": []}}, "ANTENNA_ID"),
+    ],
+)
+def test_load_generic_table_selection_without_values(
+    generic_cols_table, selection, col, monkeypatch, tmp_path
+):
+    """A selection without values raises a RuntimeError, as TaQL has no empty
+    list, with a cache too, but for an empty table (an empty dataset)."""
+    import os
+
+    from xradio._utils._casacore.backend import tables
+
+    path, name = os.path.split(generic_cols_table)
+    (actual, n_selected), expected = _load_selected_and_with_taql(
+        monkeypatch, path, name, **selection
+    )
+    assert n_selected == 0
+    assert actual == expected == f"RuntimeError: No values to select for {col}"
+
+    desc = tables.maketabdesc([tables.makescacoldesc("ANTENNA_ID", 0)])
+    tables.table(
+        str(tmp_path / "EMPTY"), desc, nrow=0, readonly=False, ack=False
+    ).close()
+    (actual, n_selected), expected = _load_selected_and_with_taql(
+        monkeypatch, str(tmp_path), "EMPTY", **selection
+    )
+    assert n_selected == 0
+    assert not actual.variables and not expected.variables
+
+
+def test_load_generic_table_taql_where_and_selection(generic_cols_table):
+    """With a TaQL where and a selection, the rows that both select."""
+    import os
+
+    from xradio.measurement_set._utils._msv2._tables.read import load_generic_table
+
+    path, name = os.path.split(generic_cols_table)
+    actual = load_generic_table(
+        path,
+        name,
+        taql_where="where TIME > 5e9 + 4",  # rows 3 to 11
+        rows=[1, 2, 3, 4, 5, 6, 7],
+        select={"ANTENNA_ID": [1, 2]},  # not rows 3 and 6
+    )
+    _assert_xds_bit_identical(load_generic_table(path, name, rows=[4, 5, 7]), actual)
+
+
+@pytest.mark.parametrize(
+    "kind, select, ignore, n_selected, expected_ids",
+    [
+        ("importasdm", None, [], 1, [0, 1, 2, 3, 4]),
+        ("importasdm", {"ANTENNA_ID": [1, 3]}, [], 1, [1, 3]),
+        ("importasdm", {"ANTENNA_ID": [-1]}, [], 1, []),
+        ("importasdm", {"NS_WX_STATION_ID": [1, 3]}, [], 1, [1, 3]),
+        ("importasdm", {"ANTENNA_ID": [1, 3]}, ["NS_WX_STATION_ID"], 0, [1, 3]),
+        ("importasdm", None, ["NS_WX_STATION_ID"], 0, [0, 1, 2, 3, 4]),
+        ("standard", None, [], 1, [0, 1, 2, 3, 4]),
+        ("standard", {"ANTENNA_ID": [1, 3]}, [], 1, [1, 3]),
     ],
 )
 def test_load_generic_table_selects_weather_rows_in_memory(
-    ms_minimal_required, kind, taql_where, ignore, n_selected, tmp_path, monkeypatch
+    ms_minimal_required,
+    kind,
+    select,
+    ignore,
+    n_selected,
+    expected_ids,
+    tmp_path,
+    monkeypatch,
 ):
     """
     WEATHER rows are selected in memory too (but with NS_WX_STATION_ID not
-    loaded), with the ANTENNA_ID of the TaQL selection: in importasdm's
-    tables (ANTENNA_ID -1), the NS_WX_STATION_ID of the selected rows.
+    loaded). In importasdm's tables (ANTENNA_ID -1), the ANTENNA_ID of the
+    dataset, which selections of ANTENNA_ID select, is NS_WX_STATION_ID.
     """
     import os
     import shutil
@@ -1844,12 +1933,15 @@ def test_load_generic_table_selects_weather_rows_in_memory(
         timecols=["TIME"],
         ignore=ignore,
         rename_ids=subt_rename_ids["WEATHER"],
-        taql_where=taql_where,
+        select=select,
     )
     assert selected == n_selected
     _assert_xds_bit_identical(expected, actual)
-    if not ignore and taql_where is None:
-        assert actual["ANTENNA_ID"].values.tolist() == sorted(station_ids.tolist())
+    assert sorted(station_ids.tolist()) == [0, 1, 2, 3, 4]
+    if expected_ids:
+        assert actual["ANTENNA_ID"].values.tolist() == expected_ids
+    else:
+        assert not actual.variables
 
 
 @pytest.mark.parametrize("ms_fixture", ["ms_minimal_required", "ms_minimal_misbehaved"])
@@ -1870,25 +1962,21 @@ def test_load_generic_table_selected_rows_identical(ms_fixture, request, monkeyp
         with open_table_ro(os.path.join(fname, tname)) as tb_tool:
             nrows = tb_tool.nrows()
             has_antenna_id = "ANTENNA_ID" in tb_tool.colnames()
-        wheres = [
-            None,
-            " where ROWID() = 0",
-            f" where (ROWID() IN [{','.join(map(str, range(0, nrows, 2)))}])",
-        ]
+        selections = [{}, {"rows": 0}, {"rows": range(0, nrows, 2)}]
         if has_antenna_id:
-            wheres.append(" where (ANTENNA_ID IN [0,2])")
-        for taql_where in wheres:
+            selections.append({"select": {"ANTENNA_ID": [0, 2]}})
+        for selection in selections:
             (actual, selected), expected = _load_selected_and_with_taql(
                 monkeypatch,
                 fname,
                 tname,
                 timecols=["TIME"],
                 rename_ids=subt_rename_ids.get(tname),
-                taql_where=taql_where,
+                **selection,
             )
             n_selected += selected
             if isinstance(expected, str):
-                assert actual == expected, (tname, taql_where)
+                assert actual == expected, (tname, selection)
             else:
                 _assert_xds_bit_identical(expected, actual)
     assert n_selected > len(tnames)
@@ -2048,15 +2136,15 @@ def test_read_subtable_rows_record_column(tmp_path, monkeypatch):
         ) as tb:
             tb.putcol("ANTENNA_ID", np.arange(3, dtype=np.int32))
 
-    taql_where = " where (ANTENNA_ID IN [1])"
+    select = {"ANTENNA_ID": [1]}
     (actual, selected), expected = _load_selected_and_with_taql(
-        monkeypatch, str(tmp_path), "WITH_SOURCE_MODEL", taql_where=taql_where
+        monkeypatch, str(tmp_path), "WITH_SOURCE_MODEL", select=select
     )
     assert selected == 1
     _assert_xds_bit_identical(expected, actual)
     assert read_module.read_subtable_rows(str(tmp_path / "WITH_RECORD"), []) is None
     (actual, selected), expected = _load_selected_and_with_taql(
-        monkeypatch, str(tmp_path), "WITH_RECORD", taql_where=taql_where
+        monkeypatch, str(tmp_path), "WITH_RECORD", select=select
     )
     assert selected == 0
     assert actual == expected and "OTHER_RECORD is an unknown column" in expected
@@ -2085,7 +2173,7 @@ def test_selected_rows_of_a_cache(generic_cols_table, monkeypatch):
             )
 
     with monkeypatch.context() as patch:
-        patch.setattr(read_module, "parse_taql_where", lambda taql_where: None)
+        patch.setattr(read_module, "_load_selected_rows", lambda *args: None)
         expected = {
             ignore: load(SubtableCache(n_partitions=2), ignore)
             for ignore in [(), ("S_STRING",)]
@@ -2115,7 +2203,8 @@ def test_selected_rows_of_a_cache(generic_cols_table, monkeypatch):
 
 
 def test_where_rows():
-    """The rows that match every term, None for a column not of integers."""
+    """The rows that match every term (ANTENNA_ID of the column given), None
+    for a column not of integers."""
     from xradio.measurement_set._utils._msv2._tables.read import (
         SubtableRows,
         _where_rows,
@@ -2124,12 +2213,21 @@ def test_where_rows():
     table_rows = SubtableRows(
         {},
         4,
-        columns={"A_ID": np.array([0, 1, 1, 2]), "F_ID": np.zeros(4), "R_ID": None},
+        columns={
+            "A_ID": np.array([0, 1, 1, 2]),
+            "ANTENNA_ID": np.full(4, -1),
+            "F_ID": np.zeros(4),
+            "R_ID": None,
+        },
     )
-    terms = [("A_ID", np.array([1, 2])), ("ROWID()", np.array([0, 2, 3]))]
-    assert _where_rows(table_rows, terms).tolist() == [2, 3]
+    terms = (("A_ID", (1, 2)), ("ROWID()", (0, 2, 3)))
+    assert _where_rows(table_rows, terms, "ANTENNA_ID").tolist() == [2, 3]
+    terms = (("ANTENNA_ID", (2, 0)),)
+    assert _where_rows(table_rows, terms, "A_ID").tolist() == [0, 3]
+    assert _where_rows(table_rows, terms, "ANTENNA_ID").tolist() == []
     for col in ["F_ID", "R_ID", "X_ID"]:
-        assert _where_rows(table_rows, [(col, np.array([0]))]) is None
+        assert _where_rows(table_rows, ((col, (0,)),), "ANTENNA_ID") is None
+        assert _where_rows(table_rows, (("ANTENNA_ID", (0,)),), col) is None
 
 
 @pytest.mark.parametrize(

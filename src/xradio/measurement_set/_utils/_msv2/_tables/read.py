@@ -4,7 +4,7 @@ import functools
 import math
 import os
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from pathlib import Path
 from typing import Any
 
@@ -13,6 +13,7 @@ import dask.array as da
 import numpy as np
 import pandas as pd
 import xarray as xr
+from numpy.typing import ArrayLike
 from xarray.indexes import PandasIndex
 
 from xradio._utils._casacore.backend import tables
@@ -58,17 +59,6 @@ def table_exists(path: str) -> bool:
     Whether a casacore table exists on disk (in the casacore.tables.tableexists sense)
     """
     return tables.tableexists(path)
-
-
-def table_has_column(path: str, column_name: str) -> bool:
-    """
-    Whether a column is present in a casacore table
-    """
-    with open_table_ro(path) as tb_tool:
-        if column_name in tb_tool.colnames():
-            return True
-        else:
-            return False
 
 
 def convert_casacore_time(
@@ -879,6 +869,8 @@ def load_generic_table(
     ignore: list[str] | None = None,
     rename_ids: dict[str, str] = None,
     taql_where: str = None,
+    rows: ArrayLike | None = None,
+    select: dict[str, ArrayLike] | None = None,
 ) -> xr.Dataset:
     """
     load generic casacore (sub)table into memory resident xds (xarray wrapped
@@ -900,18 +892,31 @@ def load_generic_table(
     rename_ids : Dict[str, str] (Default value = None)
         dict with dimension renaming mapping
     taql_where : str (Default value = None)
-         TaQL string to optionally constain the rows/columns to read
-         (Default value = None)
+        TaQL where clause to optionally constrain the rows to read, such as a
+        time range (make_taql_where_between_min_max()). The conditions of
+        ``rows`` and ``select`` are appended to it with AND (an OR in it must
+        be in parentheses).
+    rows : ArrayLike | None (Default value = None)
+        Numbers of the rows to read (an int or ints), all rows if None.
+    select : dict[str, ArrayLike] | None (Default value = None)
+        Integer columns and their values (an int or ints): a row is read if
+        the value of every column is one of its values. ANTENNA_ID selects the
+        ANTENNA_ID of the dataset, which an importasdm WEATHER table has in
+        NS_WX_STATION_ID (see _antenna_id_column). No values (of ``rows``
+        too) raise a RuntimeError but for an empty table, as TaQL has no
+        empty list.
 
     Returns
     -------
     xr.Dataset
-        table loaded as XArray dataset
+        table loaded as XArray dataset (the rows that ``taql_where``, ``rows``
+        and ``select`` all select, in table order)
     """
     if timecols is None:
         timecols = []
     if ignore is None:
         ignore = []
+    terms = _selection_terms(rows, select)
 
     subtable_cache = active_subtable_cache()
     if subtable_cache is not None and is_memoized_table(tname):
@@ -923,14 +928,72 @@ def load_generic_table(
             tuple(ignore),
             tuple(sorted(rename_ids.items())) if rename_ids else None,
             taql_where,
+            terms,
         )
         return subtable_cache.memo_dataset(
             key,
             lambda: _load_generic_table(
-                inpath, tname, timecols, ignore, rename_ids, taql_where
+                inpath, tname, timecols, ignore, rename_ids, taql_where, terms
             ),
         )
-    return _load_generic_table(inpath, tname, timecols, ignore, rename_ids, taql_where)
+    return _load_generic_table(
+        inpath, tname, timecols, ignore, rename_ids, taql_where, terms
+    )
+
+
+# The terms of a selection of load_generic_table(): (column, values), a row
+# selected if the value of every column is one of its values ("ROWID()": the
+# row number, as in TaQL)
+SelectionTerms = tuple[tuple[str, tuple[int, ...]], ...]
+
+
+def _selection_terms(
+    rows: ArrayLike | None, select: dict[str, ArrayLike] | None
+) -> SelectionTerms:
+    """The terms of the ``rows`` and ``select`` of load_generic_table()."""
+    columns = [] if rows is None else [("ROWID()", rows)]
+    columns += list((select or {}).items())
+    terms = []
+    for col, values in columns:
+        values = np.ravel(values)
+        if values.size and values.dtype.kind not in "iu":
+            raise TypeError(f"Values to select of {col} are not integers: {values}")
+        terms.append((col, tuple(values.tolist())))
+    return tuple(terms)
+
+
+def _antenna_id_column(infile: str, colnames: Collection[str]) -> str:
+    """
+    The column of the ANTENNA_ID of the dataset of table ``infile`` (of
+    columns ``colnames``), which selections of ANTENNA_ID select on: in
+    WEATHER, importasdm writes ANTENNA_ID -1 and the weather station of each
+    row in NS_WX_STATION_ID, which then stands for ANTENNA_ID.
+    """
+    if infile.endswith("WEATHER") and "NS_WX_STATION_ID" in colnames:
+        return "NS_WX_STATION_ID"
+    return "ANTENNA_ID"
+
+
+def _taql_where(
+    taql_where: str | None, terms: SelectionTerms, antenna_id_col: str
+) -> str:
+    """
+    The TaQL where of a selection of load_generic_table(): ``taql_where`` and
+    the terms joined with AND (ANTENNA_ID as ``antenna_id_col``). A term
+    without values raises a RuntimeError, as TaQL has no empty list.
+    """
+    conditions = []
+    for col, values in terms:
+        if not values:
+            raise RuntimeError(f"No values to select for {col}")
+        if col == "ANTENNA_ID":
+            col = antenna_id_col
+        conditions.append(f"({col} IN [{','.join(map(str, values))}])")
+    if not conditions:
+        return taql_where or ""
+    if taql_where:
+        return " AND ".join([taql_where, *conditions])
+    return "where " + " AND ".join(conditions)
 
 
 def _load_generic_table(
@@ -940,8 +1003,10 @@ def _load_generic_table(
     ignore: list[str],
     rename_ids: dict[str, str] | None,
     taql_where: str | None,
+    terms: SelectionTerms,
 ) -> xr.Dataset:
-    """load_generic_table() without the memo (timecols and ignore are lists)."""
+    """load_generic_table() without the memo (timecols and ignore are lists,
+    the selection of ``rows`` and ``select`` as ``terms``)."""
     infile = Path(inpath, tname)
     infile = str(infile.expanduser())
     if not os.path.isdir(infile):
@@ -949,11 +1014,12 @@ def _load_generic_table(
             f"invalid input filename to load_generic_table: {infile} table {tname}"
         )
 
-    xds = _load_selected_rows(
-        inpath, tname, infile, timecols, ignore, rename_ids, taql_where
-    )
-    if xds is not None:
-        return xds
+    if not taql_where:
+        xds = _load_selected_rows(
+            inpath, tname, infile, timecols, ignore, rename_ids, terms
+        )
+        if xds is not None:
+            return xds
 
     with open_table_ro(infile) as gtable:
         cc_attrs = _table_attributes(gtable, infile)
@@ -977,12 +1043,17 @@ def _load_generic_table(
 
         # relatively often broken columns that we do not need
         exclude_pattern = ", !~p/SOURCE_MODEL/"
-        taql_gtable = f"select *{exclude_pattern} from $gtable {taql_where or ''}"
+        where = _taql_where(
+            taql_where,
+            terms,
+            _antenna_id_column(infile, cc_attrs["column_descriptions"]),
+        )
+        taql_gtable = f"select *{exclude_pattern} from $gtable {where}"
 
         with open_query(gtable, taql_gtable) as tb_tool:
             if tb_tool.nrows() == 0:
                 xradio_logger().debug(
-                    f"table query is empty: {inpath} {tname}, with where {taql_where}"
+                    f"table query is empty: {inpath} {tname}, with where {where}"
                 )
                 return xr.Dataset(attrs=attrs)
 
@@ -1044,54 +1115,6 @@ def _generic_table_xds(
     xds = xds.assign_attrs(attrs)
 
     return xds
-
-
-# A term of the TaQL where of a selection made in memory: an integer comparison
-# (decimal int64 values) of ROWID() or of a column named *_ID (as no TaQL
-# keyword is), as in " where (ROWID() IN [0,2])" or " where (ANTENNA_ID IN
-# [0,2]) AND (SPECTRAL_WINDOW_ID = 1)".
-_TAQL_INT = r"-?(?:0|[1-9]\d{0,17})"
-_TAQL_WHERE_TERM = re.compile(
-    rf"(ROWID\(\)|[A-Za-z_]\w*_ID)\s*"
-    rf"(?:=\s*({_TAQL_INT})|\bIN\s*\[\s*({_TAQL_INT}(?:\s*,\s*{_TAQL_INT})*)\s*\])",
-    flags=re.ASCII,
-)
-
-
-def parse_taql_where(taql_where: str | None) -> list[tuple[str, np.ndarray]] | None:
-    """
-    The terms of a TaQL where made of integer comparisons joined with AND.
-
-    Parameters
-    ----------
-    taql_where : str | None
-        TaQL where of load_generic_table()
-
-    Returns
-    -------
-    list[tuple[str, np.ndarray]] | None
-        (``"ROWID()"`` or a column named ``*_ID``, values), for every term: a
-        row is selected if the value of every column is in its values. []
-        without where, None if ``taql_where`` is not of this form (in
-        printable ASCII).
-    """
-    if taql_where is None:
-        return []
-    match = re.fullmatch(r" *(?:where +([ -~]*?) *)?", taql_where, re.IGNORECASE)
-    if match is None:
-        return None
-    if match.group(1) is None:
-        return []
-    terms = []
-    for term in re.split(r" +AND +", match.group(1)):
-        if term.startswith("(") and term.endswith(")"):
-            term = term[1:-1].strip()
-        term_match = _TAQL_WHERE_TERM.fullmatch(term)
-        if term_match is None:
-            return None
-        col, value, values = term_match.groups()
-        terms.append((col, np.array([int(v) for v in (values or value).split(",")])))
-    return terms
 
 
 class SubtableRows:
@@ -1312,11 +1335,11 @@ def _load_selected_rows(
     timecols: list[str],
     ignore: list[str],
     rename_ids: dict[str, str] | None,
-    taql_where: str | None,
+    terms: SelectionTerms,
 ) -> xr.Dataset | None:
     """
-    _load_generic_table() with an active sub-table cache: the rows of
-    ``taql_where`` selected from the table read whole once per cache (see
+    _load_generic_table() with an active sub-table cache: the rows of the
+    selection ``terms`` taken from the table read whole once per cache (see
     read_subtable_rows). The dataset is the one the TaQL selection gives: the
     columns read row by row are stacked and padded from the selected cells,
     the string columns stacked from the selected values.
@@ -1324,15 +1347,13 @@ def _load_selected_rows(
     Returns
     -------
     xr.Dataset | None
-        None if the rows are to be read with TaQL (no cache, a where that
-        parse_taql_where() does not parse, a table that is not read whole, a
-        WEATHER table whose NS_WX_STATION_ID is not read whole as integers).
+        None if the rows are to be read with TaQL (no cache, a term without
+        values (see _taql_where), a table that is not read whole, a selection
+        of a column not read whole as integers, ANTENNA_ID in a column not
+        read whole as integers).
     """
     subtable_cache = active_subtable_cache()
-    if subtable_cache is None:
-        return None
-    terms = parse_taql_where(taql_where)
-    if terms is None:
+    if subtable_cache is None or not all(values for _, values in terms):
         return None
     table_rows = subtable_cache.get_or_build(
         ("subtable_rows", infile, tuple(ignore)),
@@ -1342,19 +1363,18 @@ def _load_selected_rows(
     if table_rows is None:
         return None
 
-    station_ids = None
+    antenna_ids = None
     if table_rows.nrows == 0:
         rows = None
     else:
-        rows = _where_rows(table_rows, terms)
+        antenna_id_col = _antenna_id_column(infile, table_rows.colnames)
+        rows = _where_rows(table_rows, terms, antenna_id_col)
         if rows is None:
             return None
-        if infile.endswith("WEATHER") and "NS_WX_STATION_ID" in table_rows.colnames:
-            # importasdm's ANTENNA_ID (-1): raw_col_data_to_coords_vars() gives
-            # the NS_WX_STATION_ID of the selection instead
-            station_ids = table_rows.columns.get("NS_WX_STATION_ID")
-            if table_rows.col_types.get("NS_WX_STATION_ID") != "int" or not isinstance(
-                station_ids, np.ndarray
+        if antenna_id_col != "ANTENNA_ID":
+            antenna_ids = table_rows.columns.get(antenna_id_col)
+            if table_rows.col_types.get(antenna_id_col) != "int" or not isinstance(
+                antenna_ids, np.ndarray
             ):
                 return None
     subtable_cache.count("rows_selected")
@@ -1364,7 +1384,7 @@ def _load_selected_rows(
         return xr.Dataset(attrs=attrs)
     if len(rows) == 0:
         xradio_logger().debug(
-            f"table query is empty: {inpath} {tname}, with where {taql_where}"
+            f"table query is empty: {inpath} {tname}, with selection {terms}"
         )
         return xr.Dataset(attrs=attrs)
 
@@ -1379,9 +1399,9 @@ def _load_selected_rows(
             data = data[rows]
         if data is None or len(data) == 0:
             continue
-        if col == "ANTENNA_ID" and station_ids is not None:
+        if col == "ANTENNA_ID" and antenna_ids is not None:
             # as getcol() reads them
-            data = station_ids[rows].astype(CASACORE_TO_NUMPY_DTYPE["int"])
+            data = antenna_ids[rows].astype(CASACORE_TO_NUMPY_DTYPE["int"])
 
         array_type, array_data = raw_col_data_to_coords_vars(
             infile, None, col, data, timecols
@@ -1397,15 +1417,18 @@ def _load_selected_rows(
 
 
 def _where_rows(
-    table_rows: SubtableRows, terms: list[tuple[str, np.ndarray]]
+    table_rows: SubtableRows, terms: SelectionTerms, antenna_id_col: str
 ) -> np.ndarray | None:
     """The rows (ascending) of ``table_rows`` that match every term of a
-    parse_taql_where() result, or None if a column is not one of integers."""
+    selection, ANTENNA_ID read from ``antenna_id_col``, or None if a column
+    is not one of integers."""
     mask = np.ones(table_rows.nrows, dtype=bool)
     for col, values in terms:
         if col == "ROWID()":
             col_values = np.arange(table_rows.nrows)
         else:
+            if col == "ANTENNA_ID":
+                col = antenna_id_col
             col_values = table_rows.columns.get(col)
             if not (
                 isinstance(col_values, np.ndarray)
@@ -1888,8 +1911,8 @@ def raw_col_data_to_coords_vars(
         input table path
     tb_tool: tables.table | None :
         table tool being used to load data (None: rows selected in memory,
-        whose WEATHER ANTENNA_ID ``data`` already are the NS_WX_STATION_ID
-        values of a table that has them)
+        whose ANTENNA_ID ``data`` are already read from the column of
+        _antenna_id_column())
     col: str :
         column
     data: np.ndarray :
@@ -1938,14 +1961,10 @@ def raw_col_data_to_coords_vars(
                     raise
     # should also probably add INTERVAL not only TIME
     if col.endswith("_ID") or (inpath.endswith(subts_with_time_key) and col == "TIME"):
-        # weather table: importasdm produces very wrong "-1" ANTENNA_ID
-        if (
-            inpath.endswith("WEATHER")
-            and col == "ANTENNA_ID"
-            and tb_tool is not None
-            and "NS_WX_STATION_ID" in tb_tool.colnames()
-        ):
-            data = tb_tool.getcol("NS_WX_STATION_ID")
+        if col == "ANTENNA_ID" and tb_tool is not None:
+            antenna_id_col = _antenna_id_column(inpath, tb_tool.colnames())
+            if antenna_id_col != col:
+                data = tb_tool.getcol(antenna_id_col)
 
         array_type = "coord"
         array_data = xr.DataArray(

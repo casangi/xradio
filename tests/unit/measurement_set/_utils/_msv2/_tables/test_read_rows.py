@@ -1559,6 +1559,41 @@ def test_read_scalar_column(rows_tb):
             rr.read_scalar_column(table, "SCALAR_INT")
 
 
+class ScalarColumnsTable(GetcolTable):
+    """
+    ``GetcolTable`` that reads several scalar columns with one call (as the
+    arcae shim's ``getscalarcols``), those calls recorded too; ``together``
+    changes what they return.
+    """
+
+    def __init__(self, tb):
+        super().__init__(tb)
+        self.together = lambda values: values
+
+    def getscalarcols(self, cols):
+        self.calls.append(("getscalarcols", list(cols)))
+        values = {col: self._tb.getcol(col) for col in cols if self.isscalarcol(col)}
+        return self.together(values)
+
+
+def test_read_scalar_columns(rows_tb):
+    """
+    All rows of several scalar columns of a table that reads them together
+    (the arcae shim), as read_scalar_column reads each, without the columns
+    that it does not have or cannot read so; none for other tables.
+    """
+    tb, ref = rows_tb
+    values = rr.read_scalar_columns(
+        tb, ["SCALAR_INT", "NAME", "MISSING", "SCALAR_DOUBLE"]
+    )
+    if hasattr(tb, "getscalarcols"):
+        assert list(values) == SHARED_COLUMNS
+        for col in SHARED_COLUMNS:
+            np.testing.assert_array_equal(values[col], ref[col], strict=True)
+    else:
+        assert values == {}
+
+
 def spy_column_reads(monkeypatch):
     """
     The columns read for all the rows of a table (``read_scalar_column``,
@@ -1622,6 +1657,53 @@ def test_main_table_rows_shared_columns(rows_tb, selection, monkeypatch):
         assert not shared.column(col).flags.writeable
         np.testing.assert_array_equal(shared.column(col), ref[col])
     assert shared.column("NAME") is None and shared.column("TSM_DATA") is None
+
+
+def test_shared_columns_read_together(rows_tb, monkeypatch):
+    """
+    The SharedMainColumns of a table that reads several scalar columns with
+    one call read those of SHARED_COLUMN_NAMES so at the first request, into
+    the values and dtypes of read_scalar_column. The columns that this read
+    does not give as it would (or all, if it fails) are read with
+    read_scalar_column, once.
+    """
+    tb, ref = rows_tb
+    rows = ROW_SELECTIONS["few_runs"]
+    monkeypatch.setattr(
+        rr, "SHARED_COLUMN_NAMES", ("SCALAR_DOUBLE", "NAME", "SCALAR_INT", "MISSING")
+    )
+
+    def fail(values):
+        raise OSError("simulated read failure")
+
+    def int64(values):
+        return {col: values.astype(np.int64) for col, values in values.items()}
+
+    reads = spy_column_reads(monkeypatch)
+    for together, read_alone in (
+        (lambda values: values, []),
+        (lambda values: {"SCALAR_INT": values["SCALAR_INT"]}, ["SCALAR_DOUBLE"]),
+        (int64, ["SCALAR_INT", "SCALAR_DOUBLE"]),
+        (fail, ["SCALAR_INT", "SCALAR_DOUBLE"]),
+    ):
+        table = ScalarColumnsTable(tb)
+        table.together = together
+        reads["shared"].clear()
+        shared = rr.SharedMainColumns(table)
+        with rr.activate_shared_columns(shared):
+            for _ in range(2):
+                part = rr.MainTableRows(table, rows)
+                for col in SHARED_COLUMNS:
+                    np.testing.assert_array_equal(
+                        part.getcol(col), ref[col][rows], strict=True
+                    )
+        assert table.calls == [
+            ("getscalarcols", ["SCALAR_DOUBLE", "NAME", "SCALAR_INT"]),
+            *((col, 0, -1) for col in read_alone),
+        ]
+        assert reads == {"shared": read_alone, "partition": []}
+        for col in SHARED_COLUMNS:
+            assert not shared.column(col).flags.writeable
 
 
 def test_shared_columns_serve_their_table_in_their_block(

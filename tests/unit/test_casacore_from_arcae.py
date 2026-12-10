@@ -692,6 +692,53 @@ def test_cell_slices_read_as_index_arrays(tmp_path, monkeypatch):
     assert chan_slice == slice(1, 5, 1)
 
 
+def test_scalar_columns_with_one_arcae_read(tmp_path):
+    """getscalarcols reads all the rows of scalar columns of numeric or bool
+    values with one arcae read, as getcol reads them; it leaves out the other
+    columns (complex values, strings, arrays)."""
+    desc = tables.maketabdesc(
+        [
+            tables.makescacoldesc("I", 0, valuetype="int"),
+            tables.makescacoldesc("F", 0.0, valuetype="float"),
+            tables.makescacoldesc("D", 0.0, valuetype="double"),
+            tables.makescacoldesc("B", False, valuetype="boolean"),
+            tables.makescacoldesc("C", 0j, valuetype="complex"),
+            tables.makescacoldesc("S", "", valuetype="string"),
+            tables.makearrcoldesc("A", 0.0, shape=[2], valuetype="double"),
+        ]
+    )
+    path = str(tmp_path / "scalars.tbl")
+    with tables.table(path, desc, nrow=5, readonly=False) as tb:
+        tb.putcol("I", np.arange(5, dtype=np.int32) - 2)
+        tb.putcol("F", np.linspace(-1, 1, 5, dtype=np.float32))
+        tb.putcol("D", np.linspace(4e9, 5e9, 5))
+        tb.putcol("B", np.array([True, False, False, True, True]))
+        tb.putcol("C", np.arange(5) * (1 + 1j))
+        tb.putcol("S", np.array(list("abcde")))
+        tb.putcol("A", np.ones((5, 2)))
+    calls = []
+    with tables.table(path) as tb:
+        columns = tb.colnames()
+        expected = {col: tb.getcol(col) for col in ("I", "F", "D", "B")}
+        arcae_table = tb._t
+
+        class Spy:
+            def __getattr__(self, name):
+                calls.append(name)
+                return getattr(arcae_table, name)
+
+        tb._t = Spy()
+        try:
+            got = tb.getscalarcols(columns)
+            assert tb.getscalarcols(["C", "S", "A"]) == {}
+        finally:
+            tb._t = arcae_table
+    assert calls == ["to_arrow"]
+    assert got.keys() == expected.keys()
+    for col, values in expected.items():
+        np.testing.assert_array_equal(got[col], values, strict=True)
+
+
 def test_writes_of_another_shape_reshape_variable_shaped_cells(tmp_path):
     """Like python-casacore, putcell and putcol reshape the defined cells of
     a variable-shaped column (arcae writes into the cell's shape)."""

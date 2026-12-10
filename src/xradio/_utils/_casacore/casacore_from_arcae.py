@@ -741,6 +741,34 @@ class table:
             index += _cell_index(blc, trc)
         return self._convert_read(self._getcol(columnname, index), columnname)
 
+    def getscalarcols(self, columnnames):
+        """All rows of the scalar columns ``columnnames`` of numeric or bool
+        values, with one arcae read: {column: values}, the values of getcol
+        (read-only where they are views of arcae's buffers). A column that
+        this read does not give so (of other values, with null cells or left
+        out by arcae) is not in it: to be read with getcol. (python-casacore
+        reads each column with a call of its own.)"""
+        columns = [
+            col
+            for col in columnnames
+            if self.isscalarcol(col)
+            and (dtype := self._col_dtype(col)) is not None
+            and dtype.kind in "biuf"
+        ]
+        if not columns:
+            return {}
+        try:
+            arrow_table = self._t.to_arrow(columns=columns)
+        except pa.ArrowInvalid as exc:
+            raise RuntimeError(str(exc)) from exc
+        values = {}
+        for col in columns:
+            if col in arrow_table.column_names:
+                arrow = arrow_table.column(col)
+                if not arrow.null_count:
+                    values[col] = self._convert_read(arrow.to_numpy(), col)
+        return values
+
     def getcolnp(self, columnname, nparray, startrow=0, nrow=-1, rowincr=1):
         data = self.getcol(columnname, startrow, nrow, rowincr)
         nparray[...] = data

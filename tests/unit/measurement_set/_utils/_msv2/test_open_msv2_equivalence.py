@@ -670,12 +670,19 @@ def test_partitions_share_the_scalar_columns_of_main(backend_ms, variant, monkey
     msname = backend_ms(variant)
     shared_reads = []
     read_scalar_column = read_rows.read_scalar_column
+    read_scalar_columns = read_rows.read_scalar_columns
 
     def spy(table, col):
         shared_reads.append(col)
         return read_scalar_column(table, col)
 
+    def spy_together(table, cols):
+        values = read_scalar_columns(table, cols)
+        shared_reads.extend(values)
+        return values
+
     monkeypatch.setattr(read_rows, "read_scalar_column", spy)
+    monkeypatch.setattr(read_rows, "read_scalar_columns", spy_together)
     tree = xr.open_datatree(msname, engine=ENGINE)
     assert len(tree.children) > 1
     assert "TIME" in shared_reads and len(set(shared_reads)) == len(shared_reads)

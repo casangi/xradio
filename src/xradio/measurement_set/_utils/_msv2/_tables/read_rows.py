@@ -43,7 +43,7 @@ instead of ``selectrows`` (see ``has_in_place_reads``, ``has_row_reads``).
 import contextlib
 import contextvars
 import dataclasses
-from collections.abc import Generator
+from collections.abc import Generator, Iterable
 from typing import Any
 
 import numpy as np
@@ -2330,10 +2330,55 @@ def read_scalar_column(table: tables.table, col: str) -> np.ndarray:
     return values
 
 
+def read_scalar_columns(
+    table: tables.table, cols: Iterable[str]
+) -> dict[str, np.ndarray]:
+    """
+    All rows of the scalar columns ``cols`` of a table that reads several with
+    one call (the arcae shim's ``getscalarcols``: one arcae read instead of
+    one a column): {column: values}, for those that the table has and that
+    this read gives as ``read_scalar_column`` would. Empty for other tables
+    (python-casacore) or if the read fails: the columns are then read with
+    ``read_scalar_column``.
+    """
+    getscalarcols = getattr(table, "getscalarcols", None)
+    if getscalarcols is None:
+        return {}
+    try:
+        names = set(table.colnames())
+        read = getscalarcols([col for col in cols if col in names])
+        return {
+            col: values
+            for col, values in read.items()
+            if isinstance(values, np.ndarray)
+            and values.ndim == 1
+            and values.dtype == CASACORE_TO_NUMPY_DTYPE.get(table.coldatatype(col))
+        }
+    except Exception:
+        return {}
+
+
 # MAIN tables of at most this many rows share the scalar columns that the
-# partitions of an open read (``shared_columns``): 48 MiB for the ten that
-# they read (TIME and INTERVAL of 8 bytes a row, eight int columns of 4)
+# partitions of an open read (``shared_columns``): 56 MiB for the twelve
+# of SHARED_COLUMN_NAMES (TIME and INTERVAL of 8 bytes a row, ten int
+# columns of 4)
 SHARED_COLUMNS_MAX_ROWS = 2**20
+# The scalar MAIN columns that the partitions of an open read, read together
+# at the first request where the table can (``read_scalar_columns``)
+SHARED_COLUMN_NAMES = (
+    "TIME",
+    "INTERVAL",
+    "ANTENNA1",
+    "ANTENNA2",
+    "FEED1",
+    "FEED2",
+    "FIELD_ID",
+    "DATA_DESC_ID",
+    "OBSERVATION_ID",
+    "PROCESSOR_ID",
+    "SCAN_NUMBER",
+    "STATE_ID",
+)
 
 
 class SharedMainColumns:
@@ -2342,8 +2387,10 @@ class SharedMainColumns:
     partitions that an open builds with that table: while
     ``activate_shared_columns`` makes them active, ``MainTableRows.getcol``
     of that table takes a copy of its rows from them. One read per column
-    (``read_scalar_column``) instead of one per partition. A column that is
-    not scalar, that cannot be read into a numpy buffer (``column_dtype``) or
+    (``read_scalar_column``) instead of one per partition, or one read of
+    the SHARED_COLUMN_NAMES of a table that reads them together
+    (``read_scalar_columns``, at the first request). A column that is not
+    scalar, that cannot be read into a numpy buffer (``column_dtype``) or
     whose read fails is read per partition, as without them (a partition
     meets its own errors).
 
@@ -2356,12 +2403,20 @@ class SharedMainColumns:
     def __init__(self, table: tables.table):
         self.table = table
         self._columns: dict[str, np.ndarray | None] = {}
+        self._read_together = False
 
     def column(self, col: str) -> np.ndarray | None:
         """
-        All rows of a scalar column (read-only), read at the first call, or
-        None: to be read per partition.
+        All rows of a scalar column (read-only), read at the first call (with
+        the SHARED_COLUMN_NAMES that the table reads together, at the first
+        call of all), or None: to be read per partition.
         """
+        if not self._read_together:
+            self._read_together = True
+            together = read_scalar_columns(self.table, SHARED_COLUMN_NAMES)
+            for name, values in together.items():
+                values.flags.writeable = False
+                self._columns[name] = values
         if col not in self._columns:
             values = None
             try:

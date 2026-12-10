@@ -954,21 +954,40 @@ SHARED_BAND_IDLE_S = 10.0
 # read needed yet (the oldest dropped first; also to hold at most an eighth
 # of its bound)
 SHARED_BAND_RECORDS = 4096
+# The bytes from which a read reads a band that it is the first to need in a
+# call of its own (a smaller one with its other channels, kept as a copy:
+# each call sizes casacore's tile cache to its own channels, so the next
+# reads of the rows of a band of fewer rows than a tile would read its tiles
+# again)
+SHARED_BAND_CALL_BYTES = 2**20
 
 
 class _SharedBand:
     """A band of SHARED_BANDS: the values of the rows of a read, its channels
     (of a repeated array, one) and every polarization (None until ``ready``
     is set, and if its read failed); which (channel, polarization) values no
-    read needed yet, and whether every channel was needed by a read; the
+    read needed yet; which channels no read took since it was kept (or since
+    the reads of a round took every channel), and whether there is none; the
     bytes claimed for it while it is read; when a read last used it."""
 
-    __slots__ = ("values", "left", "channels_needed", "ready", "claimed", "used")
+    __slots__ = (
+        "values",
+        "left",
+        "fresh",
+        "channels_needed",
+        "ready",
+        "claimed",
+        "used",
+    )
 
-    def __init__(self, left: np.ndarray, nbytes: int):
+    def __init__(self, left: np.ndarray, nbytes: int, channels: Any):
         self.values: np.ndarray | None = None
         self.left = left
-        self.channels_needed = not left.all(axis=1).any()
+        # (the channels that no read took since the band was kept; ``left``
+        # also lacks the values that reads of an earlier round took)
+        self.fresh = np.ones(left.shape[0], dtype=bool)
+        self.fresh[channels] = False
+        self.channels_needed = not self.fresh.any()
         self.ready = threading.Event()
         self.claimed = nbytes
         self.used = time.monotonic()
@@ -997,17 +1016,20 @@ class _SharedBands:
     the first read that needs part of a band reads it whole (``claim``,
     ``publish``); the others take their part, or wait while it is read. A
     band is dropped once every value was needed by a read (``claim``), and if
-    its read failed. The bands kept and read, with their flags of the values
-    no read needed yet, hold at most ``max_bytes`` (each array that kept
-    bands are views of counted once; 0 keeps none): a band that does not fit
-    is not kept, and the reads that need it read their own values, as
-    without the store. A band is dropped before all its values
-    were needed only to make room (the least recently used first), if no
-    read used it for SHARED_BAND_IDLE_S or every channel was needed by a read
+    its read failed. The bands kept and read, with their flags (of the values
+    no read needed yet, and of the channels), hold at most ``max_bytes``
+    (each array that kept bands are views of counted once; 0 keeps none): a
+    band that does not fit is not kept, and the reads that need it read
+    their own values, as without the store. A band is dropped before all its
+    values were needed only to make room (the least recently used first), if
+    no read used it for SHARED_BAND_IDLE_S or every channel was needed by a
+    read since it was kept or since the reads of a round took every channel
     (it waits for reads of other polarizations, which a selection of one
-    polarization never makes), and by a timer once no read used it for
-    SHARED_BAND_IDLE_S. Of a band not kept (no room, dropped, its read
-    failed) the values that no read needed yet are recorded (at most
+    polarization never makes; a band kept again, of which reads of an
+    earlier round took values, waits for the reads of its channels, as does
+    a band of which the next round took part), and by a timer once no read
+    used it for SHARED_BAND_IDLE_S. Of a band not kept (no room, dropped,
+    its read failed) the values that no read needed yet are recorded (at most
     SHARED_BAND_RECORDS bands, holding at most an eighth of ``max_bytes``):
     kept later, it is dropped once the reads of those values took them.
     Keyed by the read (its partition, open token, column and rows) and the
@@ -1069,11 +1091,19 @@ class _SharedBands:
         """
         with self._lock:
             now = time.monotonic()
+            channels = taken[0]
+            if isinstance(channels, np.ndarray):
+                channels = channels.reshape(-1)
             band = self._bands.get(key)
             if band is not None:
                 band.used = now
                 band.left[taken] = False
-                band.channels_needed = not band.left.all(axis=1).any()
+                if not band.fresh.any():
+                    # (every channel was taken: another round of reads, e.g.
+                    # of the next compute)
+                    band.fresh[:] = True
+                band.fresh[channels] = False
+                band.channels_needed = not band.fresh.any()
                 if band.ready.is_set() and not band.left.any():
                     self._drop(key, band)
                 else:
@@ -1087,12 +1117,12 @@ class _SharedBands:
             left[taken] = False
             if not left.any():
                 return None, False
-            need = nbytes + left.nbytes  # (with its flags)
+            need = nbytes + left.nbytes + left.shape[0]  # (with its flags)
             for old_key, old in list(self._bands.items()):
                 if self._nbytes + need <= self.max_bytes:
                     break
-                # (idle, or every channel was needed by a read: the band waits
-                # for reads of other polarizations, if any)
+                # (idle, or every channel was needed by the reads of a round:
+                # the band waits for reads of other polarizations, if any)
                 if old.ready.is_set() and (
                     now - old.used >= SHARED_BAND_IDLE_S or old.channels_needed
                 ):
@@ -1101,7 +1131,7 @@ class _SharedBands:
             if self._nbytes + need > self.max_bytes:
                 self._record(key, left)
                 return None, False
-            band = self._bands[key] = _SharedBand(left, nbytes)
+            band = self._bands[key] = _SharedBand(left, nbytes, channels)
             self._nbytes += need
             return band, True
 
@@ -1116,7 +1146,7 @@ class _SharedBands:
             band.values = values
             if kept and (values is None or not band.left.any()):
                 del self._bands[key]
-                self._nbytes -= band.left.nbytes
+                self._nbytes -= band.left.nbytes + band.fresh.nbytes
                 if values is None:
                     self._record(key, band.left)
             elif kept:
@@ -1128,7 +1158,9 @@ class _SharedBands:
                 held[1] += 1
                 if self._timer is None:
                     self._start_timer()
-        band.ready.set()
+            # (under the lock: a claim that takes its last values once it is
+            # ready drops it)
+            band.ready.set()
 
     def _start_timer(self) -> None:
         """Drop the idle bands in SHARED_BAND_IDLE_S (with the lock held)."""
@@ -1171,7 +1203,7 @@ class _SharedBands:
         if self._bands.get(key) is not band:
             return
         del self._bands[key]
-        self._nbytes -= band.left.nbytes
+        self._nbytes -= band.left.nbytes + band.fresh.nbytes
         if band.claimed:
             self._nbytes -= band.claimed
             band.claimed = 0
@@ -2235,12 +2267,15 @@ class MSv2MainColumnArray(MSv2BackendArray):
         ranges hold part is read whole (its channels, every polarization) by
         the first read that needs it, the others take their part of it
         (SHARED_BANDS); a band that the store has no room for is read in part
-        by each read that needs it, as without the store. What a read reads
-        (the bands it is the first to need, and its values of the other bands
-        it takes nothing from) is read in one call per run of consecutive
-        channels (the cost of a call grows with its rows more than with its
-        channels). A read waits for a band that another reads only once it
-        read the rest, at most SHARED_BAND_WAIT_S (then it reads its part).
+        by each read that needs it, as without the store. A read reads each
+        band it is the first to need of SHARED_BAND_CALL_BYTES or more in its
+        own call, and the smaller ones and its values of the other bands it
+        takes nothing from in one call per run of consecutive channels (the
+        cost of a call grows with its rows more than with its channels),
+        keeping copies of those bands (a band kept as a view of an array
+        holding other values would hold all of them until the last is
+        dropped). A read waits for a band that another reads only once it read
+        the rest, at most SHARED_BAND_WAIT_S (then it reads its part).
         With ``reverse``, the grid holds the channels in reverse order.
         """
         (c0, c1), (p0, p1) = ranges
@@ -2269,6 +2304,12 @@ class MSv2MainColumnArray(MSv2BackendArray):
             else:
                 assign_cells(flat, (gidx, slice(a - c0, b - c0)), src)
 
+        def alone(lo: int, hi: int, band: _SharedBand | None) -> bool:
+            # (a claimed band read in a call of its own)
+            return band is not None and (hi - lo) * channel_bytes >= (
+                SHARED_BAND_CALL_BYTES
+            )
+
         # (channels to read: a claimed band's, else this read's [a, b) of the
         # band; the bands to take this read's [a, b) of)
         to_read: list[tuple[int, int, _SharedBand | None]] = []
@@ -2294,16 +2335,25 @@ class MSv2MainColumnArray(MSv2BackendArray):
                     to_read.append((a, b, None))
                 else:
                     to_take.append((lo, a, b, band))
+            # (a large claimed band in its own call, the others kept as
+            # copies: kept bands that are views of one array would hold all of
+            # it until the last is dropped)
             run = 0
             for i in range(1, len(to_read) + 1):
-                if i < len(to_read) and to_read[i][0] == to_read[i - 1][1]:
+                if (
+                    i < len(to_read)
+                    and to_read[i][0] == to_read[i - 1][1]
+                    and not alone(*to_read[i])
+                    and not alone(*to_read[i - 1])
+                ):
                     continue
                 lo0, hi1 = to_read[run][0], to_read[i - 1][1]
                 values = read(lo0, hi1)
                 for lo, hi, band in to_read[run:i]:
                     if band is not None:
+                        part = values[:, lo - lo0 : hi - lo0]
                         SHARED_BANDS.publish(
-                            key(lo), band, values[:, lo - lo0 : hi - lo0]
+                            key(lo), band, part if i - run == 1 else part.copy()
                         )
                         claimed.remove((lo, band))
                 scatter(values, lo0, max(c0, lo0), min(c1, hi1))

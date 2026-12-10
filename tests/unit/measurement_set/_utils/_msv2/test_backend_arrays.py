@@ -1643,12 +1643,12 @@ def test_shared_bands_are_taken_dropped_and_bounded(monkeypatch):
         (slice(2, 4), slice(0, 1)),
         (slice(2, 4), slice(1, 2)),
     )
-    band, mine = store.claim(("a",), shape, 320, half)  # (and 8 flags)
-    assert mine and not band.ready.is_set() and store.nbytes == 328
+    band, mine = store.claim(("a",), shape, 320, half)  # (and 8 + 4 flags)
+    assert mine and not band.ready.is_set() and store.nbytes == 332
     assert store.claim(("a",), shape, 320, rest0) == (band, False)
     values = np.zeros((10, 4, 2), dtype=np.float32)
     store.publish(("a",), band, values)
-    assert band.ready.is_set() and band.values is values and store.nbytes == 328
+    assert band.ready.is_set() and band.values is values and store.nbytes == 332
     assert len(store) == 1
     assert store.claim(("a",), shape, 320, rest1) == (band, False)
     assert len(store) == 0 and store.nbytes == 0
@@ -1670,14 +1670,14 @@ def test_shared_bands_are_taken_dropped_and_bounded(monkeypatch):
     second, _ = store.claim(("e",), shape, 640, half)
     store.publish(("d",), first, run[:, :4])
     store.publish(("e",), second, run[:, 4:])
-    assert store.nbytes == 1296 and len(store) == 2
+    assert store.nbytes == 1304 and len(store) == 2
     # no room: not kept (its values left recorded), but for bands that no
     # read used for a while (theirs recorded)
     assert store.claim(("f",), shape, 800, half) == (None, False)
-    assert len(store) == 2 and store.nbytes == 1296 and list(store._left) == [("f",)]
+    assert len(store) == 2 and store.nbytes == 1304 and list(store._left) == [("f",)]
     monkeypatch.setattr(backend_arrays, "SHARED_BAND_IDLE_S", 0.0)
     third, mine = store.claim(("f",), shape, 800, rest0)
-    assert mine and len(store) == 1 and store.nbytes == 808
+    assert mine and len(store) == 1 and store.nbytes == 812
     assert list(store._left) == [("d",), ("e",)]
     store.publish(("f",), third, np.zeros((10, 4, 2)))
     assert store.claim(("f",), shape, 800, rest1) == (third, False)
@@ -1694,6 +1694,45 @@ def test_shared_bands_are_taken_dropped_and_bounded(monkeypatch):
     assert len(store) == 0 and store.nbytes == 0 and not store._left
     store.publish(("g",), in_flight, run[:, :4])
     assert in_flight.ready.is_set() and len(store) == 0 and store.nbytes == 0
+
+
+def test_shared_band_ready_once_published(monkeypatch):
+    """A band is ready before its publish releases the store's lock: a claim
+    that takes its last values once publish has kept it (another thread's,
+    which waits for the lock) drops it, and does not leave it kept with no
+    value left (which every channel taken since it was kept would not let
+    the store drop to make room)."""
+    store = backend_arrays._SharedBands(700)
+    shape = (4, 2)
+    first, last = (slice(0, 2), slice(0, 1)), (slice(2, 4), slice(1, 2))
+    claims = []
+
+    class Racing(threading.Event):
+        def set(self):
+            # (a read in another thread claims the last values: it waits for
+            # the lock if publish holds it)
+            racer = threading.Thread(
+                target=lambda: claims.append(store.claim(("a",), shape, 320, last))
+            )
+            racer.start()
+            racer.join(0.2)
+            super().set()
+            claims.append(racer)
+
+    class Band(backend_arrays._SharedBand):
+        def __init__(self, *args):
+            super().__init__(*args)
+            self.ready = Racing()
+
+    monkeypatch.setattr(backend_arrays, "_SharedBand", Band)
+    band, mine = store.claim(("a",), shape, 320, first)
+    assert mine
+    for taken in ((slice(0, 2), slice(1, 2)), (slice(2, 4), slice(0, 1))):
+        assert store.claim(("a",), shape, 320, taken) == (band, False)
+    store.publish(("a",), band, np.zeros(320, dtype=np.uint8))
+    claims.pop().join()
+    assert claims == [(band, False)] and not band.left.any()
+    assert len(store) == 0 and store.nbytes == 0
 
 
 def test_shared_bands_record_at_most_an_eighth_of_their_bound():
@@ -1728,6 +1767,105 @@ def test_shared_bands_make_room_of_bands_with_every_channel_needed():
     fourth, mine = store.claim(("d",), (4, 2), 400, pol0)
     assert mine and list(store._bands) == [("b",), ("d",)]
     assert list(store._left) == [("a",), ("c",)]
+
+
+def test_shared_bands_kept_again_wait_for_the_reads_of_their_channels():
+    """A band is dropped to make room once every channel was needed by a read
+    since it was kept (or since the reads of a round took every channel): a
+    band kept again, of which reads of an earlier round (e.g. the previous
+    compute) took some values, or a band still kept for the reads of another
+    round, waits for the reads of its channels."""
+    store = backend_arrays._SharedBands(1000)
+    shape, lo, hi = (4, 2), (slice(0, 2), slice(0, 1)), (slice(2, 4), slice(0, 1))
+
+    def read(key, nbytes):
+        band, mine = store.claim(key, shape, nbytes, lo)
+        assert mine
+        store.publish(key, band, np.zeros(nbytes, dtype=np.uint8))
+        assert store.claim(key, shape, nbytes, hi) == (band, False)
+        assert band.channels_needed and len(store._bands) == 1
+        return band
+
+    # (round 1: polarization 0 of "a", then of "b": "a" dropped to make room,
+    # its values of polarization 1 recorded)
+    read(("a",), 320)
+    read(("b",), 700)
+    assert list(store._bands) == [("b",)] and list(store._left) == [("a",)]
+    # (round 2: "a" kept again, "b" dropped to make room for it; "a" is not
+    # dropped for "c" before the read of its channels 2-3)
+    again, mine = store.claim(("a",), shape, 320, lo)
+    assert mine and not again.channels_needed and list(store._bands) == [("a",)]
+    store.publish(("a",), again, np.zeros(320, dtype=np.uint8))
+    assert store.claim(("c",), shape, 700, lo) == (None, False)
+    assert store.claim(("a",), shape, 320, hi) == (again, False)
+    assert again.channels_needed
+    third, mine = store.claim(("c",), shape, 700, lo)
+    assert mine and list(store._bands) == [("c",)]
+    store.publish(("c",), third, np.zeros(700, dtype=np.uint8))
+    # (a band kept through the reads of a round: the next round's reads of
+    # some of its channels make it wait for those of the others)
+    assert store.claim(("c",), shape, 700, hi) == (third, False)
+    assert store.claim(("c",), shape, 700, lo) == (third, False)
+    assert not third.channels_needed
+    assert store.claim(("d",), shape, 700, lo) == (None, False)
+    assert store.claim(("c",), shape, 700, hi) == (third, False)
+    assert third.channels_needed
+
+
+@pytest.mark.skipif(BACKEND != "arcae", reason="bands are shared with arcae")
+@pytest.mark.parametrize("call_bytes", [None, 0])
+def test_shared_bands_are_kept_as_their_own_arrays(backend_ms, monkeypatch, call_bytes):
+    """Each band of tiles that a read is the first to need is read in its own
+    call (every polarization) from SHARED_BAND_CALL_BYTES, the smaller ones
+    in one call and kept as copies: no band's values are a view of an array
+    that holds other values, which the store would hold until the last band
+    of that array is dropped. A band dropped once every value was needed
+    frees its values."""
+    if call_bytes is not None:
+        monkeypatch.setattr(backend_arrays, "SHARED_BAND_CALL_BYTES", call_bytes)
+    lazy, reference, _ = lazy_and_reference(backend_ms("narrow_tiles"), 0)
+    calls = _read_run_cells_calls(monkeypatch)
+    store = backend_arrays.SHARED_BANDS
+    variable, expected = lazy["VISIBILITY"], reference["VISIBILITY"]
+    # (tiles of 3 channels: channels 2-7 are parts of the bands from 0, 3
+    # and 6 (of 14,400 bytes), each read whole by the read of polarization 0)
+    spans = [(0, 9)] if call_bytes is None else [(0, 3), (3, 6), (6, 9)]
+    for pol in (0, 1):
+        sel = {"frequency": slice(2, 8), "polarization": slice(pol, pol + 1)}
+        assert_same_values(variable.isel(sel).values, expected.isel(sel).values)
+        if pol == 0:
+            assert sorted((c.start, c.stop) for _, _, c, _, _ in calls) == spans
+            assert all(pols == slice(0, 2) for _, _, _, pols, _ in calls), calls
+            assert len(store) == 3 and len(store._arrays) == 3
+            band_bytes = store.nbytes // 3
+    # (the band from 3 dropped: every value was needed; the others wait for
+    # reads of their channels 0-1 and 8)
+    assert len(calls) == len(spans) and len(store) == 2 and len(store._arrays) == 2
+    assert store.nbytes == 2 * band_bytes
+
+
+@pytest.mark.skipif(BACKEND != "arcae", reason="bands are shared with arcae")
+@pytest.mark.parametrize("call_bytes", [None, 0])
+def test_shared_band_is_kept_apart_from_own_values(backend_ms, monkeypatch, call_bytes):
+    """A band that a read claims is read with the read's own values next to
+    it and kept as a copy, or from SHARED_BAND_CALL_BYTES in its own call:
+    the store holds the values of the band, not a view of an array that also
+    holds the others."""
+    if call_bytes is not None:
+        monkeypatch.setattr(backend_arrays, "SHARED_BAND_CALL_BYTES", call_bytes)
+    lazy, reference, _ = lazy_and_reference(backend_ms("narrow_tiles"), 0)
+    calls = _read_run_cells_calls(monkeypatch)
+    store = backend_arrays.SHARED_BANDS
+    variable, expected = lazy["VISIBILITY"], reference["VISIBILITY"]
+    # (tiles of 3 channels: the read claims the band from 0, of which it
+    # needs channel 2, and needs every value of the bands from 3 and 6)
+    sel = {"frequency": slice(2, 9)}
+    assert_same_values(variable.isel(sel).values, expected.isel(sel).values)
+    spans = sorted((chan.start, chan.stop, nrow) for _, nrow, chan, _, _ in calls)
+    expected_spans = [(0, 9)] if call_bytes is None else [(0, 3), (3, 9)]
+    assert [span[:2] for span in spans] == expected_spans, calls
+    band_bytes = spans[0][2] * 3 * 2 * variable.dtype.itemsize
+    assert len(store) == 1 and list(store._arrays.values()) == [[band_bytes, 1]]
 
 
 def test_shared_bands_idle_are_dropped(monkeypatch):
@@ -1831,11 +1969,14 @@ def test_shared_band_reads_equal_the_converter_reads(
 
 
 @pytest.mark.skipif(BACKEND != "arcae", reason="bands are shared with arcae")
+@pytest.mark.parametrize("call_bytes", [None, 0])
 @pytest.mark.parametrize("outcome", ["waits", "times out", "read fails"])
-def test_shared_band_in_flight(backend_ms, monkeypatch, outcome):
+def test_shared_band_in_flight(backend_ms, monkeypatch, outcome, call_bytes):
     """A read that needs a band of tiles that another read is reading waits
     for it and takes its values; after SHARED_BAND_WAIT_S, or if that read
     fails, it reads its own values (the same)."""
+    if call_bytes is not None:
+        monkeypatch.setattr(backend_arrays, "SHARED_BAND_CALL_BYTES", call_bytes)
     lazy, reference, _ = lazy_and_reference(backend_ms("narrow_tiles"), 0)
     variable = lazy["VISIBILITY"].isel(frequency=slice(3, 9))
     calls = _read_run_cells_calls(monkeypatch)
@@ -1849,8 +1990,8 @@ def test_shared_band_in_flight(backend_ms, monkeypatch, outcome):
             return super().wait(timeout)
 
     class Band(backend_arrays._SharedBand):
-        def __init__(self, left, nbytes):
-            super().__init__(left, nbytes)
+        def __init__(self, *args):
+            super().__init__(*args)
             self.ready = Recording()
 
     def blocking(*args):
@@ -1887,15 +2028,85 @@ def test_shared_band_in_flight(backend_ms, monkeypatch, outcome):
     else:
         assert_same_values(results[0], expected[..., :1])
     assert_same_values(results[1], expected[..., 1:])
-    # (tiles of 3 channels: channels 3-8 are the bands from 3 and 6, read by
-    # the first read in one call, every polarization; after the timeouts, or
-    # the failure of that call (not recorded), the second reads its values
-    # of each band itself)
+    # (tiles of 3 channels: channels 3-8 are the bands from 3 and 6 (of
+    # 14,400 bytes), read by the first read in one call, or one call each
+    # from SHARED_BAND_CALL_BYTES 0, every polarization; after the timeouts,
+    # or the failure of its first call (not recorded), the second reads its
+    # values of each band itself)
     starts = sorted(chan.start for _, _, chan, _, _ in calls)
-    assert (
-        starts == {"waits": [3], "times out": [3, 3, 6], "read fails": [3, 6]}[outcome]
-    ), calls
+    own = {"waits": [], "times out": [3, 6], "read fails": [3, 6]}[outcome]
+    first_read = (
+        [] if outcome == "read fails" else [3] if call_bytes is None else [3, 6]
+    )
+    assert starts == sorted(first_read + own), calls
     assert len(backend_arrays.SHARED_BANDS) == 0
+
+
+@pytest.mark.skipif(BACKEND != "arcae", reason="bands are shared with arcae")
+def test_shared_band_read_fails_after_another_was_published(backend_ms, monkeypatch):
+    """A read whose call of a band fails after it published another band
+    publishes only the failed one as failed: a read waiting for it reads its
+    own values, the published band stays kept for the reads of its other
+    values, and the store holds no bytes once they took them."""
+    monkeypatch.setattr(backend_arrays, "SHARED_BAND_CALL_BYTES", 0)
+    lazy, reference, _ = lazy_and_reference(backend_ms("narrow_tiles"), 0)
+    variable = lazy["VISIBILITY"].isel(frequency=slice(3, 9))
+    expected = reference["VISIBILITY"].isel(frequency=slice(3, 9)).values
+    calls = _read_run_cells_calls(monkeypatch)
+    read_run_cells = backend_arrays.read_run_cells
+    store = backend_arrays.SHARED_BANDS
+    waiting, failed = threading.Event(), threading.Event()
+
+    class Recording(threading.Event):
+        def wait(self, timeout=None):
+            waiting.set()
+            return super().wait(timeout)
+
+    class Band(backend_arrays._SharedBand):
+        def __init__(self, *args):
+            super().__init__(*args)
+            self.ready = Recording()
+
+    def failing(*args):
+        # (the first read's call of the band from 6, once the other waits)
+        if len(calls) == 1 and not failed.is_set():
+            failed.set()
+            assert waiting.wait(30)
+            raise RuntimeError("simulated read failure")
+        return read_run_cells(*args)
+
+    monkeypatch.setattr(backend_arrays, "_SharedBand", Band)
+    monkeypatch.setattr(backend_arrays, "read_run_cells", failing)
+    results = {}
+
+    def read(name, sel):
+        try:
+            results[name] = variable.isel(sel).values
+        except MSv2ReadError as exc:
+            results[name] = exc
+
+    # (tiles of 3 channels: the first read claims the bands from 3 and 6, the
+    # second waits for the one from 6)
+    first = {"polarization": slice(0, 1)}
+    second = {"frequency": slice(3, 6), "polarization": slice(1, 2)}
+    threads = [threading.Thread(target=read, args=("first", first))]
+    threads[0].start()
+    deadline = time.monotonic() + 30
+    while not calls and time.monotonic() < deadline:
+        time.sleep(0.001)
+    threads.append(threading.Thread(target=read, args=("second", second)))
+    threads[1].start()
+    for thread in threads:
+        thread.join(60)
+    assert isinstance(results["first"], MSv2ReadError) and failed.is_set()
+    assert_same_values(results["second"], expected[:, :, 3:6, 1:2])
+    assert sorted(chan.start for _, _, chan, _, _ in calls) == [3, 6], calls
+    assert len(store) == 1
+    # (the other values of the band from 3, taken from it)
+    sel = {"frequency": slice(0, 3), "polarization": slice(1, 2)}
+    assert_same_values(variable.isel(sel).values, expected[:, :, 0:3, 1:2])
+    assert len(calls) == 2, calls
+    assert len(store) == 0 and store.nbytes == 0 and not store._arrays
 
 
 @pytest.mark.skipif(BACKEND != "arcae", reason="bands are shared with arcae")

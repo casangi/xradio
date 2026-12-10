@@ -705,11 +705,11 @@ TILE_CACHE_BOUNDS = _TileCacheBounds()
 # MAIN tables kept open between reads (KEPT_MAIN), at most: the least recently
 # used is closed
 KEPT_MAIN_MAX_TABLES = 8
-# A read that opens MAIN for a tree keeps the handle of the other tree of the
-# MS read last if a read of it ended less than this long ago (s): trees read
-# in turn (A - B of two trees, on a worker of one thread say) keep their
-# handles, while a process that reads trees one after the other keeps one
-KEPT_MAIN_SWITCH_S = 1.0
+# The idle handles of the other trees of an MS that a read which opens MAIN
+# for a tree keeps, the most recently used: trees read in turn (A - B of two
+# trees, on a worker of one thread say) keep their handles. The open of an MS
+# keeps none.
+KEPT_MAIN_OTHER_TREES = 1
 # arcae instances of a kept MAIN (reads of an MS in parallel) when
 # XRADIO_ARCAE_NINSTANCES is not set. Each instance has its own tile caches,
 # and opening each takes about 5 ms in a new process: 2 read about as fast as
@@ -764,11 +764,10 @@ def _spare_fds(ms_path: str) -> bool:
 class _KeptMain:
     """A kept MAIN handle and its reads under way."""
 
-    __slots__ = ("table", "users", "retired", "used", "restored")
+    __slots__ = ("table", "users", "retired", "restored")
 
     def __init__(self, table: Any):
         self.table, self.users, self.retired = table, 0, False
-        self.used = time.monotonic()  # (when its last read ended)
         self.restored = False  # (opened by a read of a restored index)
 
 
@@ -792,19 +791,19 @@ class _KeptMainTables:
     read finds it open. A handle opened for a tree, by the open or by a
     read, closes the handles of the other trees of the MS that no read uses
     (the next read of such a tree opens one again), but one that a read
-    opens keeps that of the tree read last if a read of it ended less than
-    ``KEPT_MAIN_SWITCH_S`` ago (trees read in turn): a process, also one
-    that reads trees it did not open (a dask or multiprocessing worker),
-    keeps one handle per MS, two of trees read in turn, or one per tree of
-    it read at once. A handle is also closed, once its reads end, when a
-    read with it fails and when more than ``max_tables`` are kept (the least
-    recently used). Not with python-casacore, which shares one table object
-    per table in a process: a kept handle would keep the write lock and the
-    writable state that a writer of the process leaves on it when it closes;
-    nor with casatools. In a fork child, the parent's handles are neither
-    used nor closed. A read of arrays restored from a pickle opens a handle
-    in place of one that no such read opened (``table``), as a worker's
-    first read does.
+    opens keeps the most recently used of them (``KEPT_MAIN_OTHER_TREES``),
+    however long ago it was read: trees read in turn keep their handles,
+    and a process, also one that reads trees it did not open (a dask or
+    multiprocessing worker), keeps two handles per MS (one after an open of
+    the MS), or one per tree of it read at once. A handle is also closed,
+    once its reads end, when a read with it fails and when more than
+    ``max_tables`` are kept (the least recently used). Not with
+    python-casacore, which shares one table object per table in a process:
+    a kept handle would keep the write lock and the writable state that a
+    writer of the process leaves on it when it closes; nor with casatools.
+    In a fork child, the parent's handles are neither used nor closed. A
+    read of arrays restored from a pickle opens a handle in place of one
+    that no such read opened (``table``), as a worker's first read does.
     Closed at exit.
     """
 
@@ -863,7 +862,6 @@ class _KeptMainTables:
         finally:
             with self._lock:
                 entry.users -= 1
-                entry.used = time.monotonic()
                 if not read and self._entries.get(key) is entry:
                     self._retire(key)
                 else:
@@ -929,7 +927,7 @@ class _KeptMainTables:
                 kept = self._entries.get(key)
                 if kept is None and len(self._entries) >= self.max_tables:
                     return  # (an open closes no other MS's MAIN, nor one in use)
-                entry = self._entry(key)
+                entry = self._entry(key, keep=0)
                 if entry is not kept:
                     opened.append(entry)
                 # (what a read asks first, kept by a read-only handle)
@@ -938,13 +936,16 @@ class _KeptMainTables:
         except Exception as exc:
             xradio_logger().debug(f"MAIN of {ms_path} was not opened ahead: {exc}")
 
-    def _entry(self, key: tuple[str, str]) -> _KeptMain:
+    def _entry(
+        self, key: tuple[str, str], keep: int = KEPT_MAIN_OTHER_TREES
+    ) -> _KeptMain:
         """The handle kept for ``key`` (the path of an MS and an open token),
-        opened now if there is none (``_retire_other_trees`` first), made
-        the most recently used (holding the lock)."""
+        opened now if there is none (``_retire_other_trees`` with ``keep``
+        first: the open of the MS keeps none), made the most recently used
+        (holding the lock)."""
         entry = self._entries.get(key)
         if entry is None:
-            self._retire_other_trees(key, KEPT_MAIN_SWITCH_S)
+            self._retire_other_trees(key, keep)
             entry = _KeptMain(_open_kept_main(key[0]))
             self._entries[key] = entry
             while len(self._entries) > self.max_tables:
@@ -952,20 +953,17 @@ class _KeptMainTables:
         self._entries.move_to_end(key)
         return entry
 
-    def _retire_other_trees(self, key: tuple[str, str], recent: float = 0.0) -> None:
+    def _retire_other_trees(self, key: tuple[str, str], keep: int = 0) -> None:
         """Close the handles kept for the other trees of the MS of ``key``
         that no read uses (holding the lock): the trees of an MS give way to
-        the one whose handle is opened; but the most recently used of them
-        if a read of it ended less than ``recent`` seconds ago (trees read
-        in turn)."""
+        the one whose handle is opened; but the ``keep`` most recently used
+        of them (trees read in turn)."""
         idle = [
             k
             for k, e in self._entries.items()
             if k[0] == key[0] and k != key and not e.users
         ]
-        if idle and time.monotonic() - self._entries[idle[-1]].used < recent:
-            idle.pop()
-        for other in idle:
+        for other in idle[: max(0, len(idle) - keep)]:
             self._retire(other)
 
     def close_all(self) -> None:

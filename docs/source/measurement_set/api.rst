@@ -53,9 +53,9 @@ are C-contiguous arrays, not reversed views (on which NumPy reductions are slowe
 processing set share a MAIN table kept open in the process (one per opened processing set, also for the copies of it
 that later opens of the MS get from memory; at most 8, the least recently used closed; closed when a later open of the
 MS builds a new processing set, or a read of another processing set of the MS opens MAIN for it, while none of its
-reads is under way (but not the MAIN of the processing set read last, if a read of it ended less than a second before:
-processing sets read in turn keep theirs), its next read opening it again: a process, also a Dask or multiprocessing
-worker, keeps the MAIN of one processing set of an MS, of two read in turn, or of each of those read at once; and at
+reads is under way (but not the MAIN of the processing set read most recently before it, however long ago: processing
+sets read in turn keep theirs), its next read opening it again: a process, also a Dask or multiprocessing worker, keeps
+the MAIN of two processing sets of an MS (of one after an open of the MS), or of each of those read at once; and at
 exit), so that the tiles a read loads serve the next reads: ``XRADIO_ARCAE_NINSTANCES`` instances (default 2) read in
 parallel, each with a tile cache of ``XRADIO_ARCAE_CACHE_MIB`` MiB per storage manager (default 256, ``0`` for no bound)
 and a file descriptor per storage manager file (a read that cannot open it, for too many open files say, closes those

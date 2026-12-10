@@ -979,12 +979,10 @@ def test_main_kept_open_between_reads(ms_copy, monkeypatch):
     the open token of the tree), which is never compared with the MS on
     disk: a flushed write of a data column leaves it open for the reads of
     the tree; the reads of another tree (another open token) read with a
-    handle of their own, which reads the new values, and close the first
-    one (no read uses it); a failed read closes its handle; at most
-    max_tables are kept (the least recently used closed) (KEPT_MAIN_SWITCH_S
-    0: no handle kept for trees read in turn). Other backends open and close
-    MAIN per read."""
-    monkeypatch.setattr(backend_arrays, "KEPT_MAIN_SWITCH_S", 0.0)
+    handle of their own, which reads the new values, and keep the first one
+    (the most recently used of the other trees of the MS); a failed read
+    closes its handle; at most max_tables are kept (the least recently used
+    closed). Other backends open and close MAIN per read."""
     msname, other = ms_copy("dense"), ms_copy("dense", name="other.ms")
     lazy, reference, _ = lazy_and_reference(msname, 0)
     kept = backend_arrays.KEPT_MAIN
@@ -1013,8 +1011,8 @@ def test_main_kept_open_between_reads(ms_copy, monkeypatch):
     lazy, reference, _ = lazy_and_reference(msname, 0)  # (a new open)
     doubled = reference["VISIBILITY"].values
     assert_same_values(lazy["VISIBILITY"].values, doubled)
-    assert len(opened) == 2 and len(kept) == 1
-    assert opened[0]._closed and not opened[1]._closed
+    assert len(opened) == 2 and len(kept) == 2
+    assert not opened[0]._closed and not opened[1]._closed
 
     def failing(*args, **kwargs):
         raise OSError("simulated read failure")
@@ -1023,13 +1021,14 @@ def test_main_kept_open_between_reads(ms_copy, monkeypatch):
         patch.setattr(backend_arrays, "read_grid", failing)
         with pytest.raises(MSv2ReadError, match="simulated"):
             lazy["VISIBILITY"].values  # noqa: B018
-    assert opened[1]._closed and len(kept) == 0
+    assert opened[1]._closed and len(kept) == 1
     assert_same_values(lazy["VISIBILITY"].values, doubled)
-    assert len(opened) == 3 and len(kept) == 1
+    assert len(opened) == 3 and len(kept) == 2
     monkeypatch.setattr(kept, "max_tables", 1)
     lazy_other, _, _ = lazy_and_reference(other, 0)
     lazy_other["VISIBILITY"].values  # noqa: B018
-    assert len(opened) == 4 and opened[2]._closed and len(kept) == 1
+    assert len(opened) == 4 and len(kept) == 1
+    assert opened[0]._closed and opened[2]._closed and not opened[3]._closed
 
 
 @pytest.mark.skipif(BACKEND != "arcae", reason="MAIN is kept with arcae")
@@ -1037,10 +1036,8 @@ def test_trees_of_one_ms_read_at_once_keep_a_main_each(ms_copy, monkeypatch):
     """With arcae, the trees of one MS (other open tokens: other opens) read
     at once keep a MAIN handle each: a handle opened for a tree, by a read
     or by an open of the MS, closes the handles of the other trees that no
-    read uses (the next read of such a tree opens one again), not one that
-    reads use (KEPT_MAIN_SWITCH_S 0: no handle kept for trees read in
-    turn)."""
-    monkeypatch.setattr(backend_arrays, "KEPT_MAIN_SWITCH_S", 0.0)
+    read uses (the next read of such a tree opens one again; a read keeps
+    the most recently used of them), not one that reads use."""
     msname = ms_copy("dense")
     path = os.path.abspath(msname)
     first, reference, _ = lazy_and_reference(msname, 0)
@@ -1072,20 +1069,18 @@ def test_trees_of_one_ms_read_at_once_keep_a_main_each(ms_copy, monkeypatch):
         assert not opened[0]._closed and opened[1]._closed
         assert_same_values(first["VISIBILITY"].values, expected)
     assert_same_values(second["VISIBILITY"].values, expected)
-    assert len(opened) == 4 and len(kept) == 1
-    assert opened[0]._closed and opened[2]._closed and not opened[3]._closed
+    assert len(opened) == 4 and len(kept) == 2
+    assert opened[2]._closed and not opened[0]._closed and not opened[3]._closed
 
 
 @pytest.mark.skipif(BACKEND != "arcae", reason="MAIN is kept with arcae")
-def test_reads_of_trees_of_one_ms_keep_one_main(ms_copy, monkeypatch):
+def test_reads_of_trees_of_one_ms_keep_two_mains(ms_copy, monkeypatch):
     """With arcae, a process that reads trees of an MS without opening it (a
-    dask or multiprocessing worker) keeps one MAIN handle of the MS for
-    them, as the opening process does: a read that opens the handle of a
-    tree closes those of the other trees of the MS that no read uses, not
-    those of another MS, nor one that a read uses (kept until a later handle
-    of the MS is opened once its reads ended) (KEPT_MAIN_SWITCH_S 0: no
-    handle kept for trees read in turn)."""
-    monkeypatch.setattr(backend_arrays, "KEPT_MAIN_SWITCH_S", 0.0)
+    dask or multiprocessing worker) keeps two MAIN handles of the MS for
+    them: a read that opens the handle of a tree closes those of the other
+    trees of the MS that no read uses but the most recently used, not those
+    of another MS, nor one that a read uses (kept until a later handle of
+    the MS is opened once its reads ended)."""
     path, other = (
         os.path.abspath(ms_copy("dense", name=name)) for name in ("a.ms", "b.ms")
     )
@@ -1103,28 +1098,29 @@ def test_reads_of_trees_of_one_ms_keep_one_main(ms_copy, monkeypatch):
     for token in ("first", "second", "third"):
         with kept.table(path, token) as (table, used):
             assert table is opened[-1] and used == token
-        assert len(kept) == 2
-    assert [handle._closed for handle in opened] == [False, True, True, False]
+        assert len(kept) == min(len(opened), 3)
+    assert [handle._closed for handle in opened] == [False, True, False, False]
     with kept.table(path, "first") as (table, _):  # (a read under way)
+        assert opened[2]._closed and not opened[3]._closed
         with kept.table(path, "second"):
-            assert len(opened) == 6 and len(kept) == 3
+            assert len(opened) == 6 and len(kept) == 4
         assert not table._closed
-    assert len(kept) == 3 and not table._closed
+    assert len(kept) == 4 and not table._closed
     with kept.table(path, "fourth"):
         pass
-    assert len(kept) == 2 and table._closed and opened[5]._closed
-    assert not opened[0]._closed and not opened[6]._closed
+    assert len(kept) == 3 and table._closed and opened[3]._closed
+    assert not opened[0]._closed and not opened[5]._closed
+    assert not opened[6]._closed
 
 
 @pytest.mark.skipif(BACKEND != "arcae", reason="MAIN is kept with arcae")
 def test_trees_read_in_turn_keep_their_mains(ms_copy, monkeypatch):
     """With arcae, a read that opens the MAIN handle of a tree keeps the idle
-    handle of the other tree of the MS read last if a read of it ended less
-    than KEPT_MAIN_SWITCH_S ago: two trees read in turn (A - B on a worker
-    of one thread, say) open MAIN once each; the read of a third tree
-    closes the handle of the first (not read last); and once the reads of
-    the tree read last ended longer ago, a read of another tree closes its
-    handle too."""
+    handle of the other tree of the MS used most recently, however long ago
+    it was read: two trees read in turn (A - B on a worker of one thread,
+    say) open MAIN once each, also with a pause of a second between their
+    reads; the read of a third tree closes the handle of the first (not
+    the most recently used) and keeps that of the second."""
     path = os.path.abspath(ms_copy("dense"))
     kept = backend_arrays.KEPT_MAIN
     opened = []
@@ -1135,8 +1131,9 @@ def test_trees_read_in_turn_keep_their_mains(ms_copy, monkeypatch):
         return opened[-1]
 
     monkeypatch.setattr(backend_arrays, "_open_kept_main", spy)
-    monkeypatch.setattr(backend_arrays, "KEPT_MAIN_SWITCH_S", 3600.0)
-    for token in ("first", "second") * 3:
+    for i, token in enumerate(("first", "second") * 3):
+        if i == 1:
+            time.sleep(1.1)
         with kept.table(path, token) as (table, used):
             assert used == token
     assert len(opened) == 2 and len(kept) == 2
@@ -1144,11 +1141,27 @@ def test_trees_read_in_turn_keep_their_mains(ms_copy, monkeypatch):
         pass
     assert [handle._closed for handle in opened] == [True, False, False]
     assert len(kept) == 2
-    monkeypatch.setattr(backend_arrays, "KEPT_MAIN_SWITCH_S", 0.0)
-    with kept.table(path, "first"):
+
+
+@pytest.mark.skipif(BACKEND != "arcae", reason="MAIN is kept with arcae")
+def test_the_open_of_an_ms_keeps_no_idle_main_of_another_tree(ms_copy, monkeypatch):
+    """With arcae, the open of an MS keeps no MAIN handle of another tree of
+    the MS that no read uses, also of one whose read ended while the open
+    counted the free file descriptors (_spare_fds, between its two holds
+    of the lock)."""
+    path = os.path.abspath(ms_copy("dense"))
+    kept = backend_arrays.KEPT_MAIN
+    spare_fds = backend_arrays._spare_fds
+
+    def read_meanwhile(ms_path):
+        with kept.table(ms_path, "an earlier tree"):
+            pass
+        return spare_fds(ms_path)
+
+    monkeypatch.setattr(backend_arrays, "_spare_fds", read_meanwhile)
+    with kept.opened_ahead(path, "a new tree"):
         pass
-    assert [handle._closed for handle in opened] == [True, True, True, False]
-    assert len(kept) == 1
+    assert list(kept._entries) == [(path, "a new tree")]
 
 
 def test_main_opened_ahead_by_the_open(ms_copy, monkeypatch):

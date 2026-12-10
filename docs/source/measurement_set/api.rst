@@ -64,7 +64,11 @@ table of its own). The open of the MS opens it while it builds the tree, so that
 that would close the MAIN of another MS or one that reads use, or leave the process fewer file descriptors than it
 takes). Where the tiles hold fewer channels than a cell and every polarization, a read of part of a band of tiles
 (chunks of channels across tiles, or of fewer polarizations) reads the band whole and keeps it until the reads of its
-other values took them (casacore keeps one tile for such reads, so each would read the band's tiles again); likewise, a
+other values took them (casacore keeps one tile for such reads, so each would read the band's tiles again); where they
+hold every channel and polarization, the reads of the chunks of channels and polarizations of a chunk of times of at
+most a quarter of the partition's rows share its whole cells (at most 16 MiB) in the same way, but for a read of every
+channel or of fewer than an eighth of the channels other than the last ones (a band of which no read takes the rest, as
+of a selection of the last channels, is kept until idle for 10 s); likewise, a
 read of some channels or polarizations of a weight that the converter repeats along frequency (from the ``WEIGHT`` or
 ``SIGMA`` column) reads the cells of its times and baselines (at least as many rows as channels) for the reads of the
 other channels and polarizations. The bands kept hold at most ``XRADIO_MSV2_SHARED_BANDS_MIB`` MiB (default 256, ``0``

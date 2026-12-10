@@ -2005,8 +2005,9 @@ def test_shared_band_reads_equal_the_converter_reads(
     (SHARED_BANDS): each band is read once (every polarization), with the
     bands of which a read takes every value, and the reads of its other
     values take them from it; none is left once all are taken. Tiles of one
-    polarization (WEIGHT_SPECTRUM) and of all channels (MODEL_DATA), and
-    rows of a chunk that are not one run, are read by each chunk.
+    polarization (WEIGHT_SPECTRUM), tiles of all channels (MODEL_DATA) for
+    more than a quarter of the partition's rows, and rows of a chunk that
+    are not one run, are read by each chunk.
     """
     lazy, reference, _ = lazy_and_reference(backend_ms("narrow_tiles"), idx)
     calls = _read_run_cells_calls(monkeypatch)
@@ -2043,6 +2044,124 @@ def test_shared_band_reads_equal_the_converter_reads(
             assert chan.stop % T == 0 or chan.stop == n_chan, (name, chan)
             bands.update((row0, nrow, lo) for lo in range(chan.start, chan.stop, T))
         assert set(bands.values()) <= {1}, (name, bands)
+
+
+# (partitions of "dense": 0 and 2 of 16 channels, 2 of decreasing frequencies)
+@pytest.mark.skipif(BACKEND != "arcae", reason="bands are shared with arcae")
+@pytest.mark.parametrize("idx", [0, 2])
+def test_whole_cell_bands_of_time_chunks_read_once(backend_ms, monkeypatch, idx):
+    """Tiles of every channel: the chunks of channels and polarizations of a
+    block of times of at most a quarter of the partition's rows share one
+    band of its whole cells, read in one call; the last chunk of channels of
+    the MSv4 (fewer than an eighth of them) takes its part, so that none is
+    left. The chunks of larger blocks read their own values."""
+    lazy, reference, _ = lazy_and_reference(backend_ms("dense"), idx)
+    calls = _read_run_cells_calls(monkeypatch)
+    for name in ("VISIBILITY", "VISIBILITY_CORRECTED"):
+        variable, expected = lazy[name], reference[name]
+        array = variable._data.array
+        n_chan, n_pol = array.cell_shape
+        assert array.tile_all_pols and array.tile_channels == n_chan, name
+        assert array.reverse_channels == (idx == 2), name
+        calls.clear()
+        # (blocks of 50 of the 300 rows; chunks of 5, 5, 5 and 1 channels)
+        with dask.config.set(scheduler="threads", num_workers=4):
+            got = variable.chunk({"time": 5, "frequency": 5, "polarization": 1}).values
+        assert_same_values(got, expected.values, name)
+        assert {(chan, pol) for _, _, chan, pol, _ in calls} == {
+            (slice(0, n_chan), slice(0, n_pol))
+        }, name
+        blocks = collections.Counter((row0, nrow) for row0, nrow, _, _, _ in calls)
+        assert len(blocks) == 6 and set(blocks.values()) == {1}, (name, blocks)
+        assert len(backend_arrays.SHARED_BANDS) == 0, name
+        assert not backend_arrays.SHARED_BANDS._left, name
+        calls.clear()
+        # (blocks of 100 rows)
+        with dask.config.set(scheduler="threads", num_workers=4):
+            got = variable.chunk({"time": 10, "frequency": 5, "polarization": 1}).values
+        assert_same_values(got, expected.values, name)
+        assert not calls, name
+
+
+@pytest.mark.skipif(BACKEND != "arcae", reason="bands are shared with arcae")
+@pytest.mark.parametrize("idx", [0, 2])
+def test_few_channels_of_time_chunks_read_alone(backend_ms, monkeypatch, idx):
+    """Tiles of every channel: the reads of the time chunks of a selection of
+    fewer than an eighth of the channels, not the last ones of the MSv4,
+    read their own channels (every polarization) and keep no band of whole
+    cells, whose other channels no read would take."""
+    lazy, reference, _ = lazy_and_reference(backend_ms("dense"), idx)
+    calls = _read_run_cells_calls(monkeypatch)
+    runs = []
+    read_run = MSv2MainColumnArray._read_run
+
+    def spy(self, table, plan, grid, ranges, *args):
+        done = read_run(self, table, plan, grid, ranges, *args)
+        runs.append((ranges[0], done))
+        return done
+
+    monkeypatch.setattr(MSv2MainColumnArray, "_read_run", spy)
+    sel = {"frequency": slice(3, 4)}
+    variable = lazy["VISIBILITY"].isel(sel)
+    with dask.config.set(scheduler="threads", num_workers=4):
+        got = variable.chunk({"time": 5, "polarization": 1}).values
+    assert_same_values(got, reference["VISIBILITY"].isel(sel).values)
+    # (6 blocks of 50 rows x 2 polarizations; channel 3 of the MSv4 is
+    # channel 12 of the MSv2 in partition 2)
+    channel = 12 if idx == 2 else 3
+    assert runs == [((channel, channel + 1), True)] * 12 and not calls
+    assert len(backend_arrays.SHARED_BANDS) == 0
+
+
+@pytest.mark.skipif(BACKEND != "arcae", reason="bands are shared with arcae")
+@pytest.mark.parametrize("idx", [0, 2])
+def test_every_channel_of_time_chunks_read_alone(backend_ms, monkeypatch, idx):
+    """Tiles of every channel: the reads of the time chunks of every channel
+    and fewer polarizations (a selection of one polarization) read their own
+    values and keep no band of whole cells, whose other polarizations no
+    read would take."""
+    lazy, reference, _ = lazy_and_reference(backend_ms("dense"), idx)
+    calls = _read_run_cells_calls(monkeypatch)
+    runs = []
+    read_run = MSv2MainColumnArray._read_run
+
+    def spy(self, table, plan, grid, ranges, *args):
+        done = read_run(self, table, plan, grid, ranges, *args)
+        runs.append((ranges, done))
+        return done
+
+    monkeypatch.setattr(MSv2MainColumnArray, "_read_run", spy)
+    sel = {"polarization": slice(0, 1)}
+    variable = lazy["VISIBILITY"].isel(sel)
+    n_chan = variable._data.array.cell_shape[0]
+    with dask.config.set(scheduler="threads", num_workers=4):
+        got = variable.chunk({"time": 5}).values
+    assert_same_values(got, reference["VISIBILITY"].isel(sel).values)
+    # (6 blocks of 50 rows)
+    assert runs == [(((0, n_chan), (0, 1)), True)] * 6 and not calls
+    assert len(backend_arrays.SHARED_BANDS) == 0
+
+
+@pytest.mark.skipif(BACKEND != "arcae", reason="bands are shared with arcae")
+def test_whole_cell_bands_hold_at_most_getcol_max_bytes(backend_ms, monkeypatch):
+    """Tiles of every channel: the chunks of channels and polarizations of a
+    block of times share its whole cells only while they hold at most
+    GETCOL_MAX_BYTES; beyond, each reads its own values."""
+    lazy, reference, _ = lazy_and_reference(backend_ms("dense"), 0)
+    calls = _read_run_cells_calls(monkeypatch)
+    variable, expected = lazy["VISIBILITY"], reference["VISIBILITY"]
+    array = variable._data.array
+    n_chan, n_pol = array.cell_shape
+    # (the whole cells of a block of 50 rows)
+    band = 50 * n_chan * n_pol * array.grid_dtype.itemsize
+    for limit, shared in ((band, True), (band - 1, False)):
+        monkeypatch.setattr(backend_arrays, "GETCOL_MAX_BYTES", limit)
+        calls.clear()
+        with dask.config.set(scheduler="threads", num_workers=4):
+            got = variable.chunk({"time": 5, "frequency": 5, "polarization": 1}).values
+        assert_same_values(got, expected.values, limit)
+        assert bool(calls) == shared, limit
+        assert len(backend_arrays.SHARED_BANDS) == 0, limit
 
 
 @pytest.mark.skipif(BACKEND != "arcae", reason="bands are shared with arcae")

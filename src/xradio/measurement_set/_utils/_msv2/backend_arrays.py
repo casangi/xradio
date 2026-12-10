@@ -2231,7 +2231,7 @@ class MSv2MainColumnArray(MSv2BackendArray):
         if (
             share_key is not None
             and rows.size
-            and self._shares_bands(ranges)
+            and self._shares_bands(ranges, rows.size)
             and int(rows[-1]) - int(rows[0]) == rows.size - 1
             and not has_in_place_reads(table)
             and has_sliced_reads(table)
@@ -2313,19 +2313,43 @@ class MSv2MainColumnArray(MSv2BackendArray):
         )
         return True
 
-    def _shares_bands(self, ranges: tuple[tuple[int, int], tuple[int, int]]) -> bool:
-        """Whether a read of the channel and polarization ``ranges`` shares
-        bands of tiles (SHARED_BANDS, not 0): the tiles hold every
-        polarization and fewer channels than a cell, and the ranges hold part
-        of a band (a range of fewer polarizations, or channels from or to
-        inside a band)."""
+    def _shares_bands(
+        self, ranges: tuple[tuple[int, int], tuple[int, int]], nrow: int
+    ) -> bool:
+        """Whether a read of ``nrow`` rows and of the channel and polarization
+        ``ranges`` shares bands of tiles (SHARED_BANDS, not 0): the tiles hold
+        every polarization, and the ranges hold part of a band (a range of
+        fewer polarizations, or channels from or to inside a band). Of tiles
+        of every channel, the band is the whole cells of the rows, so that
+        the reads of the chunks of channels and polarizations of a block of
+        rows (a time chunk) make one arcae call instead of one each. It is
+        shared while it holds at most GETCOL_MAX_BYTES and the rows are at
+        most a quarter of the partition's, so that the reads of other blocks
+        keep the threads busy while one read reads the band and the reads of
+        its other parts wait for it (the reads of larger blocks read their
+        own values, in parallel). Nor is it shared by a range of every
+        channel (of fewer polarizations: a selection of polarizations would
+        leave the others to no read, so the band would be read for them and
+        kept until idle), or of fewer than an eighth of the channels (a
+        selection of a few channels, likewise), unless they are the last
+        channels of the MSv4 (the last chunk of channels, which takes its
+        part of the band of the other chunks; with ``reverse_channels``, the
+        first channels of the MSv2). A band of which no read takes the rest
+        (of a selection of the last channels, or of a chunk of channels
+        alone) is kept until idle (SHARED_BAND_IDLE_S)."""
         if SHARED_BANDS.max_bytes <= 0 or not self.tile_all_pols:
             return False
         (c0, c1), (p0, p1) = ranges
         T, (n_chan, n_pol) = self.tile_channels, self.cell_shape
-        return T < n_chan and (
-            p1 - p0 < n_pol or c0 % T != 0 or (c1 % T != 0 and c1 != n_chan)
-        )
+        last = c0 == 0 if self.reverse_channels else c1 == n_chan
+        if T >= n_chan and (
+            c1 - c0 == n_chan
+            or nrow * n_chan * n_pol * self.grid_dtype.itemsize > GETCOL_MAX_BYTES
+            or 4 * nrow > self.index.nrows
+            or ((c1 - c0) * 8 < n_chan and not last)
+        ):
+            return False
+        return p1 - p0 < n_pol or c0 % T != 0 or (c1 % T != 0 and c1 != n_chan)
 
     def _read_shared(
         self,

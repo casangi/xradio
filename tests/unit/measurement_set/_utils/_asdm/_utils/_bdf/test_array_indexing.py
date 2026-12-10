@@ -275,3 +275,46 @@ def test_find_data_components_needed(input_slice, input_bdf_descr, expected_resu
 
     result = find_data_components_needed(input_slice, input_bdf_descr)
     assert result == expected_result
+
+
+@pytest.mark.parametrize(
+    "array_slice, expected",
+    [
+        (None, (0, None)),
+        ((), (0, None)),
+        ((slice(None), slice(None), slice(None), slice(None)), (0, None)),
+        ((slice(10, None),), (10, None)),
+        ((slice(None, 20),), (0, 20)),
+        ((slice(30, 40),), (30, 40)),
+        ((slice(0, 0),), (0, 0)),
+        ((5,), (5, 6)),
+    ],
+)
+def test_make_time_bounds_from_selection(array_slice, expected):
+    from xradio.measurement_set._utils._asdm._utils._bdf.array_indexing import (
+        make_time_bounds_from_selection,
+    )
+
+    assert make_time_bounds_from_selection(array_slice) == expected
+
+
+@pytest.mark.parametrize(
+    "time_index, time_len, time_min, time_max, expected",
+    [
+        (0, 1, 0, None, slice(0, 1)),
+        (0, 1, 0, 3, slice(0, 1)),
+        (1, 1, 0, 3, slice(0, 1)),
+        (2, 1, 0, 3, slice(0, 1)),
+        (0, 2, 1, 3, slice(1, 2)),
+        (2, 2, 1, 5, slice(0, 2)),
+        (4, 2, 1, 5, slice(0, 1)),
+        (5, 2, 1, 5, slice(0, 0)),
+        (3, 2, 1, None, slice(0, 2)),
+    ],
+)
+def test_make_subset_time_slice(time_index, time_len, time_min, time_max, expected):
+    from xradio.measurement_set._utils._asdm._utils._bdf.array_indexing import (
+        make_subset_time_slice,
+    )
+
+    assert make_subset_time_slice(time_index, time_len, time_min, time_max) == expected

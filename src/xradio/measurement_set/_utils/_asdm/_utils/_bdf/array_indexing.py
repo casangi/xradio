@@ -5,6 +5,36 @@ Functions related to indexing of the dimensions of the VISIBILITY and FLAG array
 import pyasdm
 
 
+def make_time_bounds_from_selection(
+    array_slice: tuple[slice, ...] | None,
+) -> tuple[int, int | None]:
+    """Return the time bounds ``(start, stop)`` of a selection.
+
+    ``stop`` is ``None`` when the selection is open-ended. An integer
+    selection is turned into the one-element range ``[index, index + 1)``.
+    """
+    time_slice = array_slice[0] if array_slice else slice(None)
+    if isinstance(time_slice, int):
+        return time_slice, time_slice + 1
+    return time_slice.start or 0, time_slice.stop
+
+
+def make_subset_time_slice(
+    time_index: int,
+    time_len: int,
+    time_min: int,
+    time_max: int | None,
+) -> slice:
+    """Portion of one subset that falls inside the requested time range.
+
+    ``time_index`` is the first time of the subset in the overall time axis,
+    ``time_len`` the number of times the subset contains, and ``time_min`` /
+    ``time_max`` the requested range (``time_max=None`` means open-ended).
+    """
+    stop = time_len if time_max is None else min(time_max - time_index, time_len)
+    return slice(max(time_min - time_index, 0), stop)
+
+
 def min_max_from_dimension_slice(
     dimension_slice: slice | None, default_min: int, default_max: int
 ) -> [int, int]:

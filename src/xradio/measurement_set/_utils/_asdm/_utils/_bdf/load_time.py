@@ -212,6 +212,7 @@ def _load_times_bdf(
 ) -> tuple[list, list, list, list]:
     bdf_reader = pyasdm.bdf.BDFReader()
     bdf_reader.open(bdf_path)
+    bdf_header = bdf_reader.getHeader()
     """
     Times and durations are returned in the scale of the ASDM (ns).
     """
@@ -260,22 +261,67 @@ def _load_times_bdf(
         # BAL ANT BAB?
         # actual_times_dims = bdf_header.getAxesNames("actualTimes")
 
-        midpoint = subset["midpointInNanoSeconds"]
-        all_midpoints.append(midpoint)
-        if subset["actualTimes"]["present"]:
-            # note, for now ignoring the unclear/values-dont-add-up baseline? dim, just first
-            all_actual_times.append(subset["actualTimes"]["arr"][0])
-        else:
-            all_actual_times.append(midpoint)
-
-        interval = subset["intervalInNanoSeconds"]
-        all_intervals.append(interval)
-        if subset["actualDurations"]["present"]:
-            # note, for now ignoring the unclear baseline? dim, just first
-            all_actual_durations.append(subset["actualDurations"]["arr"][0])
-        else:
-            all_actual_durations.append(interval)
+        midpoints, actual_times, intervals, actual_durations = (
+            _subset_times_and_durations(bdf_header, subset)
+        )
+        all_midpoints.extend(midpoints)
+        all_actual_times.extend(actual_times)
+        all_intervals.extend(intervals)
+        all_actual_durations.extend(actual_durations)
 
     bdf_reader.close()
 
     return all_midpoints, all_intervals, all_actual_times, all_actual_durations
+
+
+def _subset_times_and_durations(
+    bdf_header: pyasdm.bdf.BDFHeader, subset: dict
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Per-integration times and durations of a subset.
+
+    Packed subsets (``dimensionality == 0``) contain several integrations in
+    one subset and have no per-time ``actualTimes`` in the BDFs seen so far.
+    Their times are evenly spaced over the subset interval, as done by CASA's
+    SDM filler.
+
+    Returns ``(midpoints, actual_times, intervals, actual_durations)``.
+    """
+    num_time = bdf_header.getNumTime() if bdf_header.getDimensionality() == 0 else 1
+    num_time = max(int(num_time), 1)
+
+    midpoint = subset["midpointInNanoSeconds"]
+    interval = subset["intervalInNanoSeconds"]
+    actual_times = subset["actualTimes"]
+    actual_durations = subset["actualDurations"]
+
+    if num_time > 1:
+        per_time_interval = interval / num_time
+        first_integration_center = midpoint - interval / 2 + per_time_interval / 2
+        midpoints = first_integration_center + np.arange(num_time) * per_time_interval
+    else:
+        midpoints = np.array([midpoint], dtype="float64")
+
+    if actual_times["present"] and np.size(actual_times["arr"]) == len(midpoints):
+        actual_times_values = np.asarray(actual_times["arr"], dtype="float64")
+    elif actual_times["present"] and len(midpoints) == 1:
+        # The array is not per-integration (for example it has baseline or
+        # polarization axes). With a single integration the first value is a
+        # valid representative; with packed data prefer the midpoint grid.
+        actual_times_values = np.array([actual_times["arr"][0]], dtype="float64")
+    else:
+        actual_times_values = midpoints
+
+    intervals = np.full(len(midpoints), interval / num_time, dtype="float64")
+
+    if actual_durations["present"] and np.size(actual_durations["arr"]) == len(
+        midpoints
+    ):
+        actual_durations_values = np.asarray(actual_durations["arr"], dtype="float64")
+    elif actual_durations["present"] and len(midpoints) == 1:
+        actual_durations_values = np.array(
+            [actual_durations["arr"][0]], dtype="float64"
+        )
+    else:
+        actual_durations_values = intervals
+
+    return midpoints, actual_times_values, intervals, actual_durations_values

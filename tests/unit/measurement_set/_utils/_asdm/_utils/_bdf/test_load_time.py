@@ -319,6 +319,47 @@ def test__load_times_bdf():
         assert mock_bdf_reader.return_value.getSubset.call_count == 1
 
 
+def test__load_times_bdf_packed_actual_times_not_per_time():
+    from xradio.measurement_set._utils._asdm._utils._bdf.load_time import (
+        _load_times_bdf,
+    )
+
+    class PackedHeader:
+        def getDimensionality(self):
+            return 0
+
+        def getNumTime(self):
+            return 2
+
+    with mock.patch("pyasdm.bdf.BDFReader") as mock_bdf_reader:
+        midpoint = 1e10
+        interval = 1e9
+        mock_bdf_reader.return_value.getHeader.return_value = PackedHeader()
+        mock_bdf_reader.return_value.hasSubset.side_effect = [True, False]
+        mock_bdf_reader.return_value.getSubset.side_effect = [
+            {
+                "midpointInNanoSeconds": midpoint,
+                "intervalInNanoSeconds": interval,
+                # Not one value per integration: per baseline/antenna/pol.
+                "actualTimes": {"present": True, "arr": 10.1e9 * np.ones(100)},
+                "actualDurations": {"present": True, "arr": 1.01e9 * np.ones(100)},
+            },
+            None,
+        ]
+
+        centers, durations, actual_times, actual_durations = _load_times_bdf(
+            "/path/nonexistant/foo"
+        )
+
+    per_time_interval = interval / 2
+    first_integration_center = midpoint - interval / 2 + per_time_interval / 2
+    expected_centers = first_integration_center + np.arange(2) * per_time_interval
+    np.testing.assert_allclose(centers, expected_centers)
+    np.testing.assert_allclose(actual_times, expected_centers)
+    np.testing.assert_allclose(durations, [per_time_interval, per_time_interval])
+    np.testing.assert_allclose(actual_durations, durations)
+
+
 def test__load_times_bdf_error_old_to_be_removed():
     from xradio.measurement_set._utils._asdm._utils._bdf.load_time import (
         _load_times_bdf,

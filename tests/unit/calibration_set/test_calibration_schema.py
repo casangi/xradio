@@ -6,6 +6,8 @@ quantities, dimensions, units or Jones structure) has to be made in both
 places. Do not generate either from the other.
 """
 
+from typing import NamedTuple
+
 import numpy as np
 import pytest
 import xarray as xr
@@ -14,66 +16,49 @@ from xradio.calibration_set import schema as cal
 from xradio.schema.check import _DATASET_TYPES, check_dataset, check_datatree
 from xradio.schema.dataclass import xarray_dataclass_to_dataset_schema
 
-POL = ("time", "antenna_name", "frequency", "receptor_label")
-UNPOL = ("time", "antenna_name", "frequency")
+ANT = ("time", "antenna_name")
+UNPOL = (*ANT, "frequency")
+POL = (*UNPOL, "receptor_label")
 JONES = (*POL, "parameter_label")
 
-# type: (schema, {quantity: (dims, units)}, FLAG dims, jones_structure)
+
+class Entry(NamedTuple):
+    schema: type
+    quantities: dict  # name: (dimensions without direction, units)
+    flag_dims: tuple  # also the dimensions of SNR
+    jones_structure: str | None = None
+    directional: bool = True  # may have a direction dimension first
+
+
 CATALOGUE = {
-    "phenomenological_gain_calibration": (
-        cal.PhenomenologicalGainXds,
-        {"GAIN": (JONES, "dimensionless")},
-        UNPOL,
-        "full",
+    "phenomenological_gain_calibration": Entry(
+        cal.PhenomenologicalGainXds, {"GAIN": (JONES, "dimensionless")}, POL, "full"
     ),
-    "antenna_gain_calibration": (
-        cal.AntennaGainXds,
-        {"GAIN": (POL, "dimensionless")},
-        UNPOL,
-        "diagonal",
+    "antenna_gain_calibration": Entry(
+        cal.AntennaGainXds, {"GAIN": (POL, "dimensionless")}, POL, "diagonal"
     ),
-    "tropospheric_gain_calibration": (
-        cal.TroposphericGainXds,
-        {"GAIN": (UNPOL, "dimensionless")},
-        UNPOL,
-        "scalar",
+    "tropospheric_gain_calibration": Entry(
+        cal.TroposphericGainXds, {"GAIN": (UNPOL, "dimensionless")}, UNPOL, "scalar"
     ),
-    "opacity_calibration": (
-        cal.OpacityXds,
-        {"OPACITY": (UNPOL, "dimensionless")},
-        UNPOL,
-        None,
+    "opacity_calibration": Entry(
+        cal.OpacityXds, {"OPACITY": (UNPOL, "dimensionless")}, UNPOL
     ),
-    "bandpass_calibration": (
-        cal.BandpassXds,
-        {"GAIN": (POL, "dimensionless")},
-        UNPOL,
-        "diagonal",
+    "bandpass_calibration": Entry(
+        cal.BandpassXds, {"GAIN": (POL, "dimensionless")}, POL, "diagonal"
     ),
-    "leakage_calibration": (
-        cal.LeakageXds,
-        {"GAIN": (POL, "dimensionless")},
-        UNPOL,
-        "off_diagonal",
+    "leakage_calibration": Entry(
+        cal.LeakageXds, {"GAIN": (POL, "dimensionless")}, POL, "off_diagonal"
     ),
-    "delay_calibration": (
-        cal.DelayXds,
-        {"PHASE": (POL, "rad"), "DELAY": (POL, "s")},
-        UNPOL,
-        None,
+    "delay_calibration": Entry(
+        cal.DelayXds, {"PHASE": (POL, "rad"), "DELAY": (POL, "s")}, POL
     ),
-    "antenna_positions_calibration": (
+    "antenna_positions_calibration": Entry(
         cal.AntennaPositionsXds,
-        {
-            "ANTENNA_POSITION_OFFSET": (
-                ("time", "antenna_name", "cartesian_pos_label"),
-                "m",
-            )
-        },
-        ("time", "antenna_name"),
-        None,
+        {"ANTENNA_POSITION_OFFSET": ((*ANT, "cartesian_pos_label"), "m")},
+        ANT,
+        directional=False,
     ),
-    "fringe_fit_calibration": (
+    "fringe_fit_calibration": Entry(
         cal.FringeFitXds,
         {
             "PHASE": (POL, "rad"),
@@ -81,26 +66,19 @@ CATALOGUE = {
             "RATE": (POL, "dimensionless"),
             "DISPERSIVE_DELAY": (UNPOL, "s"),
         },
-        UNPOL,
-        None,
+        POL,
     ),
-    "dd_phenomenological_gain_calibration": (
-        cal.DirectionDependentPhenomenologicalGainXds,
-        {"GAIN": (("direction", *JONES), "dimensionless")},
-        ("direction", *UNPOL),
-        "full",
+    "ionosphere_calibration": Entry(
+        cal.IonosphereXds, {"TOTAL_ELECTRON_CONTENT": (ANT, "/m^2")}, ANT
     ),
-    "ionosphere_calibration": (
-        cal.IonosphereXds,
-        {
-            "TOTAL_ELECTRON_CONTENT": (
-                ("direction", "time", "antenna_name"),
-                "/m^2",
-            )
-        },
-        ("direction", "time", "antenna_name"),
-        None,
-    ),
+}
+
+# Optional data variables of the dataset bases, the same for every type
+BASE_DATA_VARS = {
+    "TIME_CENTROID",
+    "CENTER_DIRECTION",
+    "FREQUENCY_CENTROID",
+    "EFFECTIVE_CHANNEL_WIDTH",
 }
 
 SIZES = {
@@ -159,20 +137,35 @@ def _coord(name: str) -> xr.DataArray:
     return xr.DataArray(values, dims=name)
 
 
-def make_calibration_xds(cal_type: str) -> xr.Dataset:
-    """A calibration dataset of one type, built from the catalogue."""
-    _, quantities, flag_dims, jones_structure = CATALOGUE[cal_type]
-    data_vars = {}
-    for name, (dims, units) in quantities.items():
-        shape = tuple(SIZES[dim] for dim in dims)
-        if name == "GAIN":
-            values, attrs = np.ones(shape, dtype=np.complex64), {"units": units}
-        else:
-            values, attrs = np.zeros(shape), {"type": "quantity", "units": units}
-        data_vars[name] = xr.DataArray(values, dims=dims, attrs=attrs)
-    data_vars["FLAG"] = xr.DataArray(
-        np.zeros(tuple(SIZES[dim] for dim in flag_dims), dtype=bool), dims=flag_dims
+def _quantity(dims: tuple, units: str) -> xr.DataArray:
+    shape = tuple(SIZES[dim] for dim in dims)
+    return xr.DataArray(
+        np.zeros(shape), dims=dims, attrs={"type": "quantity", "units": units}
     )
+
+
+def make_calibration_xds(cal_type: str, complete: bool = False) -> xr.Dataset:
+    """A calibration dataset of one type, built from the catalogue. A
+    complete dataset has the errors and SNR, and directions if its type
+    allows them."""
+    entry = CATALOGUE[cal_type]
+    lead = ("direction",) if complete and entry.directional else ()
+    data_vars = {}
+    for name, (dims, units) in entry.quantities.items():
+        dims = (*lead, *dims)
+        if name == "GAIN":
+            shape = tuple(SIZES[dim] for dim in dims)
+            gain = np.ones(shape, dtype=np.complex64)
+            data_vars[name] = xr.DataArray(gain, dims=dims, attrs={"units": units})
+        else:
+            data_vars[name] = _quantity(dims, units)
+        if complete:
+            data_vars[f"{name}_ERROR"] = _quantity(dims, units)
+    flag_dims = (*lead, *entry.flag_dims)
+    shape = tuple(SIZES[dim] for dim in flag_dims)
+    data_vars["FLAG"] = xr.DataArray(np.zeros(shape, dtype=bool), dims=flag_dims)
+    if complete:
+        data_vars["SNR"] = _quantity(flag_dims, "dimensionless")
     dims = {dim for var in data_vars.values() for dim in var.dims}
     attrs = {
         "schema_version": cal.CALIBRATION_SCHEMA_VERSION,
@@ -180,8 +173,8 @@ def make_calibration_xds(cal_type: str) -> xr.Dataset:
         "creation_date": "2026-12-10T00:00:00.000",
         "type": cal_type,
     }
-    if jones_structure is not None:
-        attrs["jones_structure"] = jones_structure
+    if entry.jones_structure is not None:
+        attrs["jones_structure"] = entry.jones_structure
     coords = {dim: _coord(dim) for dim in dims}
     if "receptor_label" in dims:
         coords["polarization_type"] = (
@@ -191,71 +184,113 @@ def make_calibration_xds(cal_type: str) -> xr.Dataset:
     return xr.Dataset(data_vars, coords, attrs)
 
 
+def _units(var) -> list:
+    return next(attr.literal for attr in var.attributes if attr.name == "units")
+
+
 @pytest.mark.parametrize("cal_type", CATALOGUE)
 def test_schema_matches_catalogue(cal_type):
-    schema_cls, quantities, flag_dims, jones_structure = CATALOGUE[cal_type]
-    schema = xarray_dataclass_to_dataset_schema(schema_cls)
-    required = {var.name: var for var in schema.data_vars if not var.optional}
-    assert list(required) == [*quantities, "FLAG"]
-    for name, (dims, units) in quantities.items():
-        assert required[name].dimensions == [list(dims)], name
-        (units_attr,) = (a for a in required[name].attributes if a.name == "units")
-        assert units_attr.literal == [units], name
-    assert required["FLAG"].dimensions == [list(flag_dims)]
-    assert required["FLAG"].dtypes == ["|b1"]
+    entry = CATALOGUE[cal_type]
+    schema = xarray_dataclass_to_dataset_schema(entry.schema)
+    data_vars = {var.name: var for var in schema.data_vars}
+
+    def alternatives(dims):
+        return [list(dims), ["direction", *dims]] if entry.directional else [list(dims)]
+
+    required = [name for name, var in data_vars.items() if not var.optional]
+    assert required == [*entry.quantities, "FLAG"]
+    optional = [
+        name
+        for name, var in data_vars.items()
+        if var.optional and name not in BASE_DATA_VARS
+    ]
+    assert optional == [*(f"{name}_ERROR" for name in entry.quantities), "SNR"]
+    for name, (dims, units) in entry.quantities.items():
+        for var_name in (name, f"{name}_ERROR"):
+            assert data_vars[var_name].dimensions == alternatives(dims), var_name
+            assert _units(data_vars[var_name]) == [units], var_name
+        # Errors are real, also those of complex gains
+        assert data_vars[f"{name}_ERROR"].dtypes == ["<f8"], name
+    # One FLAG per receptor, over the dimensions of the quantities except
+    # those indexing the components of one solution; SNR alike
+    quantity_dims = [dim for dims, _ in entry.quantities.values() for dim in dims]
+    components = ("parameter_label", "cartesian_pos_label")
+    solution_dims = [dim for dim in quantity_dims if dim not in components]
+    assert entry.flag_dims == tuple(dict.fromkeys(solution_dims))
+    for name in ("FLAG", "SNR"):
+        assert data_vars[name].dimensions == alternatives(entry.flag_dims), name
+    assert data_vars["FLAG"].dtypes == ["|b1"]
+    assert _units(data_vars["SNR"]) == ["dimensionless"]
     # As in the measurement set schema, receptors come with their polarizations
-    coords = {coord.name for coord in schema.coordinates if not coord.optional}
-    has_receptors = any("receptor_label" in dims for dims, _ in quantities.values())
+    coords = {coord.name: coord for coord in schema.coordinates}
+    has_receptors = "receptor_label" in quantity_dims
     assert ("polarization_type" in coords) == has_receptors
+    if has_receptors:
+        assert not coords["polarization_type"].optional
+    assert (
+        coords["direction"].optional if entry.directional else "direction" not in coords
+    )
     attrs = {attr.name: attr for attr in schema.attributes}
     assert attrs["type"].literal == [cal_type]
-    if jones_structure is None:
+    if entry.jones_structure is None:
         assert "jones_structure" not in attrs
     else:
-        assert attrs["jones_structure"].literal == [jones_structure]
+        assert attrs["jones_structure"].literal == [entry.jones_structure]
     assert _DATASET_TYPES[cal_type] is schema
 
 
 def test_catalogue_covers_every_schema():
-    schemas = [entry[0] for entry in CATALOGUE.values()]
+    schemas = [entry.schema for entry in CATALOGUE.values()]
     assert schemas == list(cal.CALIBRATION_DATASET_SCHEMAS)
 
 
+@pytest.mark.parametrize("complete", [False, True], ids=["minimal", "complete"])
 @pytest.mark.parametrize("cal_type", CATALOGUE)
-def test_calibration_dataset_conforms(cal_type):
-    xds = make_calibration_xds(cal_type)
-    issues = check_dataset(xds, CATALOGUE[cal_type][0])
+def test_calibration_dataset_conforms(cal_type, complete):
+    xds = make_calibration_xds(cal_type, complete)
+    issues = check_dataset(xds, CATALOGUE[cal_type].schema)
     assert not issues, str(issues)
 
 
 def test_datatree_of_calibration_datasets_conforms():
     tree = xr.DataTree.from_dict(
-        {cal_type: make_calibration_xds(cal_type) for cal_type in CATALOGUE}
+        {
+            f"{cal_type}_{variant}": make_calibration_xds(cal_type, complete)
+            for cal_type in CATALOGUE
+            for variant, complete in (("minimal", False), ("complete", True))
+        }
     )
     issues = check_datatree(tree)
     assert not issues, str(issues)
 
 
 @pytest.mark.parametrize(
-    "change",
+    "cal_type, change",
     [
-        "phase_in_degrees",
-        "flag_per_receptor",
-        "transposed_delay",
-        "missing_flag",
-        "other_type",
+        ("fringe_fit_calibration", "phase_in_degrees"),
+        ("fringe_fit_calibration", "flag_per_antenna"),
+        ("fringe_fit_calibration", "transposed_delay"),
+        ("fringe_fit_calibration", "missing_flag"),
+        ("fringe_fit_calibration", "other_type"),
+        ("antenna_gain_calibration", "complex_gain_error"),
+        ("antenna_positions_calibration", "position_per_direction"),
     ],
 )
-def test_violations_are_reported(change):
-    xds = make_calibration_xds("fringe_fit_calibration")
+def test_violations_are_reported(cal_type, change):
+    xds = make_calibration_xds(cal_type, complete=True)
     if change == "phase_in_degrees":
         xds.PHASE.attrs["units"] = "deg"
-    elif change == "flag_per_receptor":
-        xds["FLAG"] = xds.FLAG.expand_dims(receptor_label=2, axis=-1)
+    elif change == "flag_per_antenna":
+        xds["FLAG"] = xds.FLAG.any("receptor_label")
     elif change == "transposed_delay":
         xds["DELAY"] = xds.DELAY.transpose("receptor_label", ...)
     elif change == "missing_flag":
         xds = xds.drop_vars("FLAG")
     elif change == "other_type":
         xds.attrs["type"] = "delay_calibration"
-    assert check_dataset(xds, cal.FringeFitXds)
+    elif change == "complex_gain_error":
+        xds["GAIN_ERROR"] = xds.GAIN_ERROR.astype(np.complex64)
+    elif change == "position_per_direction":
+        offset = xds.ANTENNA_POSITION_OFFSET.expand_dims(direction=SIZES["direction"])
+        xds["ANTENNA_POSITION_OFFSET"] = offset
+    assert check_dataset(xds, CATALOGUE[cal_type].schema)

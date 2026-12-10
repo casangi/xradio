@@ -2875,10 +2875,10 @@ def test_computes_do_not_look_at_the_ms_on_disk(
         )
 
 
-# A write of the FLAG column of an MS by another process (python-casacore)
+# A write of the FLAG column of an MS by another process (with the tests' backend)
 WRITE_FLAG = """
 import sys
-from casacore import tables
+from xradio._utils._casacore.backend import tables
 with tables.table(sys.argv[1], readonly=False, ack=False) as table:
     table.putcol("FLAG", ~table.getcol("FLAG"))
 """

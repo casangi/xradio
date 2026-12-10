@@ -41,10 +41,13 @@ The datasets follow these conventions:
 * A Jones matrix is a ``GAIN`` over ``receptor_label`` (rows: the receptor
   at each position) and ``parameter_label`` (columns: the nominal
   polarizations ``X`` and ``Y``, or ``R`` and ``L``, to which each receptor
-  responds). Its element ``(receptor_label=pos, parameter_label=p)`` is the
-  response of the receptor at position ``pos`` to polarization ``p``, so a
-  pair of polarization axes names each element: the ``polarization_type`` of
-  its row and the label of its column. The layout is row major: flattening
+  responds, in one basis for the whole dataset, also when an array mixes
+  linear and circular feeds). Its element
+  ``(receptor_label=pos, parameter_label=p)`` is the response of the
+  receptor at position ``pos`` to polarization ``p``, so a pair of
+  polarization axes names each element: the ``polarization_type`` of its row
+  and the label of its column, for example ``RX`` for a circular receptor in
+  a dataset with linear columns. The layout is row major: flattening
   the two dimensions gives the elements in the order of the correlations of
   the measurement set ``polarization`` coordinate, for example ``XX``,
   ``XY``, ``YX``, ``YY``. The ``jones_structure`` attribute says which
@@ -213,9 +216,10 @@ class ReceptorLabelArray(ReceptorLabelArrayBase):
 class ParameterLabelArray:
     """Parameter label coordinate: the labels of the components of one
     calibrated quantity. For a Jones matrix, the columns, labelled by the
-    nominal polarizations to which each receptor responds (``X`` and ``Y``
-    for linear feeds, ``R`` and ``L`` for circular feeds). It never labels
-    different quantities: each quantity is a data variable of its own."""
+    nominal polarizations to which each receptor responds (``X`` and ``Y``,
+    or ``R`` and ``L``), in one basis for the whole dataset, also when an
+    array mixes linear and circular feeds. It never labels different
+    quantities: each quantity is a data variable of its own."""
 
     data: Data[ParameterLabel, str]
     """ Component labels. """
@@ -404,8 +408,8 @@ class PhenomenologicalGainXds(SpectralCalibrationXdsBase):
     (``"X"``, ``"Y"``, ``"R"`` or ``"L"``), as in the ``antenna_xds``. """
     parameter_label: Coordof[ParameterLabelArray]
     """ The nominal polarizations to which each receptor responds, the
-    columns of the Jones matrix, for example ``["X", "Y"]`` or
-    ``["R", "L"]``. """
+    columns of the Jones matrix: ``["X", "Y"]`` or ``["R", "L"]``, one basis
+    for all antennas. """
 
     GAIN: Data[JonesDims, GainArray]
     """ Jones matrix elements: the response of the receptor at each position

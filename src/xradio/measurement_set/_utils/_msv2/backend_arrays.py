@@ -2439,25 +2439,23 @@ class MSv2MainColumnArray(MSv2BackendArray):
     def _channel_cache_mib(self, c0: int, c1: int) -> int:
         """
         The bound (MiB) of the tile cache of the column's data manager for a
-        read of the channels [c0, c1): twice the tiles of the bands of
-        channels that hold them for the rows of a tile (a row of tiles, and
-        the next one), at least CHANNEL_SLICE_MIN_CACHE_MIB.
+        read of the channels [c0, c1) with python-casacore.
 
-        It caps memory, not the bytes read. casacore sizes the cache of every
-        access itself (TSMDataColumn::accessSlicedCells): one tile for a range
-        of whole tiles, but for a range that ends inside a tile (most ranges
-        of a selection: they are not rounded out to whole tiles) every tile
-        of the band in the hypercube, up to a quarter of the host's memory
-        (not the process's limits), kept until the table is closed (the last
-        channel of runs of rows spread over a column of 200,000 rows of 100
-        channels, in tiles of 8 channels and 64 rows: the 25 MiB of tiles
-        read were kept; nothing with the bound). The bytes read are the same
-        without a bound and with bounds of 16 MiB to 1 GiB: the tiles that
-        the rows of two runs share are read again either way, as with whole
-        cells. The bound is set while the read runs (TILE_CACHE_BOUNDS), on
-        the column's data manager (``tiling.dm_name``): for the other columns
-        it stores too, and for every handle of MAIN open in the process at
-        that time.
+        Twice the tiles of the bands of channels that hold them, for the rows
+        of a tile: a row of tiles and the next one. At least
+        CHANNEL_SLICE_MIN_CACHE_MIB.
+
+        Why: casacore sizes the cache of every access itself
+        (TSMDataColumn::accessSlicedCells). For a range of whole tiles it
+        caches one tile. For a range that ends inside a tile, as most ranges
+        of a selection do since they are not rounded out to whole tiles, it
+        caches every tile of the band in the hypercube, up to a quarter of the
+        host's memory whatever the process's limits, until the table is
+        closed. The bound caps that memory; it does not change the bytes read.
+        It is set only while the read runs (TILE_CACHE_BOUNDS), on the
+        column's data manager (``tiling.dm_name``), so it also bounds the
+        other columns of that data manager and every handle of MAIN open in
+        the process meanwhile.
         """
         channels = self.tiling.channels
         bands = (c1 - 1) // channels - c0 // channels + 1

@@ -1849,6 +1849,15 @@ def _tile_bytes(cube: dict, tile: list[int], dtype: np.dtype) -> int:
     return elements * dtype.itemsize
 
 
+def _cube_cell_shape(cube: dict) -> list[int]:
+    """The shape of the cells of a hypercube, in Fortran order: its
+    CellShape, else its CubeShape without the last axis (the rows)."""
+    cell = cube.get("CellShape")
+    if cell is None:
+        return [int(n) for n in np.asarray(cube.get("CubeShape", []))][:-1]
+    return [int(n) for n in np.asarray(cell)]
+
+
 def channel_tiling(
     storage: ColumnStorage | None, cell_shape: tuple[int, ...], dtype: DTypeLike
 ) -> tuple[int, int]:
@@ -1892,10 +1901,7 @@ def channel_tiling(
     channels, band_bytes = set(), 0
     try:
         for cube in storage.hypercubes:
-            cube_shape = [int(n) for n in np.asarray(cube.get("CubeShape", []))]
-            cube_cell = cube.get("CellShape")
-            cube_cell = cube_shape[:-1] if cube_cell is None else cube_cell
-            if [int(n) for n in np.asarray(cube_cell)] != [n_pol, n_chan]:
+            if _cube_cell_shape(cube) != [n_pol, n_chan]:
                 continue  # (cells of another shape: Fortran order)
             tile = [int(n) for n in np.asarray(cube.get("TileShape", []))]
             if len(tile) != 3 or min(tile) < 1:
@@ -1926,10 +1932,7 @@ def tiles_hold_all_polarizations(
         return False
     n_chan, n_pol = (int(n) for n in cell_shape)
     for cube in storage.hypercubes:
-        cube_cell = cube.get("CellShape")
-        if cube_cell is None:
-            cube_cell = np.asarray(cube.get("CubeShape", []))[:-1]
-        if [int(n) for n in np.asarray(cube_cell)] == [n_pol, n_chan]:
+        if _cube_cell_shape(cube) == [n_pol, n_chan]:
             if int(np.asarray(cube["TileShape"])[0]) < n_pol:
                 return False
     return True
@@ -1951,10 +1954,7 @@ def one_cell_shape(storage: ColumnStorage | None, cell_shape: tuple[int, ...]) -
     try:
         cubes = list(storage.hypercubes)
         for cube in cubes:
-            cube_cell = cube.get("CellShape")
-            if cube_cell is None:
-                cube_cell = np.asarray(cube.get("CubeShape", []))[:-1]
-            if [int(n) for n in np.asarray(cube_cell)] != expected:
+            if _cube_cell_shape(cube) != expected:
                 return False
     except (TypeError, ValueError):
         return False

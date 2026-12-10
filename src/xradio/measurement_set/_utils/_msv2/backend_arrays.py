@@ -41,7 +41,9 @@ number of MAIN rows and the (time, baseline) grid shape when the MS was
 opened, and a token of the grid (unique times and baselines). The (time,
 baseline) index of every row is kept in a bounded per-process memo: seeded
 from the build when the MS is opened, rebuilt with the converter's
-``calc_indx_for_row_split`` in another process (or after an eviction). A MAIN
+``calc_indx_for_row_split`` in another process (or after an eviction), by
+tree (``PartitionIndex.memo_key``: the index of a tree is never taken for
+another, whose open may have found the rows in another order). A MAIN
 table with another number of rows when a read opens it, or a rebuilt index
 with another token, raises :class:`MSv2ChangedError`. With arcae, which
 keeps MAIN open for the reads of a tree, a read opens it only where none is
@@ -155,8 +157,9 @@ CHANNEL_TILED_DM_TYPES = ("TiledShapeStMan", "TiledColumnStMan", "TiledDataStMan
 # Smallest maximum size (MiB) of the tile cache of the data manager of a
 # column that a channel-sliced read sets (casacore's setmaxcachesize)
 CHANNEL_SLICE_MIN_CACHE_MIB = 16
-# Bound of the per-process memo of partition indices (bytes of index arrays).
-# The most recently used index is always kept.
+# Bound of the per-process memo of partition indices (bytes of index arrays;
+# not the read plans that an index keeps, at most READ_PLANS_MAX_FACTOR times
+# its bytes). The most recently used index is always kept.
 INDEX_MEMO_MAX_BYTES = 256 * 2**20
 # Bound of the read plans an index keeps (``PartitionIndex.read_plan``), as a
 # multiple of its bytes: those of every time block of the grid, for one
@@ -1376,9 +1379,14 @@ class _IndexMemo:
     """
     Per-process LRU memo of partition indices, bounded by bytes (the most
     recently used entry is always kept), keyed by ``PartitionIndex.memo_key``
-    (no per-open part: re-opening an MS gives the same keys), with striped
-    locks for the rebuilds (``build_lock``). Renewed (empty, with new locks)
-    in a fork child.
+    (by tree: the copies of a memoised tree share its entries, a tree of
+    another open has its own; the open that seeds the index of a partition
+    removes those of its earlier trees, ``supersede``: a process that opens
+    an MS again keeps the indices of the last tree, and of the earlier trees
+    that it reads again; one that reads trees that it did not open, as a
+    worker, keeps those of every tree that it reads until evicted), with
+    striped locks for the rebuilds (``build_lock``). Renewed (empty, with new
+    locks) in a fork child.
     """
 
     def __init__(self, max_bytes: int):
@@ -1400,30 +1408,46 @@ class _IndexMemo:
         lock (the rebuild takes that one)."""
         return self._build_locks[hash(key) % len(self._build_locks)]
 
-    def put(self, key: tuple, entry: _IndexEntry) -> None:
+    def put(self, key: tuple, entry: _IndexEntry, supersede: bool = False) -> None:
+        """Keep ``entry`` as the index of ``key``. ``supersede`` (the seed of
+        an open): also remove the entries of the keys that differ from it in
+        their last item only (the same rows and grid, kept for other trees),
+        whose reads rebuild theirs if they read again."""
         with self._lock:
-            old = self._entries.pop(key, None)
-            if old is not None:
-                self._nbytes -= old.nbytes
+            if supersede:
+                for other in self._by_head.get(key[:-1], set()) - {key}:
+                    self._pop(other)
+                    self.stats["superseded"] += 1
+            self._pop(key)
             self._entries[key] = entry
             self._nbytes += entry.nbytes
+            self._by_head.setdefault(key[:-1], set()).add(key)
             while self._nbytes > self.max_bytes and len(self._entries) > 1:
-                _, evicted = self._entries.popitem(last=False)
-                self._nbytes -= evicted.nbytes
+                self._pop(next(iter(self._entries)))
                 self.stats["evictions"] += 1
+
+    def _pop(self, key: tuple) -> _IndexEntry | None:
+        """Remove the entry of ``key``, if any (holding the lock)."""
+        entry = self._entries.pop(key, None)
+        if entry is not None:
+            self._nbytes -= entry.nbytes
+            keys = self._by_head[key[:-1]]
+            keys.discard(key)
+            if not keys:
+                del self._by_head[key[:-1]]
+        return entry
 
     def discard(self, key: tuple) -> None:
         """Remove the entry of ``key``, if any (an open with
         partition_cache="rebuild" reads the POINTING index again)."""
         with self._lock:
-            found = self._entries.pop(key, None)
-            if found is not None:
-                self._nbytes -= found.nbytes
+            if self._pop(key) is not None:
                 self.stats["discards"] += 1
 
     def clear(self) -> None:
         with self._lock:
             self._entries.clear()
+            self._by_head.clear()
             self._nbytes = 0
             self.stats.clear()
 
@@ -1444,6 +1468,8 @@ class _IndexMemo:
         self._entries: collections.OrderedDict[tuple, _IndexEntry] = (
             collections.OrderedDict()
         )
+        # the keys of the entries by all their items but the last
+        self._by_head: dict[tuple, set[tuple]] = {}
         self._nbytes = 0
         self.stats: collections.Counter = collections.Counter()
 
@@ -1490,8 +1516,9 @@ class PartitionIndex:
     open_token : str | None, optional
         The open token of the tree (unique per tree that an open builds, kept
         by the copies of a memoised tree): the reads of the partitions of a
-        tree share the MAIN handle kept for it (KEPT_MAIN, arcae) and their
-        bands (SHARED_BANDS). None: every read opens MAIN.
+        tree share the MAIN handle kept for it (KEPT_MAIN, arcae), and their
+        index (INDEX_MEMO) and bands (SHARED_BANDS). None: every read opens
+        MAIN.
     """
 
     __slots__ = (
@@ -1533,9 +1560,10 @@ class PartitionIndex:
         """
         The index of a partition built by ``conversion.build_partition`` (a
         ``BuiltPartition``, inside its context), with the build's (time,
-        baseline) indices put in the memo: in this process the reads use
-        exactly the build's index. ``open_token``: the open token of the
-        tree.
+        baseline) indices put in the memo, in place of those of the earlier
+        trees of the partition (which rebuild theirs if read again): in this
+        process the reads use exactly the build's index. ``open_token``: the
+        open token of the tree.
         """
         rows = built.main_rows.rows
         starts, lengths = rows_to_runs(rows)
@@ -1556,6 +1584,7 @@ class PartitionIndex:
         INDEX_MEMO.put(
             index.memo_key(),
             _IndexEntry(rows, built.tidxs, built.bidxs, index.shape[0]),
+            supersede=True,
         )
         return index
 
@@ -1576,13 +1605,18 @@ class PartitionIndex:
 
     def memo_key(self) -> tuple:
         """Key of the index in INDEX_MEMO (made once per process: the real
-        path of the MS and a digest of the rows, which every read uses)."""
+        path of the MS and a digest of the rows, which every read uses), with
+        the open token: an index made for a tree is never taken for a tree of
+        another open, which may have found the same rows, times and baselines
+        in another order (the rows of a partition reordered in place, or the
+        MS made again), but the copies of a memoised tree share it."""
         if self._memo_key is None:
             self._memo_key = (
                 os.path.realpath(self.ms_path),
                 self.main_nrows,
                 _runs_digest(self.starts, self.lengths),
                 self.token,
+                self.open_token,
             )
         return self._memo_key
 
@@ -2513,8 +2547,8 @@ class MSv2MainColumnArray(MSv2BackendArray):
         weight from the WEIGHT (SIGMA) column, other values: a selection that
         avoids such cells must not return those of the spectrum column. Only
         the shapes of the cells are read (``_scan_cell_shapes``; of a
-        StandardStMan column, that reads its file), once per partition and
-        column in a process while they can all be read
+        StandardStMan column, that reads its file), once per partition of a
+        tree (``memo_key``) and column in a process while they can all be read
         (WEIGHT_SPECTRUM_CHECKED); a partition with a cell that cannot be read
         is checked again on every read, which raises.
         """
@@ -2601,7 +2635,7 @@ class MSv2MainColumnArray(MSv2BackendArray):
                             KEPT_MAIN.table(self.index.ms_path, self.index.open_token)
                         )
                         if token is not None:
-                            share_key = (self.index.memo_key(), token, self.col)
+                            share_key = (self.index.memo_key(), self.col)
                         main_nrows = table.nrows()
                         if main_nrows != self.index.main_nrows:
                             raise self.index.changed_error(

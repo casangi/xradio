@@ -3061,9 +3061,81 @@ def test_seeded_index_is_used_and_rebuilt_equal(backend_ms):
     rebuilt = INDEX_MEMO.get(index.memo_key())
     for field in ("rows", "tidxs", "bidxs", "time_bounds"):
         np.testing.assert_array_equal(getattr(rebuilt, field), getattr(seeded, field))
-    # the key has no per-open part: building the partition again gives it
+    # the key has the open token: building the partition again (another
+    # open) gives the same grid another key
     _, _, again = lazy_and_reference(backend_ms("sparse_dup"), 1)
-    assert again.memo_key() == index.memo_key() and again.token == index.token
+    assert again.memo_key() != index.memo_key() and again.token == index.token
+
+
+def test_index_of_an_earlier_tree_is_not_taken_for_a_later_one(ms_copy):
+    """The memoised index of a partition is its tree's (the open token is
+    part of its key): after the rows of a partition were reordered in place
+    (the same rows, times and baselines: the rest of the key is the same),
+    the index that a process (a dask worker, say) made for an earlier tree
+    is not taken for the tree of a later open, whose reads place every value
+    in its cell."""
+    msname = ms_copy("dense")
+    _, earlier, index = lazy_and_reference(msname, 0)
+    stale = index.entry()
+    rows = stale.rows
+    assert rows[-1] - rows[0] == rows.size - 1
+    with tables.table(msname, readonly=False, ack=False) as table:
+        for col in ("TIME", "ANTENNA1", "ANTENNA2", "DATA", "FLAG"):
+            values = table.getcol(col, startrow=int(rows[0]), nrow=rows.size)
+            table.putcol(col, values[::-1], startrow=int(rows[0]), nrow=rows.size)
+    lazy, reference, again = lazy_and_reference(msname, 0)
+    assert again.memo_key()[:-1] == index.memo_key()[:-1]
+    backend_arrays.clear_index_memo()
+    INDEX_MEMO.put(index.memo_key(), stale)  # (as made in the worker)
+    for name in ("VISIBILITY", "FLAG"):
+        assert_same_values(reference[name].values, earlier[name].values, name)
+        assert_same_values(lazy[name].values, reference[name].values, name)
+
+
+def test_open_drops_the_indexes_of_earlier_trees(backend_ms):
+    """The open that seeds the index of a partition drops those kept for its
+    earlier trees (the memo keeps one after the MS is opened again and
+    again), whose reads rebuild theirs with the same values; an index rebuilt
+    for an earlier tree leaves that of the later one, and the next open drops
+    it."""
+    backend_arrays.clear_index_memo()
+    msname = backend_ms("sparse_dup")
+    first, reference, index = lazy_and_reference(msname, 1)
+    for _ in range(3):
+        _, _, later = lazy_and_reference(msname, 1)
+    assert len(INDEX_MEMO) == 1 and INDEX_MEMO.stats["superseded"] == 3
+    assert later.memo_key() in INDEX_MEMO and index.memo_key() not in INDEX_MEMO
+    assert_same_values(first["VISIBILITY"].values, reference["VISIBILITY"].values)
+    assert INDEX_MEMO.stats["rebuilds"] == 1 and len(INDEX_MEMO) == 2
+    _, _, last = lazy_and_reference(msname, 1)
+    assert len(INDEX_MEMO) == 1 and last.memo_key() in INDEX_MEMO
+    assert INDEX_MEMO.stats["superseded"] == 5
+
+
+def test_index_memo_drops_superseded_and_evicted_entries():
+    """put(supersede=True) removes the entries of the other trees of the same
+    rows and grid (keys that differ in their last item), not those of other
+    rows; entries evicted or discarded leave no key behind."""
+
+    def entry():
+        return backend_arrays._IndexEntry(
+            np.arange(4), np.zeros(4, np.int32), np.arange(4, dtype=np.int32), 1
+        )
+
+    memo = backend_arrays._IndexMemo(3 * entry().nbytes)
+    for key in (("ms", "rows", "a"), ("ms", "rows", "b"), ("ms", "other", "a")):
+        memo.put(key, entry())
+    memo.put(("ms", "rows", "c"), entry(), supersede=True)
+    assert list(memo._entries) == [("ms", "other", "a"), ("ms", "rows", "c")]
+    assert memo.stats["superseded"] == 2 and memo.nbytes == 2 * entry().nbytes
+    for token in "def":
+        memo.put(("ms", "other", token), entry())
+    assert memo.stats["evictions"] == 2 and len(memo) == 3
+    memo.discard(("ms", "other", "f"))
+    assert memo._by_head == {
+        ("ms", "other"): {("ms", "other", "d"), ("ms", "other", "e")}
+    }
+    assert memo.nbytes == 2 * entry().nbytes
 
 
 def test_index_is_rebuilt_once_by_concurrent_reads(backend_ms):

@@ -710,6 +710,10 @@ KEPT_MAIN_MAX_TABLES = 8
 # trees, on a worker of one thread say) keep their handles. The open of an MS
 # keeps none.
 KEPT_MAIN_OTHER_TREES = 1
+# Longest wait (s) of a read for the open of its tree's kept MAIN by another
+# read (or by the open of the MS); then the open is given up, and the read
+# opens a table of its own
+KEPT_MAIN_WAIT_S = 60.0
 # arcae instances of a kept MAIN (reads of an MS in parallel) when
 # XRADIO_ARCAE_NINSTANCES is not set. Each instance has its own tile caches,
 # and opening each takes about 5 ms in a new process: 2 read about as fast as
@@ -762,13 +766,21 @@ def _spare_fds(ms_path: str) -> bool:
 
 
 class _KeptMain:
-    """A kept MAIN handle and its reads under way."""
+    """A kept MAIN handle: its table (None until its open ends, and once its
+    open failed or it was closed), its uses (the reads under way, and the
+    open and warm-up of its table), whether it was retired, and whether its
+    open ended or was given up (``ended``; ``opening`` is held until then)."""
 
-    __slots__ = ("table", "users", "retired", "restored")
+    __slots__ = ("table", "users", "retired", "restored", "ended", "opening")
 
-    def __init__(self, table: Any):
-        self.table, self.users, self.retired = table, 0, False
-        self.restored = False  # (opened by a read of a restored index)
+    def __init__(self, restored: bool = False):
+        self.table: Any = None
+        self.users, self.retired = 0, False
+        self.restored = restored  # (opened by a read of a restored index)
+        # (a lock, not an Event: an interrupt can leave the lock of an Event's
+        # Condition, taken in Python code, held, and its waits never end)
+        self.ended, self.opening = False, threading.Lock()
+        self.opening.acquire()
 
 
 class _KeptMainTables:
@@ -805,11 +817,24 @@ class _KeptMainTables:
     read of arrays restored from a pickle opens a handle in place of one
     that no such read opened (``table``), as a worker's first read does.
     Closed at exit.
+
+    The lock guards the entries, not the tables: a table is opened, warmed
+    and closed outside it, so that the reads of other handles go on
+    meanwhile. The read (or the open of the MS) that adds the entry of a
+    handle opens its table; the reads of the tree that come meanwhile wait
+    for that open (``_KeptMain.opening``), and read with a table of their own
+    if it fails. The entry is dropped then, and also if the read that adds
+    it raises before its open ends (on an interrupt, say) or if a read
+    waits for the open longer than KEPT_MAIN_WAIT_S, so that no read waits
+    for an open that will not end. A handle retired while reads use it or
+    while it is opened is closed when the last of them ends.
     """
 
     def __init__(self, max_tables: int):
         self.max_tables = int(max_tables)
         self._inherited: list[_KeptMain] = []
+        # (no loop runs in a frame that takes it in a with-statement: on
+        # CPython 3.13, an interrupt at a loop's jump back can skip the exit)
         self._lock = threading.Lock()
         self._entries: collections.OrderedDict[tuple[str, str], _KeptMain] = (
             collections.OrderedDict()
@@ -827,30 +852,18 @@ class _KeptMainTables:
     def table(self, ms_path: str, token: str | None, restored: bool = False):
         """MAIN of ``ms_path`` for a read of the tree of the open token
         ``token``, and the token it is kept for: the handle kept for the
-        tree, or one that the read opens and closes (another backend than
+        tree (opened by this read if there is none, else perhaps waited
+        for), or one that the read opens and closes (another backend than
         arcae, ``token`` None, ``max_tables`` 0, or it cannot be opened, say
-        for too many open files: then the kept handles that no read uses are
-        closed first; token None). A read of arrays restored from a pickle
-        (``restored``) opens one in place of a kept handle that no such read
-        opened (the open's, say; its reads under way keep it until they
-        end)."""
+        for too many open files, or its open was given up, ``_wait``: then
+        the kept handles that no read uses are closed first; token None). A
+        read of arrays restored from a pickle (``restored``) opens one in
+        place of a kept handle that no such read opened (the open's, say;
+        its reads under way keep it until they end)."""
         if BACKEND != "arcae" or self.max_tables <= 0:
             token = None
-        key, entry = (ms_path, token), None
-        if token is not None:
-            with self._lock:
-                try:
-                    kept = self._entries.get(key)
-                    if restored and kept is not None and not kept.restored:
-                        self._retire(key)
-                    entry = self._entry(key)
-                    entry.restored |= restored
-                except Exception as exc:
-                    xradio_logger().debug(f"MAIN of {ms_path} was not kept: {exc}")
-                    for unused in [k for k, e in self._entries.items() if not e.users]:
-                        self._retire(unused)
-                else:
-                    entry.users += 1
+        key = (ms_path, token)
+        entry = None if token is None else self._use(key, restored)
         if entry is None:
             with open_table_ro(ms_path) as table:
                 yield table, None
@@ -860,12 +873,7 @@ class _KeptMainTables:
             yield entry.table, token
             read = True
         finally:
-            with self._lock:
-                entry.users -= 1
-                if not read and self._entries.get(key) is entry:
-                    self._retire(key)
-                else:
-                    self._close_unused(entry)
+            self._release(key, entry, retire=not read)
 
     @contextlib.contextmanager
     def opened_ahead(self, ms_path: str, token: str | None):
@@ -906,82 +914,226 @@ class _KeptMainTables:
         finally:
             if thread is not None:
                 thread.join()
-            if not built:
+            if not built and opened:
+                (entry,) = opened
                 with self._lock:
-                    for entry in opened:
-                        if not entry.users and self._entries.get(key) is entry:
-                            self._retire(key)
+                    unused = not entry.users and self._entries.get(key) is entry
+                    closing = self._retire(key) if unused else []
+                self._close(closing)
 
     def _open_ahead(self, key: tuple[str, str], opened: list[_KeptMain]) -> None:
         """The thread of ``opened_ahead``: ``opened`` gets the handle it
-        opened, if any."""
+        opened, if any. It opens and warms the table holding a use of the
+        entry, outside the lock."""
         ms_path = key[0]
         try:
             with self._lock:
                 # (also when MAIN is not opened ahead, and before the file
                 # descriptors and the room are counted)
-                self._retire_other_trees(key)
+                closing = self._retire_other_trees(key)
+            self._close(closing)
             if not _spare_fds(ms_path):
                 return
             with self._lock:
-                kept = self._entries.get(key)
-                if kept is None and len(self._entries) >= self.max_tables:
+                entry, closing = self._entries.get(key), []
+                adds = entry is None
+                if adds and len(self._entries) >= self.max_tables:
                     return  # (an open closes no other MS's MAIN, nor one in use)
-                entry = self._entry(key, keep=0)
-                if entry is not kept:
+                if adds:
+                    entry = _KeptMain()
+                    closing = self._add(key, entry, keep=0)
+                self._entries.move_to_end(key)
+                entry.users += 1
+            try:
+                if adds:
+                    self._open(key, entry, closing)
+                    if entry.table is None:
+                        return
                     opened.append(entry)
-                # (what a read asks first, kept by a read-only handle)
-                entry.table.nrows()
-                entry.table.getcoldesc("TIME")
+                else:
+                    self._wait(key, entry)
+                if entry.table is not None:
+                    # (what a read asks first, kept by a read-only handle)
+                    entry.table.nrows()
+                    entry.table.getcoldesc("TIME")
+            finally:
+                self._release(key, entry)
         except Exception as exc:
             xradio_logger().debug(f"MAIN of {ms_path} was not opened ahead: {exc}")
 
-    def _entry(
-        self, key: tuple[str, str], keep: int = KEPT_MAIN_OTHER_TREES
-    ) -> _KeptMain:
-        """The handle kept for ``key`` (the path of an MS and an open token),
-        opened now if there is none (``_retire_other_trees`` with ``keep``
-        first: the open of the MS keeps none), made the most recently used
-        (holding the lock)."""
-        entry = self._entries.get(key)
-        if entry is None:
-            self._retire_other_trees(key, keep)
-            entry = _KeptMain(_open_kept_main(key[0]))
-            self._entries[key] = entry
-            while len(self._entries) > self.max_tables:
-                self._retire(next(iter(self._entries)))
-        self._entries.move_to_end(key)
-        return entry
+    def _use(self, key: tuple[str, str], restored: bool) -> _KeptMain | None:
+        """A use of the handle kept for ``key`` (the path of an MS and an
+        open token), made the most recently used: opened by this read if
+        there is none (``_add``), or if this is a read of a restored index
+        (``restored``) and the kept one was not opened by such a read (that
+        one is retired; its reads under way keep it until they end); else
+        waited for while another read or the open of the MS opens it
+        (``_wait``). None if its open failed or was given up (the kept
+        handles that no read uses are closed then, to free file
+        descriptors). If the read raises before the open of an entry it
+        added ended (on an interrupt, say), the entry is dropped and the
+        reads that wait for it wake."""
+        added = used = None
+        try:
+            with self._lock:
+                entry, closing = self._entries.get(key), []
+                if entry is not None and restored and not entry.restored:
+                    closing = self._retire(key)
+                    entry = None
+                if entry is None:
+                    # (named before it is kept, for the except below)
+                    entry = added = _KeptMain(restored)
+                    closing += self._add(key, added)
+                self._entries.move_to_end(key)
+                entry.users += 1
+                used = entry
+                if entry.table is not None:
+                    return entry
+            if added is not None:
+                self._open(key, added, closing)
+            else:
+                self._wait(key, entry)
+        except BaseException:
+            if added is not None:
+                self._end_open(key, added)
+            if used is not None:
+                self._release(key, used)
+            raise
+        if entry.table is not None:
+            return entry
+        self._release(key, entry)
+        self._close_idle()
+        return None
 
-    def _retire_other_trees(self, key: tuple[str, str], keep: int = 0) -> None:
-        """Close the handles kept for the other trees of the MS of ``key``
+    def _add(
+        self, key: tuple[str, str], entry: _KeptMain, keep: int = KEPT_MAIN_OTHER_TREES
+    ) -> list:
+        """Keep ``entry``, new and without a table, for ``key``, the most
+        recently used (holding the lock; its caller opens it, ``_open``):
+        the handles of the other trees of the MS that no read uses are
+        retired first, but the ``keep`` most recently used (none for the
+        open of the MS), and the least recently used handles beyond
+        ``max_tables``. Gives the tables to close."""
+        closing = self._retire_other_trees(key, keep)
+        self._entries[key] = entry
+        while len(self._entries) > self.max_tables:
+            closing += self._retire(next(iter(self._entries)))
+        return closing
+
+    def _open(self, key: tuple[str, str], entry: _KeptMain, closing: list) -> None:
+        """Close the tables ``closing``, open the table of ``entry``, the new
+        entry of ``key``, outside the lock, and end its open (``_end_open``:
+        an entry whose open fails is dropped; the failure is logged)."""
+        table = None
+        try:
+            self._close(closing)
+            table = _open_kept_main(key[0])
+        except Exception as exc:
+            xradio_logger().debug(f"MAIN of {key[0]} was not kept: {exc}")
+        finally:
+            self._end_open(key, entry, table)
+
+    def _end_open(
+        self, key: tuple[str, str], entry: _KeptMain, table: Any = None
+    ) -> None:
+        """End the open of ``entry``, the new entry of ``key``, and wake the
+        reads that wait for it (``opening`` released, once): the entry gets
+        ``table``, or is dropped if it has no table (its open failed, its
+        opener raised, or a read gave up waiting for it). A table that comes
+        after the entry was dropped serves the reads that hold the entry,
+        and the last of them closes it."""
+        with self._lock:
+            if table is not None:
+                entry.table = table
+            elif entry.table is None:
+                entry.retired = True
+                if self._entries.get(key) is entry:
+                    del self._entries[key]
+            if not entry.ended:
+                entry.ended = True
+                entry.opening.release()
+
+    def _wait(self, key: tuple[str, str], entry: _KeptMain) -> None:
+        """Wait for the open of ``entry``, the entry of ``key`` that another
+        read or the open of the MS added, at most KEPT_MAIN_WAIT_S, then give
+        it up (``_end_open``): no read waits for an open that will not end
+        (of an opener interrupted while it ended the open, say)."""
+        if entry.opening.acquire(timeout=KEPT_MAIN_WAIT_S):
+            entry.opening.release()
+        else:
+            self._end_open(key, entry)
+
+    def _release(
+        self, key: tuple[str, str], entry: _KeptMain, retire: bool = False
+    ) -> None:
+        """End a use of ``entry``, the entry of ``key``; retire it if
+        ``retire`` (a read with it failed) and it is still kept. Its table
+        is closed, outside the lock, once it is retired and unused."""
+        with self._lock:
+            entry.users -= 1
+            if retire and self._entries.get(key) is entry:
+                closing = self._retire(key)
+            else:
+                closing = self._unused(entry)
+        self._close(closing)
+
+    def _retire_other_trees(self, key: tuple[str, str], keep: int = 0) -> list:
+        """Retire the handles kept for the other trees of the MS of ``key``
         that no read uses (holding the lock): the trees of an MS give way to
         the one whose handle is opened; but the ``keep`` most recently used
-        of them (trees read in turn)."""
+        of them (trees read in turn). Gives the tables to close."""
         idle = [
             k
             for k, e in self._entries.items()
             if k[0] == key[0] and k != key and not e.users
         ]
+        closing = []
         for other in idle[: max(0, len(idle) - keep)]:
-            self._retire(other)
+            closing += self._retire(other)
+        return closing
+
+    def _close_idle(self) -> None:
+        """Close the kept handles that no read uses."""
+        with self._lock:
+            closing = self._retire_all(idle=True)
+        self._close(closing)
 
     def close_all(self) -> None:
-        """Close every kept handle (those in use once their reads end)."""
+        """Close every kept handle (those that reads use, or being opened,
+        once these end)."""
         with self._lock:
-            for key in list(self._entries):
-                self._retire(key)
+            closing = self._retire_all()
+        self._close(closing)
 
-    def _retire(self, key: tuple[str, str]) -> None:
+    def _retire_all(self, idle: bool = False) -> list:
+        """Retire every kept handle, or those that no read uses (``idle``)
+        (holding the lock). Gives the tables to close."""
+        closing = []
+        for key in [k for k, e in self._entries.items() if not (idle and e.users)]:
+            closing += self._retire(key)
+        return closing
+
+    def _retire(self, key: tuple[str, str]) -> list:
+        """Stop keeping the handle of ``key`` (holding the lock). Gives its
+        table to close if nothing uses it; else the last use closes it."""
         entry = self._entries.pop(key)
         entry.retired = True
-        self._close_unused(entry)
+        return self._unused(entry)
 
     @staticmethod
-    def _close_unused(entry: _KeptMain) -> None:
-        if entry.retired and not entry.users:
+    def _unused(entry: _KeptMain) -> list:
+        """The table of ``entry`` if it is retired and nothing uses it
+        (holding the lock), taken from it: closed once, by the caller."""
+        if not entry.retired or entry.users or entry.table is None:
+            return []
+        table, entry.table = entry.table, None
+        return [table]
+
+    @staticmethod
+    def _close(tables: list) -> None:
+        for table in tables:
             try:
-                entry.table.close()
+                table.close()
             except Exception as exc:  # (the values were read)
                 xradio_logger().debug(f"A kept MAIN table was not closed: {exc}")
 

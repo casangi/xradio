@@ -1284,6 +1284,313 @@ def test_reads_without_a_kept_main_read_with_their_own(ms_copy, monkeypatch):
     assert len(kept) == 1
 
 
+class _StandInMain:
+    """A stand-in for a MAIN table of KEPT_MAIN: counts its closes; its
+    warm-up (nrows) waits for ``warm_gate`` if one is set."""
+
+    def __init__(self, path, warm_gate=None, warming=None):
+        self.path, self.closes = path, 0
+        self.warm_gate, self.warming = warm_gate, warming
+
+    def close(self):
+        self.closes += 1
+
+    def nrows(self):
+        if self.warm_gate is not None:
+            self.warming.set()
+            assert self.warm_gate.wait(30), "a warm-up gate was never opened"
+        return 0
+
+    def getcoldesc(self, name):
+        return {}
+
+
+class _StandIns:
+    """The stand-in tables of a test: ``opens`` those that _open_kept_main
+    opened (``calls``: the paths it was called with), ``own`` those that
+    reads opened for themselves (open_table_ro). An open of a path in
+    ``gates`` sets ``started`` and waits for its Event, then raises OSError
+    if the path is in ``failing``; the warm-up of a table of a path in
+    ``warm_gates`` sets ``warming`` and waits for its Event."""
+
+    def __init__(self):
+        self.opens, self.own, self.calls = [], [], []
+        self.gates, self.warm_gates, self.failing = {}, {}, set()
+        self.started, self.warming = threading.Event(), threading.Event()
+
+    def open_kept_main(self, path):
+        self.calls.append(path)
+        self.started.set()
+        if path in self.gates:
+            assert self.gates[path].wait(30), "an open gate was never opened"
+        if path in self.failing:
+            raise OSError("simulated open failure")
+        self.opens.append(_StandInMain(path, self.warm_gates.get(path), self.warming))
+        return self.opens[-1]
+
+    @contextlib.contextmanager
+    def open_table_ro(self, path):
+        self.own.append(_StandInMain(path))
+        yield self.own[-1]
+
+
+@pytest.fixture
+def stand_in_mains(monkeypatch):
+    """KEPT_MAIN with stand-in tables (_StandIns), with either backend."""
+    stand_ins = _StandIns()
+    monkeypatch.setattr(backend_arrays, "BACKEND", "arcae")
+    monkeypatch.setattr(backend_arrays, "_open_kept_main", stand_ins.open_kept_main)
+    monkeypatch.setattr(backend_arrays, "open_table_ro", stand_ins.open_table_ro)
+    monkeypatch.setattr(backend_arrays, "_spare_fds", lambda path: True)
+    return stand_ins
+
+
+def _read_in_thread(path, token, results, hold=None):
+    """A started thread that reads with KEPT_MAIN.table(path, token): it
+    appends (table, token kept for) to ``results`` and holds the table
+    until ``hold`` (an Event) is set, if given."""
+
+    def read():
+        with backend_arrays.KEPT_MAIN.table(path, token) as found:
+            results.append(found)
+            if hold is not None:
+                assert hold.wait(30)
+
+    thread = threading.Thread(target=read, daemon=True)
+    thread.start()
+    return thread
+
+
+def _ends_soon(target):
+    """Whether ``target()``, run in a thread, ends within 5 s."""
+    thread = threading.Thread(target=target, daemon=True)
+    thread.start()
+    thread.join(5)
+    return not thread.is_alive()
+
+
+def _wait_for(condition, timeout=10.0):
+    """Wait until ``condition()`` is true (polled), or fail."""
+    deadline = time.monotonic() + timeout
+    while not condition():
+        assert time.monotonic() < deadline, "timed out"
+        time.sleep(0.005)
+
+
+def _users(path, token):
+    """The uses of the entry of KEPT_MAIN for (path, token), 0 if none."""
+    entry = backend_arrays.KEPT_MAIN._entries.get((path, token))
+    return 0 if entry is None else entry.users
+
+
+def test_first_reads_of_a_tree_open_its_kept_main_once(stand_in_mains):
+    """Reads of a tree that come while the read that adds its kept MAIN
+    opens it wait for that open: concurrent first reads of a tree open its
+    MAIN once and read with the same table."""
+    stand_ins, results = stand_in_mains, []
+    gate = stand_ins.gates["a.ms"] = threading.Event()
+    threads = [_read_in_thread("a.ms", "tree", results) for _ in range(8)]
+    try:
+        _wait_for(lambda: _users("a.ms", "tree") == 8)
+    finally:
+        gate.set()
+    for thread in threads:
+        thread.join(10)
+    assert stand_ins.calls == ["a.ms"] and len(stand_ins.opens) == 1
+    assert results == [(stand_ins.opens[0], "tree")] * 8
+    assert len(backend_arrays.KEPT_MAIN) == 1 and stand_ins.opens[0].closes == 0
+
+
+def test_a_slow_kept_main_open_holds_no_read_of_another_ms(stand_in_mains):
+    """A kept MAIN is opened outside the lock of KEPT_MAIN: while the MAIN of
+    an MS is opened (slowly, on a cold disk, say), a read with the kept MAIN
+    of another MS goes on."""
+    stand_ins, kept = stand_in_mains, backend_arrays.KEPT_MAIN
+    with kept.table("b.ms", "tree b") as (table_b, _):
+        pass
+    stand_ins.started.clear()
+    gate = stand_ins.gates["a.ms"] = threading.Event()
+    results, other = [], []
+    opening = _read_in_thread("a.ms", "tree a", results)
+    try:
+        assert stand_ins.started.wait(10)
+        assert _ends_soon(lambda: _read_in_thread("b.ms", "tree b", other).join())
+        assert other == [(table_b, "tree b")] and results == []
+    finally:
+        gate.set()
+    opening.join(10)
+    assert results == [(stand_ins.opens[1], "tree a")] and len(kept) == 2
+
+
+def test_a_failed_kept_main_open_makes_its_waiters_read_with_their_own(
+    stand_in_mains,
+):
+    """An open of a kept MAIN that fails drops its entry, and the reads that
+    wait for it, as the read that opened it, close the kept MAIN tables that
+    no read uses and read with a table of their own: one open was tried for
+    them all."""
+    stand_ins, kept = stand_in_mains, backend_arrays.KEPT_MAIN
+    with kept.table("b.ms", "tree b"):
+        pass
+    gate = stand_ins.gates["a.ms"] = threading.Event()
+    stand_ins.failing.add("a.ms")
+    results = []
+    threads = [_read_in_thread("a.ms", "tree a", results) for _ in range(4)]
+    try:
+        _wait_for(lambda: _users("a.ms", "tree a") == 4)
+    finally:
+        gate.set()
+    for thread in threads:
+        thread.join(10)
+    assert stand_ins.calls == ["b.ms", "a.ms"] and len(kept) == 0
+    assert {id(table) for table, _ in results} == {id(t) for t in stand_ins.own}
+    assert len(stand_ins.own) == 4 and {used for _, used in results} == {None}
+    assert stand_ins.opens[0].closes == 1
+
+
+def test_a_kept_main_retired_while_opened_is_closed_once_its_reads_end(
+    stand_in_mains, monkeypatch
+):
+    """A kept MAIN retired while it is opened (here by the bound of
+    KEPT_MAIN, by a read of another MS that does not wait for that open)
+    serves the reads that wait for it, and is closed once they end."""
+    stand_ins, kept = stand_in_mains, backend_arrays.KEPT_MAIN
+    monkeypatch.setattr(kept, "max_tables", 1)
+    gate = stand_ins.gates["a.ms"] = threading.Event()
+    hold = threading.Event()
+    results, other = [], []
+    reading = _read_in_thread("a.ms", "tree a", results, hold)
+    try:
+        assert stand_ins.started.wait(10)
+        assert _ends_soon(lambda: _read_in_thread("b.ms", "tree b", other).join())
+        assert [key for key in kept._entries] == [("b.ms", "tree b")]
+    finally:
+        gate.set()
+    _wait_for(lambda: results)
+    ((table, used),) = results
+    assert table.path == "a.ms" and used == "tree a" and table.closes == 0
+    hold.set()
+    reading.join(10)
+    assert table.closes == 1 and len(kept) == 1
+    assert {t.path: t.closes for t in stand_ins.opens} == {"a.ms": 1, "b.ms": 0}
+
+
+def test_close_all_while_a_kept_main_is_opened(stand_in_mains):
+    """close_all does not wait for the open of a kept MAIN: the table opened
+    serves the reads that wait for it and is closed once they end; the next
+    read of the tree opens one again."""
+    stand_ins, kept = stand_in_mains, backend_arrays.KEPT_MAIN
+    gate = stand_ins.gates["a.ms"] = threading.Event()
+    hold = threading.Event()
+    results = []
+    reading = _read_in_thread("a.ms", "tree a", results, hold)
+    try:
+        assert stand_ins.started.wait(10)
+        assert _ends_soon(kept.close_all) and len(kept) == 0
+    finally:
+        gate.set()
+    _wait_for(lambda: results)
+    ((table, used),) = results
+    assert used == "tree a" and table.closes == 0
+    hold.set()
+    reading.join(10)
+    assert table.closes == 1 and len(kept) == 0
+    with kept.table("a.ms", "tree a") as (again, used):
+        assert again is not table and used == "tree a"
+    assert len(stand_ins.opens) == 2 and len(kept) == 1
+
+
+def test_the_open_warms_its_kept_main_outside_the_lock(stand_in_mains):
+    """The open of an MS warms the kept MAIN it opens (opened_ahead) holding
+    a use of it, outside the lock of KEPT_MAIN: a read with the kept MAIN of
+    another MS goes on meanwhile, and close_all closes the table once the
+    warm-up ended. A read of the tree meanwhile reads with that table."""
+    stand_ins, kept = stand_in_mains, backend_arrays.KEPT_MAIN
+    with kept.table("b.ms", "tree b") as (table_b, _):
+        pass
+    warm = stand_ins.warm_gates["a.ms"] = threading.Event()
+    results, other = [], []
+    with kept.opened_ahead("a.ms", "tree a"):
+        try:
+            assert stand_ins.warming.wait(10)
+            assert _ends_soon(lambda: _read_in_thread("b.ms", "tree b", other).join())
+            assert other == [(table_b, "tree b")]
+            assert _ends_soon(lambda: _read_in_thread("a.ms", "tree a", results).join())
+            (table,) = [t for t in stand_ins.opens if t.path == "a.ms"]
+            assert results == [(table, "tree a")]
+            assert _ends_soon(kept.close_all) and len(kept) == 0
+            assert table.closes == 0
+        finally:
+            warm.set()
+    assert table.closes == 1 and table_b.closes == 1
+
+
+@pytest.mark.parametrize("where", ["_add", "_open"])
+def test_an_interrupted_kept_main_open_leaves_no_read_waiting(
+    stand_in_mains, monkeypatch, where
+):
+    """A read interrupted after it added the entry of its tree's kept MAIN
+    and before the open ended (here once _add kept the entry, or on entering
+    _open, where a pending SIGINT would be raised) drops the entry and wakes
+    the read that waits for that open, which reads with a table of its own;
+    no entry is left without a table, and the next read of the tree opens
+    MAIN again."""
+    stand_ins, kept = stand_in_mains, backend_arrays.KEPT_MAIN
+    original = getattr(backend_arrays._KeptMainTables, where)
+    waiting, results, later = [], [], []
+
+    def interrupted(self, *args, **kwargs):
+        if where == "_add":
+            original(self, *args, **kwargs)
+        else:
+            waiting.append(_read_in_thread("a.ms", "tree a", results))
+            _wait_for(lambda: _users("a.ms", "tree a") == 2)
+        monkeypatch.setattr(backend_arrays._KeptMainTables, where, original)
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(backend_arrays._KeptMainTables, where, interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        with kept.table("a.ms", "tree a"):
+            pass
+    for thread in waiting:
+        thread.join(10)
+        assert not thread.is_alive()
+    assert results == [(t, None) for t in stand_ins.own]
+    assert len(kept) == 0 and stand_ins.calls == []
+    assert _ends_soon(lambda: _read_in_thread("a.ms", "tree a", later).join())
+    assert later == [(stand_ins.opens[0], "tree a")]
+    assert [e.table for e in kept._entries.values()] == [stand_ins.opens[0]]
+
+
+def test_a_read_gives_up_waiting_for_a_kept_main_open_that_does_not_end(
+    stand_in_mains, monkeypatch
+):
+    """A read waits for the open of its tree's kept MAIN by another read at
+    most KEPT_MAIN_WAIT_S: then it drops the entry and reads with a table of
+    its own. The table opened serves the read that opened it and is closed
+    when that read ends; the next read of the tree opens MAIN again."""
+    stand_ins, kept = stand_in_mains, backend_arrays.KEPT_MAIN
+    monkeypatch.setattr(backend_arrays, "KEPT_MAIN_WAIT_S", 0.2)
+    gate = stand_ins.gates["a.ms"] = threading.Event()
+    hold = threading.Event()
+    results, other = [], []
+    opening = _read_in_thread("a.ms", "tree a", results, hold)
+    try:
+        assert stand_ins.started.wait(10)
+        assert _ends_soon(lambda: _read_in_thread("a.ms", "tree a", other).join())
+        assert other == [(stand_ins.own[0], None)] and len(kept) == 0
+    finally:
+        gate.set()
+    _wait_for(lambda: results)
+    ((table, used),) = results
+    assert table is stand_ins.opens[0] and used == "tree a" and table.closes == 0
+    hold.set()
+    opening.join(10)
+    assert table.closes == 1 and len(kept) == 0
+    with kept.table("a.ms", "tree a") as (again, used):
+        assert again is stand_ins.opens[1] and used == "tree a"
+
+
 def test_spare_fds(backend_ms, monkeypatch):
     """_spare_fds: whether as many file descriptors as MAIN takes for
     KEPT_MAIN (its storage manager files and lock file per instance) would

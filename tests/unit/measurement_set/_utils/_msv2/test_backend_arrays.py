@@ -2026,19 +2026,25 @@ def test_shared_band_reads_equal_the_converter_reads(
         assert_same_values(got, reference[name].values, f"{name} {chunks}")
         assert len(backend_arrays.SHARED_BANDS) == 0, name
         assert not backend_arrays.SHARED_BANDS._left, name
-        T, n_chan = array.tiling.channels, array.cell_shape[0]
-        if BACKEND != "arcae" or not array.tiling.all_pols or not 0 < T < n_chan:
+        tile_channels, n_chan = array.tiling.channels, array.cell_shape[0]
+        if (
+            BACKEND != "arcae"
+            or not array.tiling.all_pols
+            or not 0 < tile_channels < n_chan
+        ):
             assert not shared and not calls, name
             continue
         # (tiles of 3 channels: chunks of 2 and 4 channels across them; the
         # time chunks of "narrow_tiles" do not hold runs of rows)
-        if "time" not in chunks and (chunks["polarization"] == 1 or T == 3):
+        if "time" not in chunks and (chunks["polarization"] == 1 or tile_channels == 3):
             assert shared, name
         bands = collections.Counter()
         for row0, nrow, chan, pol, _ in calls:
-            assert pol == slice(0, 2) and chan.start % T == 0, (name, chan)
-            assert chan.stop % T == 0 or chan.stop == n_chan, (name, chan)
-            bands.update((row0, nrow, lo) for lo in range(chan.start, chan.stop, T))
+            assert pol == slice(0, 2) and chan.start % tile_channels == 0, (name, chan)
+            assert chan.stop % tile_channels == 0 or chan.stop == n_chan, (name, chan)
+            bands.update(
+                (row0, nrow, lo) for lo in range(chan.start, chan.stop, tile_channels)
+            )
         assert set(bands.values()) <= {1}, (name, bands)
 
 

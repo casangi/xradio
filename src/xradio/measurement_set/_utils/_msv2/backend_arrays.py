@@ -675,9 +675,7 @@ class _TileCacheBounds:
             entry = self._active.get(key)
             if entry is None:
                 before = _max_cache_mib(table, col)
-                if before is None:
-                    entry = None
-                else:
+                if before is not None:
                     entry = ([], before)
             if entry is not None:
                 bounds = entry[0] + [mib]
@@ -2379,16 +2377,20 @@ class MSv2MainColumnArray(MSv2BackendArray):
         if SHARED_BANDS.max_bytes <= 0 or not self.tiling.all_pols:
             return False
         (c0, c1), (p0, p1) = ranges
-        T, (n_chan, n_pol) = self.tiling.channels, self.cell_shape
+        tile_channels, (n_chan, n_pol) = self.tiling.channels, self.cell_shape
         last = c0 == 0 if self.reverse_channels else c1 == n_chan
-        if T >= n_chan and (
+        if tile_channels >= n_chan and (
             c1 - c0 == n_chan
             or nrow * n_chan * n_pol * self.grid_dtype.itemsize > GETCOL_MAX_BYTES
             or 4 * nrow > self.index.nrows
             or ((c1 - c0) * 8 < n_chan and not last)
         ):
             return False
-        return p1 - p0 < n_pol or c0 % T != 0 or (c1 % T != 0 and c1 != n_chan)
+        return (
+            p1 - p0 < n_pol
+            or c0 % tile_channels != 0
+            or (c1 % tile_channels != 0 and c1 != n_chan)
+        )
 
     def _read_shared(
         self,
@@ -2418,7 +2420,7 @@ class MSv2MainColumnArray(MSv2BackendArray):
         With ``reverse``, the grid holds the channels in reverse order.
         """
         (c0, c1), (p0, p1) = ranges
-        T, (n_chan, n_pol) = self.tiling.channels, self.cell_shape
+        tile_channels, (n_chan, n_pol) = self.tiling.channels, self.cell_shape
         rows = plan.grid.rows
         row0, nrow = int(rows[0]), int(rows.size)
         flat = grid.reshape((plan.grid.ncells,) + grid.shape[2:])
@@ -2455,8 +2457,8 @@ class MSv2MainColumnArray(MSv2BackendArray):
         to_take: list[tuple[int, int, int, _SharedBand]] = []
         claimed: list[tuple[int, _SharedBand]] = []
         try:
-            for lo in range(c0 - c0 % T, c1, T):
-                hi = min(lo + T, n_chan)
+            for lo in range(c0 - c0 % tile_channels, c1, tile_channels):
+                hi = min(lo + tile_channels, n_chan)
                 a, b = max(c0, lo), min(c1, hi)
                 band, mine = None, False
                 if not (a == lo and b == hi and p1 - p0 == n_pol):

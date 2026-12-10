@@ -91,6 +91,7 @@ which reads POINTING afresh.
 import collections
 import copy
 import dataclasses
+import enum
 import hashlib
 import json
 import os
@@ -958,14 +959,21 @@ def _memo_index(
     return entry.index, read
 
 
-# open_pointing_index() of a POINTING table without rows: no partition has a
-# pointing_xds (the converter's reads select no row)
-NO_ROWS = "no rows"
+class _NoRows(enum.Enum):
+    """What open_pointing_index() gives for a POINTING table without rows: no
+    partition has a pointing_xds (the converter's reads select no row). A
+    one-member enum: a sentinel of a type of its own, which stays itself when
+    copied or pickled."""
+
+    NO_ROWS = "no rows"
+
+
+NO_ROWS = _NoRows.NO_ROWS
 
 
 def open_pointing_index(
     table_path: str, data_columns: tuple[str, ...], cache_mode: str | None = None
-) -> PointingIndex | str | None:
+) -> PointingIndex | _NoRows | None:
     """
     The index of a POINTING table when an MS is opened: from the memo while
     the table's fingerprint is unchanged, else read. The cell shapes of its
@@ -990,7 +998,7 @@ def open_pointing_index(
 
     Returns
     -------
-    PointingIndex | str | None
+    PointingIndex | _NoRows | None
         None if there is no table, or its pointing_xds is built eagerly;
         NO_ROWS if it has no rows (from its fingerprint: nothing is read).
     """

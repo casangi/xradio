@@ -126,11 +126,10 @@ def open_msv2(
           column is read instead.
           Some columns can only be checked by reading them (e.g. cells of
           several shapes in a StandardStMan column, files of a storage
-          manager that cannot be read): a read of their cells
-          that cannot be read then raises an MSv2ReadError that names this
-          remedy (for a weight from WEIGHT_SPECTRUM or SIGMA_SPECTRUM, every
-          read of a partition
-          with such a cell; see the API documentation).
+          manager that cannot be read): a read of their cells that cannot be
+          read then raises an MSv2ReadError that names this remedy (for a
+          weight from WEIGHT_SPECTRUM or SIGMA_SPECTRUM, every read of a
+          partition with such a cell; see the API documentation).
         - memory_cache : bool. False (default): a lazy variable is read from
           the MS every time it is computed. True: a variable loaded whole
           (``.load()``, ``.values``, ``.compute()`` with

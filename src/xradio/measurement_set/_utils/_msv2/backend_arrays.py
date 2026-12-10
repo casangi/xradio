@@ -796,15 +796,15 @@ class _KeptMainTables:
     ``KEPT_MAIN_SWITCH_S`` ago (trees read in turn): a process, also one
     that reads trees it did not open (a dask or multiprocessing worker),
     keeps one handle per MS, two of trees read in turn, or one per tree of
-    it read at once. A handle
-    is also closed, once its reads end, when a read with it fails and when
-    more than ``max_tables`` are kept (the least recently used). Not with
-    python-casacore, which shares one table object per table in a process:
-    a kept handle would keep the write lock and the writable state that a
-    writer of the process leaves on it when it closes; nor with casatools.
-    In a fork child, the parent's handles are neither used nor closed.
-    A read of arrays restored from a pickle opens a handle in place of one
-    that no such read opened (``table``), as a worker's first read does.
+    it read at once. A handle is also closed, once its reads end, when a
+    read with it fails and when more than ``max_tables`` are kept (the least
+    recently used). Not with python-casacore, which shares one table object
+    per table in a process: a kept handle would keep the write lock and the
+    writable state that a writer of the process leaves on it when it closes;
+    nor with casatools. In a fork child, the parent's handles are neither
+    used nor closed. A read of arrays restored from a pickle opens a handle
+    in place of one that no such read opened (``table``), as a worker's
+    first read does.
     Closed at exit.
     """
 
@@ -1084,8 +1084,8 @@ class _SharedBands:
     SHARED_BAND_RECORDS bands, holding at most an eighth of ``max_bytes``):
     kept later, it is dropped once the reads of those values took them.
     Keyed by the read (its partition, open token, column and rows) and the
-    band (of the cells of a repeated array: ranges of times and
-    baselines). In a fork child, the parent's bands are not used.
+    band (of the cells of a repeated array: ranges of times and baselines).
+    In a fork child, the parent's bands are not used.
     """
 
     def __init__(self, max_bytes: int):

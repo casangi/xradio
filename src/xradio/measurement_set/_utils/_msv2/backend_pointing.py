@@ -32,15 +32,15 @@ the variables are indexed or computed:
 - On access (:class:`PointingColumnArray`, outer indexing): the rows of the
   selected times and antennas (from the index of the open), the first row
   (lowest row number) of every (time, antenna) cell, their values read in
-  ascending row order, and the pivot with
-  ``pivot_time_antenna`` (xarray's promoted fill value for missing cells).
-  These are the selection, deduplication and pivot of the converter's
-  cached path (``pointing_generic_xds``), restricted to the selection, so
-  the values are those of the converter's pointing_xds. Reads are done in
-  time sub-blocks of bounded size; every read opens and closes the table
-  and, with casatools, holds the process-wide casatools lock (where
-  fragmented rows are read in windows of consecutive rows: the shim has no
-  row selection; a window never spans a cell of another shape).
+  ascending row order, and the pivot with ``pivot_time_antenna``
+  (xarray's promoted fill value for missing cells). These are the
+  selection, deduplication and pivot of the converter's cached path
+  (``pointing_generic_xds``), restricted to the selection, so the values
+  are those of the converter's pointing_xds. Reads are done in time
+  sub-blocks of bounded size; every read opens and closes the table and,
+  with casatools, holds the process-wide casatools lock (where fragmented
+  rows are read in windows of consecutive rows: the shim has no row
+  selection; a window never spans a cell of another shape).
 
 Cells of more than one shape: an array column whose description does not
 fix the shape of its cells has the shape of most of its cells; the rows

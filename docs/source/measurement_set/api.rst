@@ -35,8 +35,8 @@ sorts distinct frequencies and the engine raises an error, see :doc:`Conventions
 The engine accepts the options of the converter that shape the processing set (``partition_scheme``,
 ``partition_filter``, ``main_chunksize``, ``with_pointing``, ``pointing_chunksize`` and the ``*_interpolate`` options),
 and ``drop_variables``, ``skip_columns``, ``partition_cache``, ``on_partition_error`` and ``memory_cache`` (see
-:py:func:`open_msv2`). A
-partition that cannot be opened is left out with a ``RuntimeWarning`` (``on_partition_error="skip"``, the default; the
+:py:func:`open_msv2`).
+A partition that cannot be opened is left out with a ``RuntimeWarning`` (``on_partition_error="skip"``, the default; the
 other MSv4s keep their names); ``on_partition_error="raise"`` raises instead. Non-monotonic frequencies raise either way;
 ``partition_filter`` can leave those partitions out. An MS without MAIN rows opens as an empty
 processing set, as the converter writes it. ``xr.open_dataset`` cannot open an MS: use ``xr.open_datatree``.
@@ -56,23 +56,22 @@ MS builds a new processing set, or a read of another processing set of the MS op
 reads is under way (but not the MAIN of the processing set read last, if a read of it ended less than a second before:
 processing sets read in turn keep theirs), its next read opening it again: a process, also a Dask or multiprocessing
 worker, keeps the MAIN of one processing set of an MS, of two read in turn, or of each of those read at once; and at
-exit), so that the tiles a read loads serve the next
-reads: ``XRADIO_ARCAE_NINSTANCES`` instances (default 2) read in parallel, each with a tile cache of
-``XRADIO_ARCAE_CACHE_MIB`` MiB per storage manager (default 256, ``0`` for no bound) and a file descriptor per storage
-manager file (a read that cannot open it, for too many open files say, closes those that no read uses and reads with a
-table of its own). The open of the MS opens it while it builds the tree, so that the first read finds it open (unless
-that would close the MAIN of another MS or one that reads use, or leave the process fewer file descriptors than it
-takes). Where the tiles hold fewer channels than a cell and every polarization, a read of part of a band of tiles
-(chunks of channels across tiles, or of fewer polarizations) reads the band whole and keeps it until the reads of its
-other values took them (casacore keeps one tile for such reads, so each would read the band's tiles again); where they
-hold every channel and polarization, the reads of the chunks of channels and polarizations of a chunk of times of at
-most a quarter of the partition's rows share its whole cells (at most 16 MiB) in the same way, but for a read of every
-channel or of fewer than an eighth of the channels other than the last ones (a band of which no read takes the rest, as
-of a selection of the last channels, is kept until idle for 10 s); likewise, a
-read of some channels or polarizations of a weight that the converter repeats along frequency (from the ``WEIGHT`` or
-``SIGMA`` column) reads the cells of its times and baselines (at least as many rows as channels) for the reads of the
-other channels and polarizations. The bands kept hold at most ``XRADIO_MSV2_SHARED_BANDS_MIB`` MiB (default 256, ``0``
-keeps none), and the reads of a band that does not fit read their own values.
+exit), so that the tiles a read loads serve the next reads: ``XRADIO_ARCAE_NINSTANCES`` instances (default 2) read in
+parallel, each with a tile cache of ``XRADIO_ARCAE_CACHE_MIB`` MiB per storage manager (default 256, ``0`` for no bound)
+and a file descriptor per storage manager file (a read that cannot open it, for too many open files say, closes those
+that no read uses and reads with a table of its own). The open of the MS opens it while it builds the tree, so that the
+first read finds it open (unless that would close the MAIN of another MS or one that reads use, or leave the process
+fewer file descriptors than it takes). Where the tiles hold fewer channels than a cell and every polarization, a read of
+part of a band of tiles (chunks of channels across tiles, or of fewer polarizations) reads the band whole and keeps it
+until the reads of its other values took them (casacore keeps one tile for such reads, so each would read the band's
+tiles again); where they hold every channel and polarization, the reads of the chunks of channels and polarizations of a
+chunk of times of at most a quarter of the partition's rows share its whole cells (at most 16 MiB) in the same way, but
+for a read of every channel or of fewer than an eighth of the channels other than the last ones (a band of which no read
+takes the rest, as of a selection of the last channels, is kept until idle for 10 s); likewise, a read of some channels
+or polarizations of a weight that the converter repeats along frequency (from the ``WEIGHT`` or ``SIGMA`` column) reads
+the cells of its times and baselines (at least as many rows as channels) for the reads of the other channels and
+polarizations. The bands kept hold at most ``XRADIO_MSV2_SHARED_BANDS_MIB`` MiB (default 256, ``0`` keeps none), and the
+reads of a band that does not fit read their own values.
 Opening reads no value of their MAIN columns: a variable's dtype is that of its column's description, the type of the
 cell of the partition's first row that the converter reads (only a column of another value type than boolean, integer,
 float or complex has that cell read; the ``CORRECTED_DATA`` and ``MODEL_DATA`` of single-dish data give the type of

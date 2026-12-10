@@ -1347,8 +1347,8 @@ def read_rows_to_grid(
         Dict to accumulate counters into: "calls", "selectrows_calls",
         "direct_rows" (read straight into the grid), "scatter_rows" (partition
         rows scattered into the grid: from the temporary, or from the getcol
-        arrays of one run), "gap_rows" (bridged rows read and
-        discarded), "bridge_fallbacks", "max_tmp_bytes".
+        arrays of one run), "gap_rows" (bridged rows read and discarded),
+        "bridge_fallbacks", "max_tmp_bytes".
     min_read_bytes : int, optional
         Minimum read size (bytes of cells), see above. 0 reads every direct
         segment of the plan straight into the grid.

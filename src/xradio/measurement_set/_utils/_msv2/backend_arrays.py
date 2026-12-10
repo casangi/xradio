@@ -565,21 +565,32 @@ def keys_state(ms_path: str) -> tuple | None:
 def keys_token(ms_path: str) -> str | None:
     """
     A token of what the partitions of an MS and their (time, baseline) grids
-    are made from (``followed_ms_fingerprint``), which the open of the MS
-    takes: the storage of MAIN's ROW_KEY_COLUMNS (its rows, columns and data
-    managers, and the change counters (lock file) and files of the data
-    managers that hold them) and the FIELD, STATE and SOURCE tables (rows,
-    columns, all change counters and files). A token equal to an earlier one
-    means that no write of them was flushed since. None if that cannot be
-    told: a lock file of these tables cannot be read, or their files do not
-    follow their rows (a reference or concatenated MAIN, key columns in a
-    data manager without files of its own, e.g. forwarded to another MS).
-    Memoised by the state on disk of the tables it describes
-    (``keys_state``: ``tables_state``, of tables with readable lock files; of
-    MAIN, that of the data managers of its ROW_KEY_COLUMNS once they are
-    memoised). None too, memoised for no state, if the tables are no longer
-    in that state once the fingerprint is taken: it may then be that of a
-    write flushed since.
+    are made from.
+
+    The open of the MS takes it before it computes the partitions. A token
+    equal to an earlier one means that no write of these tables was flushed
+    since. It is a digest of ``followed_ms_fingerprint`` of:
+
+    - MAIN's ROW_KEY_COLUMNS: MAIN's rows, columns and data managers, and the
+      change counters (from the lock file) and files of the data managers that
+      store these columns;
+    - the FIELD, STATE and SOURCE tables: their rows, columns, all their
+      change counters and files.
+
+    None if that cannot be told:
+
+    - a lock file of these tables cannot be read;
+    - their files do not follow their rows: a reference or concatenated MAIN,
+      or key columns in a data manager without files of its own, such as one
+      forwarded to another MS;
+    - the tables changed while the fingerprint was taken: it may then be that
+      of a write flushed since. This None is not memoised.
+
+    Memoised in KEYS_TOKEN_MEMO by the state on disk of the tables it
+    describes (``keys_state``), unless a lock file cannot be read. Of MAIN,
+    that state covers its lock file and all its other files until its data
+    managers are memoised, then only its lock file, ``table.dat`` and the
+    files of the data managers of its ROW_KEY_COLUMNS.
     """
     state = keys_state(ms_path)
     key = None if state is None else (ms_path, state)
@@ -600,10 +611,14 @@ def keys_token(ms_path: str) -> str | None:
         text = json.dumps(fingerprint, sort_keys=True, default=str)
         token = hashlib.blake2b(text.encode(), digest_size=16).hexdigest()
     if key is not None:
-        # (the tables as in ``state`` where both states have them: a state taken
-        # before the fingerprint memoised MAIN's data managers has all MAIN's
-        # files, and the token is also that of the state of its key data
-        # managers' files that the next calls take, while they are as in it)
+        # The token is memoised only if no write was flushed while the
+        # fingerprint was taken: the states before and after it agree on the
+        # files that both cover. They may cover different files. Taking the
+        # fingerprint memoises MAIN's data managers: a state taken before that
+        # covers all of MAIN's files, and one taken after only the lock file,
+        # table.dat and the files of the data managers of the key columns. The
+        # next calls take the narrower state, so the token is memoised for it
+        # too.
         after = keys_state(ms_path)
         within = after is not None and tables_state_within(after, state)
         if after != state and not (
@@ -702,27 +717,27 @@ class _TileCacheBounds:
 
 TILE_CACHE_BOUNDS = _TileCacheBounds()
 
-# MAIN tables kept open between reads (KEPT_MAIN), at most: the least recently
-# used is closed
+# The most MAIN tables kept open between reads (KEPT_MAIN). Beyond it, the
+# least recently used is closed once its reads end.
 KEPT_MAIN_MAX_TABLES = 8
-# The idle handles of the other trees of an MS that a read which opens MAIN
-# for a tree keeps, the most recently used: trees read in turn (A - B of two
-# trees, on a worker of one thread say) keep their handles. The open of an MS
-# keeps none.
+# How many idle handles of the other trees of an MS a read keeps when it opens
+# MAIN for its tree: the most recently used. So trees read in turn keep their
+# handles, such as two trees read alternately by a worker of one thread. The
+# open of an MS keeps none.
 KEPT_MAIN_OTHER_TREES = 1
-# Longest wait (s) of a read for the open of its tree's kept MAIN by another
-# read (or by the open of the MS); then the open is given up, and the read
-# opens a table of its own
+# Longest wait (s) of a read for another read, or the open of the MS, to open
+# its tree's kept MAIN. Then the open is given up, and the read opens a table
+# of its own.
 KEPT_MAIN_WAIT_S = 60.0
-# arcae instances of a kept MAIN (reads of an MS in parallel) when
-# XRADIO_ARCAE_NINSTANCES is not set. Each instance has its own tile caches,
-# and opening each takes about 5 ms in a new process: 2 read about as fast as
-# 4 under 4 dask threads, with less memory, and open in half the time.
+# arcae instances of a kept MAIN when XRADIO_ARCAE_NINSTANCES is not set. The
+# instances serve the reads of an MS in parallel; each has its own tile caches
+# and its own open. Two read about as fast as four under four dask threads,
+# with less memory and a shorter open.
 KEPT_MAIN_NINSTANCES = 2
-# The bound (MiB) of the tile cache of every instance and storage manager of
-# a kept MAIN when XRADIO_ARCAE_CACHE_MIB is not set (arcae's default, 128,
-# holds too few tiles of all the channels of a band of rows to serve the
-# next reads of other channels of the same rows)
+# The bound (MiB) of the tile cache of every instance and storage manager of a
+# kept MAIN when XRADIO_ARCAE_CACHE_MIB is not set. arcae's default, 128 MiB,
+# holds too few tiles of all the channels of a band of rows to serve the next
+# reads of other channels of the same rows.
 KEPT_MAIN_CACHE_MIB = 256
 
 
@@ -785,49 +800,86 @@ class _KeptMain:
 
 class _KeptMainTables:
     """
-    The MAIN tables of MSs kept open between the reads of this process, with
-    arcae: the tiles a read loads serve the next reads of the MS (arcae's
-    tile caches, per instance and storage manager), and a read opens no
-    table. One handle per tree, kept for the path of the MS and the open
-    token of the tree whose reads use it (``PartitionIndex.open_token``: one
-    per tree that an open of the MS builds, shared by the copies of a
-    memoised tree), so that trees of one MS read at once each keep their
-    own. A handle is never compared with the MS on disk: the reads of a
-    tree read MAIN as its handle has it (the number of rows it had when it
-    was opened; after a write, one result may hold values from before the
-    write, from the tiles in its caches, next to values as written,
-    depending on the chunks and on what the process read before), and a
-    tree that a new open of the MS builds (after a write, say) reads with a
-    handle of its own. The open of an MS opens MAIN for the token of the
-    tree while it builds the tree (``opened_ahead``), so that the first
-    read finds it open. A handle opened for a tree, by the open or by a
-    read, closes the handles of the other trees of the MS that no read uses
-    (the next read of such a tree opens one again), but one that a read
-    opens keeps the most recently used of them (``KEPT_MAIN_OTHER_TREES``),
-    however long ago it was read: trees read in turn keep their handles,
-    and a process, also one that reads trees it did not open (a dask or
-    multiprocessing worker), keeps two handles per MS (one after an open of
-    the MS), or one per tree of it read at once. A handle is also closed,
-    once its reads end, when a read with it fails and when more than
-    ``max_tables`` are kept (the least recently used). Not with
-    python-casacore, which shares one table object per table in a process:
-    a kept handle would keep the write lock and the writable state that a
-    writer of the process leaves on it when it closes; nor with casatools.
-    In a fork child, the parent's handles are neither used nor closed. A
-    read of arrays restored from a pickle opens a handle in place of one
-    that no such read opened (``table``), as a worker's first read does.
-    Closed at exit.
+    The MAIN tables of MSs that this process keeps open between reads, with arcae.
 
-    The lock guards the entries, not the tables: a table is opened, warmed
-    and closed outside it, so that the reads of other handles go on
-    meanwhile. The read (or the open of the MS) that adds the entry of a
-    handle opens its table; the reads of the tree that come meanwhile wait
-    for that open (``_KeptMain.opening``), and read with a table of their own
-    if it fails. The entry is dropped then, and also if the read that adds
-    it raises before its open ends (on an interrupt, say) or if a read
-    waits for the open longer than KEPT_MAIN_WAIT_S, so that no read waits
-    for an open that will not end. A handle retired while reads use it or
-    while it is opened is closed when the last of them ends.
+    A read with a kept MAIN opens no table, and the tiles that a read loads
+    into arcae's tile caches serve the next reads of the MS. Each instance of
+    a table has its own caches, one per storage manager.
+
+    What is kept:
+
+    - One handle per tree, keyed by the path of the MS and the open token of
+      the tree (``PartitionIndex.open_token``). Every tree that an open builds
+      has a token of its own, and the copies of a memoised tree share it. So
+      the trees of one MS that are read at once each keep their own handle.
+    - Only with arcae. python-casacore shares one table object per table in a
+      process: a kept handle would keep the write lock and the writable state
+      that a writer of the process leaves on it when it closes. Nor with
+      casatools. With them, and when ``max_tables`` is 0 or a tree has no open
+      token, every read opens MAIN and closes it.
+
+    A handle is never compared with the MS on disk. The reads of a tree read
+    MAIN as its handle has it, with the number of rows it had when it was
+    opened. After a write, one result may hold values from before the write,
+    from the tiles in the caches, next to values as written; which ones
+    depends on the chunks and on what the process read before. A tree that a
+    new open of the MS builds, after a write say, reads with a handle of its
+    own.
+
+    When a handle is opened:
+
+    - By the open of the MS, while it builds the tree (``opened_ahead``), so
+      that the first read finds it open. The open does not open it if that
+      would close the kept MAIN of another MS or one that reads use, or leave
+      the process short of file descriptors (``_spare_fds``).
+    - By the first read of the tree that finds none: in a process that did not
+      open the MS, such as a dask or multiprocessing worker; where the open
+      did not open one; or after the handle was closed.
+    - By the first read of arrays restored from a pickle (``restored``), in
+      place of a handle that no such read opened. So in every process, as in
+      a worker, that read compares the number of rows of MAIN with the open's.
+
+    When a handle is closed (one that reads use, once the last of them ends):
+
+    - When an open of the MS builds a new tree: the handles of the MS's other
+      trees that no read uses.
+    - When a read opens a handle for its tree: likewise, but the read keeps
+      the KEPT_MAIN_OTHER_TREES most recently used of these handles, however
+      long ago they were read, so that trees read in turn keep their handles.
+      So a process keeps two handles of an MS whose trees are read one at a
+      time, or one right after an open of the MS. Trees read at once keep one
+      each. This holds for a worker too.
+    - When a read with it fails.
+    - When more than ``max_tables`` are kept: the least recently used.
+    - When a handle cannot be opened: every handle that no read uses, to free
+      file descriptors. The read then reads with a table of its own.
+    - At exit. In a fork child, the parent's handles are neither used nor
+      closed.
+
+    Bounds:
+
+    - ``max_tables`` handles: KEPT_MAIN_MAX_TABLES for KEPT_MAIN.
+    - Per handle, XRADIO_ARCAE_NINSTANCES instances, by default
+      KEPT_MAIN_NINSTANCES. Each has a tile cache of XRADIO_ARCAE_CACHE_MIB
+      MiB per storage manager, by default KEPT_MAIN_CACHE_MIB; 0 leaves them
+      unbounded (``_open_kept_main``).
+    - A read waits at most KEPT_MAIN_WAIT_S for the open of its handle by
+      another read or by the open of the MS.
+
+    Invariants:
+
+    - A table that a read uses is never closed. A handle retired while reads
+      use it, or while it is opened, is closed when the last of them ends.
+    - The lock guards the entries, not the tables. A table is opened, warmed
+      and closed outside it, so that the reads of other handles go on
+      meanwhile.
+    - The read, or the open of the MS, that adds the entry of a handle opens
+      its table. The reads of the tree that come meanwhile wait for that open
+      (``_KeptMain.opening``), and read with tables of their own if it fails.
+    - No read waits for an open that will not end. The entry is dropped when
+      its open fails, when the read that adds it raises before its open ends
+      (on an interrupt, say), and when a read waits for the open longer than
+      KEPT_MAIN_WAIT_S.
     """
 
     def __init__(self, max_tables: int):
@@ -1141,47 +1193,51 @@ class _KeptMainTables:
 KEPT_MAIN = _KeptMainTables(KEPT_MAIN_MAX_TABLES)
 atexit.register(KEPT_MAIN.close_all)
 
-# The bound (MiB) of the bands that reads keep for the reads of their other
-# values (SHARED_BANDS: bands of tiles, cells of repeated weights), when
-# XRADIO_MSV2_SHARED_BANDS_MIB is not set (0: none is kept)
+# The bound (MiB) of SHARED_BANDS when XRADIO_MSV2_SHARED_BANDS_MIB is not set:
+# the bands of tiles and the cells of repeated weights that reads keep for the
+# reads of their other values. 0 keeps none.
 SHARED_BANDS_MIB = 256
-# Longest wait (s) of a read for a band that another read reads; then it
-# reads its own values
+# Longest wait (s) of a read for a band that another read reads. Then it reads
+# its own values.
 SHARED_BAND_WAIT_S = 60.0
-# A band that no read used for this long (s) is dropped (by the next read
-# that needs room, else at most as long again later)
+# A band that no read used for this long (s) is dropped: by the next read that
+# needs room, else by a timer, at most this long again later.
 SHARED_BAND_IDLE_S = 10.0
-# The most bands not kept of which SHARED_BANDS records the values that no
-# read needed yet (the oldest dropped first; also to hold at most an eighth
-# of its bound)
+# The most bands not kept for which SHARED_BANDS records the values that no
+# read needed yet. The oldest records are dropped first, also to keep them
+# within an eighth of the store's bound.
 SHARED_BAND_RECORDS = 4096
-# The bytes from which a read reads a band that it is the first to need in a
-# call of its own (a smaller one with its other channels, kept as a copy:
-# each call sizes casacore's tile cache to its own channels, so the next
-# reads of the rows of a band of fewer rows than a tile would read its tiles
-# again)
+# The size (bytes) from which a read reads a band that it claims in a call of
+# its own: the band is then the whole result of the call, kept without a copy.
+# Smaller bands are read with the read's other channels, in one call per run of
+# consecutive channels, and kept as copies. One call per small band would cost
+# more: the cost of a call grows with its rows more than with its channels, and
+# each call sizes casacore's tile cache to its own channels, so consecutive
+# reads of fewer rows than a tile would read the tiles again.
 SHARED_BAND_CALL_BYTES = 2**20
 # The most rows, as a fraction of the partition's, of a read that shares the
-# whole cells of its rows (tiles of every channel, _shares_bands)
+# whole cells of its rows, with tiles of every channel (_shares_bands)
 SHARED_BAND_MAX_ROWS_FRACTION = 0.25
 # The fewest channels, as a fraction of all, of a read that shares the whole
-# cells of its rows (tiles of every channel, _shares_bands), unless they are
-# the MSv4's last ones
+# cells of its rows, with tiles of every channel (_shares_bands). The MSv4's
+# last channels are exempt.
 SHARED_BAND_MIN_CHANNELS_FRACTION = 0.125
 
 
 class _SharedBand:
     """
-    A band that SHARED_BANDS keeps:
+    A band that SHARED_BANDS keeps, and what the reads of it took.
 
-    - ``values``: the values of the rows of a read, of its channels (of a
-      repeated array, one) and of every polarization; None until ``ready``
-      is set, and if its read failed;
-    - ``left``: which (channel, polarization) values no read needed yet;
-    - ``fresh``: which channels no read took in this round (``take``), and
-      ``channels_needed``: whether there is none;
-    - ``nbytes``: the bytes of its values (those claimed for them while
-      they are read);
+    - ``values``: the values of the band, of every polarization. Of a band of
+      tiles: the rows of a run and the channels of a tile. Of a repeated
+      array: the cells of ranges of times and baselines, converted for one
+      channel. None until ``ready`` is set, and if the read of the band failed.
+    - ``ready``: set once the read of the band ended (``_SharedBands.publish``).
+    - ``left``: which (channel, polarization) values no read needed yet.
+    - ``fresh``: which channels no read took in this round (``take``).
+      ``channels_needed``: whether no channel is fresh.
+    - ``nbytes``: the bytes of the values, or of those claimed for them while
+      they are read.
     - ``used``: when a read last used it.
     """
 
@@ -1205,12 +1261,16 @@ class _SharedBand:
         self.take(taken)
 
     def take(self, taken: tuple) -> None:
-        """A read needs the values ``taken`` (as for ``_SharedBands.claim``):
-        none of them is left, and their channels are taken in this round. A
-        round starts when the band is kept (whatever values the reads of an
-        earlier round took, of a band kept again), and again with the first
-        read after the reads of a round took every channel (e.g. of the next
-        compute)."""
+        """
+        Mark the values ``taken`` by a read as needed: none of them is left,
+        and their channels are taken in this round. ``taken`` is as for
+        ``_SharedBands.claim``.
+
+        A round starts when the band is kept, also when it is kept again after
+        a drop: what the reads took before does not count. A new round starts
+        with the first read after the reads of a round took every channel,
+        such as a read of the next compute.
+        """
         channels = taken[0]
         if isinstance(channels, np.ndarray):
             channels = channels.reshape(-1)
@@ -1223,43 +1283,68 @@ class _SharedBand:
 
 class _SharedBands:
     """
-    Bands of tiles read whole by the channel-sliced reads of a process (with
-    the arcae shim: ``MSv2MainColumnArray._read_shared``) for the reads of
-    their other values; likewise the cells of arrays repeated along frequency
-    (``MSv2MainColumnArray._read_repeated``: a band of every channel and
-    polarization of ranges of times and baselines).
+    Bands of values that one read reads whole for the reads of their other values.
 
-    casacore reads whole tiles, and keeps few of them for the next read of
-    another range of their channels or polarizations: a cache of one tile for
-    a range of all the polarizations of whole tiles, each arcae instance its
-    own. So the reads of the chunks of a band of tiles (chunks of channels
-    across bands, one polarization of two per chunk) each read its tiles.
+    One store per process holds two kinds of band:
+
+    - Bands of tiles, of the channel-sliced reads with the arcae shim
+      (``MSv2MainColumnArray._read_shared``): a run of rows, the channels of a
+      tile and every polarization.
+    - The cells of an array repeated along frequency, converted for one
+      channel (``MSv2MainColumnArray._read_repeated``): ranges of times and
+      baselines, for the reads of every channel and polarization.
+
+    Why: casacore reads whole tiles, but keeps few of them for the next read
+    of another range of their channels or polarizations. For a range of all
+    the polarizations of whole tiles it caches one tile, in each arcae
+    instance. So the reads of the chunks of a band of tiles, such as chunks of
+    channels across tiles or one polarization of two per chunk, would each
+    read its tiles.
 
     Policy:
 
-    - the first read that needs part of a band reads it whole (``claim``,
-      ``publish``); the others take their part, or wait while it is read;
-    - a band is dropped once every value was needed by a read, and if its
-      read failed;
-    - the bands kept and read, with their flags, hold at most ``max_bytes``
-      (0 keeps none; a band counts the bytes of its values, ``publish``): a
-      band that does not fit is not kept, and the reads that need it read
-      their own values, as without the store;
-    - to make room, the bands already read that no read used for
-      SHARED_BAND_IDLE_S, or of which every channel was needed in this round
-      (``_SharedBand.take``: it waits only for reads of other
-      polarizations, which a selection of one polarization never makes),
-      are dropped, the least recently used first;
-    - a timer drops the bands that no read used for SHARED_BAND_IDLE_S;
-    - of a band not kept (no room, dropped, its read failed), the values
-      that no read needed yet are recorded (at most SHARED_BAND_RECORDS
-      bands, holding at most an eighth of ``max_bytes``; the oldest dropped
-      first): kept later, it is dropped once the reads of those values took
-      them.
+    - The first read that needs part of a band claims it (``claim``). If some
+      of its values are left for other reads and it fits, the band is kept:
+      the read reads it whole and publishes it (``publish``). Else the read
+      reads its own values, as without the store.
+    - The other reads take their part once the band is ready. They wait for
+      it at most SHARED_BAND_WAIT_S; then they read their own values.
+    - A band is dropped once reads needed all its values, and when its read
+      fails.
+    - To make room, the ready bands that may go are dropped, the least
+      recently used first: those that no read used for SHARED_BAND_IDLE_S,
+      and those of which every channel was needed in this round
+      (``_SharedBand.take``). Such a band waits only for reads of other
+      polarizations, which a selection of one polarization never makes.
+    - A timer drops the bands that no read used for SHARED_BAND_IDLE_S. It
+      runs while bands are kept.
+    - Of a band not kept, the values that no read needed yet are recorded:
+      of a band without room, dropped, or whose read failed. A band kept later
+      starts from its record, so it is dropped once the reads of those values
+      took them.
 
-    Keyed by the read (its partition, open token, column and rows) and the
-    band (of the cells of a repeated array: ranges of times and baselines).
-    In a fork child, the parent's bands are not used.
+    Bounds:
+
+    - ``max_bytes``: the bands kept and being read, with their flags. A band
+      counts the bytes claimed for it until it is read, then those of its own
+      values (``publish``). For SHARED_BANDS, XRADIO_MSV2_SHARED_BANDS_MIB MiB,
+      by default SHARED_BANDS_MIB; 0 keeps none.
+    - The records: at most SHARED_BAND_RECORDS bands and an eighth of
+      ``max_bytes``. The oldest are dropped first.
+
+    Invariants:
+
+    - The read that claims a band publishes it, also if the read fails, so
+      that no read waits for a band that will not be read.
+    - The lock guards the bands, their flags, the byte counts, the records and
+      the timer; the values are read outside it. A band is set ready under the
+      lock, so that a claim that takes its last values once it is ready drops
+      it.
+
+    A band is keyed by the read's partition and tree (``PartitionIndex.memo_key``)
+    and column, and by its rows and first channel; of a repeated array, by its
+    ranges of times and baselines. In a fork child the store is emptied: the
+    parent's bands are not used.
     """
 
     def __init__(self, max_bytes: int):
@@ -2500,32 +2585,37 @@ class MSv2MainColumnArray(MSv2BackendArray):
     ) -> bool:
         """
         Whether a read of ``nrow`` rows and of the channel and polarization
-        ``ranges`` shares bands of tiles (SHARED_BANDS, not 0): the tiles hold
-        every polarization, and the ranges hold part of a band (a range of
-        fewer polarizations, or channels from or to inside a band).
+        ``ranges`` shares bands of tiles through SHARED_BANDS.
 
-        Of tiles of every channel, the band is the whole cells of the rows,
-        so that the reads of the chunks of channels and polarizations of a
-        block of rows (a time chunk) make one arcae call instead of one
-        each. Such a band is not shared by a read:
+        It does if the store's bound is not 0, the tiles hold every
+        polarization, and the ranges hold part of a band: fewer polarizations
+        than the cells have, or channels that start or end inside a band.
+        ``_read_cells`` also asks for a kept MAIN of the arcae shim and for one
+        run of consecutive rows.
 
-        - of rows whose cells hold more than GETCOL_MAX_BYTES, or of more
-          than SHARED_BAND_MAX_ROWS_FRACTION of the partition's rows: while
-          one read reads the band, the reads of its other parts wait for it,
-          and the reads of other blocks keep the threads busy (the reads of
-          larger blocks read their own values, in parallel);
-        - of every channel (of fewer polarizations): a selection of
+        With tiles of every channel, the band is the whole cells of the rows.
+        Sharing it lets the reads of the chunks of channels and polarizations
+        of a block of rows, such as a time chunk, make one arcae call instead
+        of one each. Such a band is not shared by a read:
+
+        - of rows whose cells hold more than GETCOL_MAX_BYTES, or of more than
+          SHARED_BAND_MAX_ROWS_FRACTION of the partition's rows. While one
+          read reads a band, the reads of its other parts wait for it; with
+          smaller blocks, the reads of other blocks keep the threads busy
+          meanwhile. The reads of larger blocks read their own values, in
+          parallel.
+        - of every channel, and so of fewer polarizations. A selection of
           polarizations would leave the others to no read, so the band would
-          be read for them and kept until idle;
-        - of fewer than SHARED_BAND_MIN_CHANNELS_FRACTION of the channels (a
-          selection of a few channels, likewise), unless they are the last
-          channels of the MSv4 (the last chunk of channels, which takes its
-          part of the band of the other chunks; with ``reverse_channels``,
-          the first channels of the MSv2).
+          be read for them and kept until idle.
+        - of fewer than SHARED_BAND_MIN_CHANNELS_FRACTION of the channels, such
+          as a selection of a few channels, for the same reason. The last
+          channels of the MSv4 are the exception: they are the last chunk of
+          channels, which takes its part of the band of the other chunks.
+          With ``reverse_channels`` they are the first channels of the MSv2.
 
-        A band of which no read takes the rest (of a selection of the last
-        channels, or of a chunk of channels alone) is kept until idle
-        (SHARED_BAND_IDLE_S).
+        A band of which no read takes the rest is kept until idle
+        (SHARED_BAND_IDLE_S): of a selection of the last channels, say, or of
+        a chunk of channels read alone.
         """
         if SHARED_BANDS.max_bytes <= 0 or not self.tiling.all_pols:
             return False

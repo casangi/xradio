@@ -1169,7 +1169,8 @@ class _SharedBand:
     is set, and if its read failed); which (channel, polarization) values no
     read needed yet; which channels no read took since it was kept (or since
     the reads of a round took every channel), and whether there is none; the
-    bytes claimed for it while it is read; when a read last used it."""
+    bytes of its values (those claimed for them while they are read); when a
+    read last used it."""
 
     __slots__ = (
         "values",
@@ -1177,7 +1178,7 @@ class _SharedBand:
         "fresh",
         "channels_needed",
         "ready",
-        "claimed",
+        "nbytes",
         "used",
     )
 
@@ -1190,15 +1191,8 @@ class _SharedBand:
         self.fresh[channels] = False
         self.channels_needed = not self.fresh.any()
         self.ready = threading.Event()
-        self.claimed = nbytes
+        self.nbytes = nbytes
         self.used = time.monotonic()
-
-
-def _base_array(values: np.ndarray) -> np.ndarray:
-    """The array that holds the values of ``values`` (of which it is a view)."""
-    while isinstance(values.base, np.ndarray):
-        values = values.base
-    return values
 
 
 class _SharedBands:
@@ -1218,8 +1212,8 @@ class _SharedBands:
     ``publish``); the others take their part, or wait while it is read. A
     band is dropped once every value was needed by a read (``claim``), and if
     its read failed. The bands kept and read, with their flags (of the values
-    no read needed yet, and of the channels), hold at most ``max_bytes``
-    (each array that kept bands are views of counted once; 0 keeps none): a
+    no read needed yet, and of the channels), hold at most ``max_bytes`` (0
+    keeps none; each band's values are an array of their own, ``publish``): a
     band that does not fit is not kept, and the reads that need it read
     their own values, as without the store. A band is dropped before all its
     values were needed only to make room (the least recently used first), if
@@ -1248,9 +1242,6 @@ class _SharedBands:
         self._bands: collections.OrderedDict[tuple, _SharedBand] = (
             collections.OrderedDict()
         )
-        # (the bytes and the number of bands of the arrays that the kept bands
-        # are views of, by id)
-        self._arrays: dict[int, list[int]] = {}
         self._nbytes = 0
         # (the values that no read needed yet of bands not kept, and their bytes)
         self._left: collections.OrderedDict[tuple, np.ndarray] = (
@@ -1337,26 +1328,19 @@ class _SharedBands:
             return band, True
 
     def publish(self, key: tuple, band: _SharedBand, values: np.ndarray | None) -> None:
-        """The values of a claimed band (None: its read failed)."""
+        """The values of a claimed band (None: its read failed): an array of
+        their own (or a view of all of one), whose bytes count in place of
+        those claimed (a view of part of an array would hold all of it)."""
         with self._lock:
             band.used = time.monotonic()
-            kept = self._bands.get(key) is band  # (not if cleared meanwhile)
-            if kept:
-                self._nbytes -= band.claimed
-            band.claimed = 0
             band.values = values
+            kept = self._bands.get(key) is band  # (not if cleared meanwhile)
             if kept and (values is None or not band.left.any()):
-                del self._bands[key]
-                self._nbytes -= band.left.nbytes + band.fresh.nbytes
-                if values is None:
-                    self._record(key, band.left)
+                self._drop(key, band)
+                self._record(key, band.left)
             elif kept:
-                array = _base_array(values)
-                held = self._arrays.get(id(array))
-                if held is None:
-                    held = self._arrays[id(array)] = [array.nbytes, 0]
-                    self._nbytes += array.nbytes
-                held[1] += 1
+                self._nbytes += values.nbytes - band.nbytes
+                band.nbytes = values.nbytes
                 if self._timer is None:
                     self._start_timer()
             # (under the lock: a claim that takes its last values once it is
@@ -1400,21 +1384,9 @@ class _SharedBands:
                 self._left_nbytes -= self._left.popitem(last=False)[1].nbytes
 
     def _drop(self, key: tuple, band: _SharedBand) -> None:
-        """Drop a band (if kept)."""
-        if self._bands.get(key) is not band:
-            return
+        """Drop a kept band."""
         del self._bands[key]
-        self._nbytes -= band.left.nbytes + band.fresh.nbytes
-        if band.claimed:
-            self._nbytes -= band.claimed
-            band.claimed = 0
-        elif band.values is not None:
-            array_id = id(_base_array(band.values))
-            held = self._arrays[array_id]
-            held[1] -= 1
-            if not held[1]:
-                del self._arrays[array_id]
-                self._nbytes -= held[0]
+        self._nbytes -= band.left.nbytes + band.fresh.nbytes + band.nbytes
 
 
 SHARED_BANDS = _SharedBands(

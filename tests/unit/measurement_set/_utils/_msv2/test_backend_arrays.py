@@ -668,7 +668,8 @@ def test_repeated_weights_read_once_per_block(ms_copy, monkeypatch, chunks, sche
     from WEIGHT) gives the values the converter reads, bit for bit, in dask
     chunks of channels and polarizations: its cells are read and converted
     for one channel, with arcae once per block of times for all its chunks
-    (SHARED_BANDS, none left once all are taken), else once per chunk. A
+    (SHARED_BANDS, none left once all are taken; the converted cells hold
+    only their own bytes, which the store counts), else once per chunk. A
     read returns a writable array of the selected channels.
     """
     msname = ms_copy("dense")
@@ -678,8 +679,9 @@ def test_repeated_weights_read_once_per_block(ms_copy, monkeypatch, chunks, sche
     )
     lazy, reference, _ = lazy_and_reference(msname, 2)
     assert (reference["WEIGHT"].values != 1).any()  # (1 / SIGMA**2)
-    reads = []
+    reads, published = [], []
     read_grid = backend_arrays.read_grid
+    publish = backend_arrays._SharedBands.publish
 
     def spy(table, col, plan, shape, *args, transform, **kwargs):
         def converted(grid):
@@ -689,7 +691,12 @@ def test_repeated_weights_read_once_per_block(ms_copy, monkeypatch, chunks, sche
 
         return read_grid(table, col, plan, shape, *args, transform=converted, **kwargs)
 
+    def spy_publish(self, key, band, values):
+        published.append(values)
+        return publish(self, key, band, values)
+
     monkeypatch.setattr(backend_arrays, "read_grid", spy)
+    monkeypatch.setattr(backend_arrays._SharedBands, "publish", spy_publish)
     for name, col in (("WEIGHT", "SIGMA"), ("WEIGHT_CORRECTED", "WEIGHT")):
         reads.clear()
         array = lazy[name]._data.array
@@ -704,6 +711,8 @@ def test_repeated_weights_read_once_per_block(ms_copy, monkeypatch, chunks, sche
         assert len(reads) == expected, name
         assert len(backend_arrays.SHARED_BANDS) == 0, name
         assert not backend_arrays.SHARED_BANDS._left, name
+    assert bool(published) == (BACKEND == "arcae")
+    assert all(_holds_only_its_values(values) for values in published)
     key = xr.core.indexing.BasicIndexer(
         (slice(2, 5), slice(None), slice(3, 12), slice(1, 2))
     )
@@ -2024,8 +2033,8 @@ def test_shared_bands_are_taken_dropped_and_bounded(monkeypatch):
     """SHARED_BANDS: the first read that claims a band reads it, the others
     take their values once it is ready; a band is dropped once every value
     was claimed, and if its read failed. The bands kept and read hold at most
-    the bound with their flags of the values left (an array that kept bands
-    are views of counted once): a band that does not fit is not kept, unless
+    the bound with their flags of the values left (the bytes of each band's
+    values, once read): a band that does not fit is not kept, unless
     dropping bands that no read used for SHARED_BAND_IDLE_S makes room for
     it. Of a band not kept, the values that no read claimed are recorded:
     kept later, it is dropped once they are claimed."""
@@ -2057,23 +2066,24 @@ def test_shared_bands_are_taken_dropped_and_bounded(monkeypatch):
     # (the last values of a band not kept: no band)
     assert store.claim(("b",), shape, 320, rest1) == (None, False)
     assert len(store) == 0 and not store._left
-    # views of one array (1280 bytes) count it once
-    run = np.zeros((10, 8, 2), dtype=np.float64)
-    first, _ = store.claim(("d",), shape, 640, half)
+    # (values of 640 bytes, claimed with 320 and 640)
+    first, _ = store.claim(("d",), shape, 320, half)
     second, _ = store.claim(("e",), shape, 640, half)
-    store.publish(("d",), first, run[:, :4])
-    store.publish(("e",), second, run[:, 4:])
+    assert store.nbytes == 984
+    store.publish(("d",), first, np.zeros((10, 4, 2)))
+    store.publish(("e",), second, np.zeros((10, 4, 2)))
     assert store.nbytes == 1304 and len(store) == 2
     # no room: not kept (its values left recorded), but for bands that no
     # read used for a while (theirs recorded)
-    assert store.claim(("f",), shape, 800, half) == (None, False)
+    assert store.claim(("f",), shape, 1400, half) == (None, False)
     assert len(store) == 2 and store.nbytes == 1304 and list(store._left) == [("f",)]
     monkeypatch.setattr(backend_arrays, "SHARED_BAND_IDLE_S", 0.0)
-    third, mine = store.claim(("f",), shape, 800, rest0)
-    assert mine and len(store) == 1 and store.nbytes == 812
+    third, mine = store.claim(("f",), shape, 1400, rest0)
+    assert mine and len(store) == 1 and store.nbytes == 1412
     assert list(store._left) == [("d",), ("e",)]
     store.publish(("f",), third, np.zeros((10, 4, 2)))
-    assert store.claim(("f",), shape, 800, rest1) == (third, False)
+    assert store.nbytes == 652
+    assert store.claim(("f",), shape, 1400, rest1) == (third, False)
     assert len(store) == 0 and store.nbytes == 0
     # (bands in flight are not dropped)
     in_flight, _ = store.claim(("g",), shape, 1000, half)
@@ -2085,7 +2095,7 @@ def test_shared_bands_are_taken_dropped_and_bounded(monkeypatch):
     assert list(store._left) == [("h",), ("i",)]
     store.clear()
     assert len(store) == 0 and store.nbytes == 0 and not store._left
-    store.publish(("g",), in_flight, run[:, :4])
+    store.publish(("g",), in_flight, np.zeros((10, 4, 2)))
     assert in_flight.ready.is_set() and len(store) == 0 and store.nbytes == 0
 
 
@@ -2211,9 +2221,9 @@ def test_shared_bands_are_kept_as_their_own_arrays(backend_ms, monkeypatch, call
     """Each band of tiles that a read is the first to need is read in its own
     call (every polarization) from SHARED_BAND_CALL_BYTES, the smaller ones
     in one call and kept as copies: no band's values are a view of an array
-    that holds other values, which the store would hold until the last band
-    of that array is dropped. A band dropped once every value was needed
-    frees its values."""
+    that holds other values, which the store, counting the bytes of each
+    band's values, would hold uncounted. A band dropped once every value was
+    needed frees its values."""
     if call_bytes is not None:
         monkeypatch.setattr(backend_arrays, "SHARED_BAND_CALL_BYTES", call_bytes)
     lazy, reference, _ = lazy_and_reference(backend_ms("narrow_tiles"), 0)
@@ -2229,11 +2239,11 @@ def test_shared_bands_are_kept_as_their_own_arrays(backend_ms, monkeypatch, call
         if pol == 0:
             assert sorted((c.start, c.stop) for _, _, c, _, _ in calls) == spans
             assert all(pols == slice(0, 2) for _, _, _, pols, _ in calls), calls
-            assert len(store) == 3 and len(store._arrays) == 3
+            assert len(store) == 3 and _hold_only_their_values(store)
             band_bytes = store.nbytes // 3
     # (the band from 3 dropped: every value was needed; the others wait for
     # reads of their channels 0-1 and 8)
-    assert len(calls) == len(spans) and len(store) == 2 and len(store._arrays) == 2
+    assert len(calls) == len(spans) and len(store) == 2
     assert store.nbytes == 2 * band_bytes
 
 
@@ -2258,7 +2268,8 @@ def test_shared_band_is_kept_apart_from_own_values(backend_ms, monkeypatch, call
     expected_spans = [(0, 9)] if call_bytes is None else [(0, 3), (3, 9)]
     assert [span[:2] for span in spans] == expected_spans, calls
     band_bytes = spans[0][2] * 3 * 2 * variable.dtype.itemsize
-    assert len(store) == 1 and list(store._arrays.values()) == [[band_bytes, 1]]
+    assert len(store) == 1 and _hold_only_their_values(store)
+    assert store.nbytes == band_bytes + 6 + 3  # (with its flags)
 
 
 def test_shared_bands_idle_are_dropped(monkeypatch):
@@ -2296,6 +2307,21 @@ def _read_run_cells_calls(monkeypatch):
 
     monkeypatch.setattr(backend_arrays, "read_run_cells", spy)
     return calls
+
+
+def _holds_only_its_values(values: np.ndarray) -> bool:
+    """Whether ``values`` holds no bytes but its own: an array of its own or a
+    view of all of one (SHARED_BANDS counts the bytes of each band's values)."""
+    base = values
+    while isinstance(base.base, np.ndarray):
+        base = base.base
+    return base.nbytes == values.nbytes
+
+
+def _hold_only_their_values(store) -> bool:
+    """Whether the values of every band that ``store`` keeps hold only their
+    own bytes (``_holds_only_its_values``)."""
+    return all(_holds_only_its_values(band.values) for band in store._bands.values())
 
 
 # (partitions of "narrow_tiles": 0 and 1 SPW 0, 16 channels; 2 and 3 SPW 1,
@@ -2624,7 +2650,7 @@ def test_shared_band_read_fails_after_another_was_published(backend_ms, monkeypa
     sel = {"frequency": slice(0, 3), "polarization": slice(1, 2)}
     assert_same_values(variable.isel(sel).values, expected[:, :, 0:3, 1:2])
     assert len(calls) == 2, calls
-    assert len(store) == 0 and store.nbytes == 0 and not store._arrays
+    assert len(store) == 0 and store.nbytes == 0
 
 
 @pytest.mark.skipif(BACKEND != "arcae", reason="bands are shared with arcae")

@@ -8,14 +8,14 @@ MSv2ChangedError, MSv2ReadError and PartitionCacheWarning are exported by
 
 class MSv2ChangedError(RuntimeError):
     """
-    The MeasurementSet changed since it was opened: the MAIN table has another
-    number of rows, a partition no longer has exactly the rows it had (rows
-    moved to or from another partition: a partition key rewritten in MAIN,
-    or in the FIELD, STATE or SOURCE rows they refer to), or the rows of a
-    partition give another (time, baseline) grid; or the POINTING table has
-    another number of rows, or other rows, times or antennas for a
-    partition. The lazy arrays of the opened processing set no longer
-    describe the MS; open it again.
+    The MeasurementSet changed since it was opened, as a lazy read finds: the
+    MAIN or POINTING table has another number of rows, or what the read reads
+    does not fit the opened processing set (the (time, baseline) grid of a
+    partition whose index is made again in another process; the times,
+    antennas or cells of a pointing_xds). Also raised when it changes while
+    it is opened. The lazy reads do not otherwise look for changes of the
+    MS. The lazy arrays of the opened processing set no longer describe the
+    MS; open it again.
     """
 
 

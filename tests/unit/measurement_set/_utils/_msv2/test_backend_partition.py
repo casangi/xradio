@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 import shutil
+import uuid
 
 import dask
 import numpy as np
@@ -41,18 +42,14 @@ MAIN_DATA_VARIABLES = {
 }
 
 
-def _driver_options(msname, scheme=()) -> dict:
+def _driver_options() -> dict:
     """The options of open_partition that the driver (backend_open) passes
-    besides the build's: the MS's keys_token before the partitions are
-    computed, and the scheme."""
-    return {
-        "keys_token": backend_arrays.keys_token(os.path.abspath(msname)),
-        "partition_scheme": tuple(scheme),
-    }
+    besides the build's: the open token of the tree."""
+    return {"open_token": uuid.uuid4().hex}
 
 
 def _open(msname, scheme=(), idx=0, **kw):
-    options = _driver_options(msname, scheme)
+    options = _driver_options()
     partitions, runs = create_partitions_with_main_rows(msname, list(scheme))
     return open_partition(
         os.path.abspath(msname),
@@ -144,7 +141,7 @@ def test_node_writes_the_converters_msv4(backend_ms, case, tmp_path):
     """
     variant, scheme, idx, kw = WRITE_CASES[case]
     msname = backend_ms(variant)
-    options = _driver_options(msname, scheme)
+    options = _driver_options()
     partitions, runs = create_partitions_with_main_rows(msname, scheme)
     node = open_partition(
         os.path.abspath(msname),

@@ -25,7 +25,6 @@ import collections
 import dataclasses
 import functools
 import os
-import re
 import struct
 import threading
 from collections.abc import Collection, Iterable, Mapping
@@ -55,25 +54,6 @@ TABLE_FILES_MEMO_MAX_ENTRIES = 256
 SYNC_DATA_MEMO_MAX_ENTRIES = 256
 # Paths of table files that table_file keeps
 TABLE_FILE_PATHS_MAX_ENTRIES = 4096
-# The files of the arrays that the data managers of a table hold indirectly,
-# and those that hold the files of all its data managers with casacore's
-# MultiFile or MultiHDF5 storage option
-_UNCOUNTED_FILE = re.compile(r"table\.(f\d+i|mf|mfh5)")
-# The data managers whose flushed writes the lock file of their table counts
-# (their flush tells casacore whether they wrote), but for the arrays they
-# hold indirectly (_UNCOUNTED_FILE); the flush of any other one with files
-# of its own tells nothing (e.g. DyscoStMan, StokesIStMan)
-_COUNTED_DATA_MANAGERS = frozenset(
-    (
-        "IncrementalStMan",
-        "StManAipsIO",
-        "StandardStMan",
-        "TiledCellStMan",
-        "TiledColumnStMan",
-        "TiledDataStMan",
-        "TiledShapeStMan",
-    )
-)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -529,10 +509,6 @@ DATA_MANAGERS_MEMO = _DataManagersMemo(DATA_MANAGERS_MEMO_MAX_ENTRIES)
 # The names of the table.* files of tables (but table.lock), keyed as
 # DATA_MANAGERS_MEMO, for tables_state; at most TABLE_FILES_MEMO_MAX_ENTRIES
 TABLE_FILES_MEMO: dict[tuple, tuple[str, ...]] = {}
-# The names of the files of uncounted_files (None: a data manager reads
-# another table), keyed as DATA_MANAGERS_MEMO; at most
-# TABLE_FILES_MEMO_MAX_ENTRIES
-UNCOUNTED_FILES_MEMO: dict[tuple, tuple[str, ...] | None] = {}
 
 if hasattr(os, "register_at_fork"):
     os.register_at_fork(after_in_child=DATA_MANAGERS_MEMO.reset_after_fork)
@@ -574,81 +550,6 @@ def _data_manager_file_names(file_names: Iterable[str], seqnr: int | None) -> li
         for name in file_names
         if name in (prefix, prefix + "i") or name.startswith(prefix + "_")
     )
-
-
-def uncounted_files(
-    table_path: str, lock: TableLockInfo, key: tuple | None = None
-) -> tuple | None:
-    """
-    The name, inode, size and modification time of the files of a table
-    whose writes its lock file (``lock``) may not show: the files of the
-    arrays that its data managers hold indirectly (``table.f<N>i``: casacore
-    counts no such array of a StandardStMan rewritten in place with its shape,
-    ``SSMIndColumn::putArrayV``), the files of its data managers whose flush
-    tells casacore nothing (any but _COUNTED_DATA_MANAGERS with files of its
-    own, e.g. DyscoStMan), and those that hold the files of all its data
-    managers with casacore's MultiFile storage (``table.mf``,
-    ``table.mfh5``). Of the data managers of the table in this state
-    (DATA_MANAGERS_MEMO, by its ``key`` there, ``_data_managers_key``, if the
-    caller took it; else of the table opened here, memoised) and of the files
-    that tables_state listed for it (TABLE_FILES_MEMO), else those on disk.
-    Each is opened, not stat'ed: on NFS, an open fetches the attributes that
-    a stat may take from the client's cache. None if one cannot be read, or
-    if one of the data managers reads another table (a forwarding column
-    engine, whose writes no file of this table shows).
-    """
-    if key is None:
-        key = _data_managers_key(table_path, lock)
-        if key is None:
-            return None
-    names = UNCOUNTED_FILES_MEMO.get(key, False)
-    if names is False:
-        dms = DATA_MANAGERS_MEMO.get(key)
-        if dms is None:
-            try:
-                with casatools_serialized(), open_table_ro(table_path) as table:
-                    dms = data_managers(table)
-            except Exception:
-                return None
-            DATA_MANAGERS_MEMO.put(key, dms)
-        file_names = TABLE_FILES_MEMO.get(key)
-        if file_names is None:
-            try:
-                file_names = os.listdir(table_path)
-            except OSError:
-                return None
-        names = tuple(
-            sorted(
-                {
-                    *filter(_UNCOUNTED_FILE.fullmatch, file_names),
-                    *(
-                        name
-                        for dm_type, _, seqnr, _ in dms
-                        if dm_type not in _COUNTED_DATA_MANAGERS
-                        for name in _data_manager_file_names(file_names, seqnr)
-                    ),
-                }
-            )
-        )
-        if any(dm_type.startswith("ForwardColumn") for dm_type, *_ in dms):
-            names = None
-        if len(UNCOUNTED_FILES_MEMO) >= TABLE_FILES_MEMO_MAX_ENTRIES:
-            UNCOUNTED_FILES_MEMO.clear()
-        UNCOUNTED_FILES_MEMO[key] = names
-    if names is None:
-        return None
-    files = []
-    for name in names:
-        try:
-            fd = os.open(table_file(table_path, name), os.O_RDONLY)
-            try:
-                stat = os.fstat(fd)
-            finally:
-                os.close(fd)
-        except OSError:
-            return None
-        files.append((name, stat.st_ino, stat.st_size, stat.st_mtime_ns))
-    return tuple(files)
 
 
 def _file_stats(table_path: str, names: list[str]) -> dict[str, list[int]]:

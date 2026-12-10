@@ -35,7 +35,6 @@ from xradio.measurement_set._utils._msv2.backend_arrays import (
     MSv2MainColumnArray,
     OnesArray,
     PartitionIndex,
-    partition_grouping,
 )
 from xradio.measurement_set._utils._msv2.backend_errors import StalePartitionsError
 from xradio.measurement_set._utils._msv2.backend_pointing import (
@@ -169,8 +168,7 @@ def open_partition(
     verify: RowCheck | None = None,
     lazy_pointing: bool = True,
     unreadable_columns: frozenset[str] = frozenset(),
-    keys_token: str | None = None,
-    partition_scheme: Sequence[str] = (),
+    open_token: str | None = None,
     pointing_cache_mode: str | None = None,
     main_table: tables.table | None = None,
 ) -> xr.DataTree | None:
@@ -214,13 +212,10 @@ def open_partition(
         MAIN columns built as the converter builds a partition whose read of
         them failed (left out; WEIGHT_SPECTRUM, SIGMA_SPECTRUM: WEIGHT, SIGMA
         used instead).
-    keys_token : str | None, optional
-        ``backend_arrays.keys_token`` of the MS, taken before the partitions
-        were computed (None: every read checks the partition against the MS).
-    partition_scheme : Sequence[str], optional
-        The partition scheme: with the mandatory partition keys, the keys
-        that select the partition's rows when a read checks them
-        (``backend_arrays.partition_grouping``).
+    open_token : str | None, optional
+        The open token of the tree (``backend_arrays.PartitionIndex``: the
+        reads of the tree share the MAIN handle kept for it; None: every read
+        opens MAIN).
     pointing_cache_mode : str | None, optional
         The ``partition_cache`` mode of the open, for the cell shapes of the
         POINTING table stored in the MS (``backend_pointing.open_pointing_index``;
@@ -283,13 +278,7 @@ def open_partition(
             return None
         if verify is not None:
             verify_partition_rows(verify, partition_info, built.main_rows, main_columns)
-        index = PartitionIndex.seed(
-            in_file,
-            built,
-            keys_token,
-            partition_grouping(partition_info, tuple(partition_scheme)),
-            tuple(partition_scheme),
-        )
+        index = PartitionIndex.seed(in_file, built, open_token)
         # (the node is made from the datasets of the build, not from its tree:
         # only the pointing_xds of _rebuilt_pointing needs the tree)
         datasets, deferred = dict(built.datasets), built.deferred
@@ -310,7 +299,7 @@ def open_partition(
             continue
         var = xds.variables[name]
         if spec.col is None:
-            array = OnesArray(var.shape, var.dtype, index)
+            array = OnesArray(var.shape, var.dtype)
         else:
             # A decreasing frequency axis is read in reverse (the arrays hand
             # out C-contiguous blocks of increasing frequency). Variables
@@ -343,9 +332,7 @@ def open_partition(
     if "/pointing_xds" in datasets:
         pointing_xds = datasets["/pointing_xds"]
         if pointing_specs:
-            pointing_xds = lazy_pointing_xds(
-                pointing_xds, pointing_specs, node_name, partition=index
-            )
+            pointing_xds = lazy_pointing_xds(pointing_xds, pointing_specs, node_name)
         elif pointing_context and pointing_xds.data_vars:
             # built here by the converter's code (a POINTING table the lazy
             # reads cannot describe: values not kept), or described from the
@@ -353,7 +340,12 @@ def open_partition(
             # POINTING rows, whose cells of other shapes the converter pads):
             # built again by the converter's code when read
             pointing_xds = _rebuilt_pointing(
-                in_file, built.ms_xdt, pointing_xds, pointing_context, node_name, index
+                in_file,
+                built.ms_xdt,
+                pointing_xds,
+                pointing_context,
+                node_name,
+                open_token,
             )
         _check_no_placeholder_left(pointing_xds)
         _set_preferred_chunks(pointing_xds)
@@ -370,13 +362,14 @@ def _rebuilt_pointing(
     pointing_xds: xr.Dataset,
     context: dict,
     node_name: str,
-    partition: PartitionIndex | None = None,
+    open_token: str | None = None,
 ) -> xr.Dataset:
     """The pointing_xds of a partition (built at open by the converter's
     code, or placeholders described from the cell shapes of its POINTING
     rows) with data variables that build it by the converter's code when
-    read (rebuilt_pointing_xds); as it is if the antennas of the build
-    cannot be told (kept eager; placeholders are then left, which
+    read (rebuilt_pointing_xds, shared by the variables of the tree of
+    ``open_token``); as it is if the antennas of the build cannot be told
+    (kept eager; placeholders are then left, which
     _check_no_placeholder_left reports).
 
     The antenna names, and the coordinates that the build is checked
@@ -405,7 +398,7 @@ def _rebuilt_pointing(
     )
     coords_token = pointing_coords_token(_with_inherited_coords(ms_xdt["pointing_xds"]))
     return rebuilt_pointing_xds(
-        pointing_xds, build, node_name, partition, coords_token=coords_token
+        pointing_xds, build, node_name, open_token, coords_token=coords_token
     )
 
 

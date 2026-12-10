@@ -48,20 +48,22 @@ indexed or computed: only the rows of the selected times and baselines, at most 
 (visibilities, flags and spectral weights in tiled storage, read with python-casacore or arcae: only the selected range
 of channels and range of polarizations). The channels of a spectral window of decreasing frequency go into increasing
 frequency (see :doc:`Conventions </conventions>`) as they are read: the values of a read, and the blocks of Dask chunks,
-are C-contiguous arrays, not reversed views (on which NumPy reductions are slower). With arcae, the reads of an MS share
-a MAIN table kept open in the process (of the 8 MSs used last, until it shows a change on disk, and at exit),
-so that the tiles a read loads serve the next reads: ``XRADIO_ARCAE_NINSTANCES`` instances (default 2) read in parallel,
+are C-contiguous arrays, not reversed views (on which NumPy reductions are slower). With arcae, the reads of an opened
+processing set share a MAIN table kept open in the process (one per opened processing set, also for the copies of it
+that later opens of the MS get from memory; at most 8, the least recently used closed; closed when a later open of the
+MS builds a new processing set while none of its reads is under way, its next read opening it again; and at exit), so
+that the tiles a read loads serve the next reads: ``XRADIO_ARCAE_NINSTANCES`` instances (default 2) read in parallel,
 each with a tile cache of ``XRADIO_ARCAE_CACHE_MIB`` MiB per storage manager (default 256, ``0`` for no bound) and a
 file descriptor per storage manager file (a read that cannot open it, for too many open files say, closes those that no
 read uses and reads with a table of its own). The open of the MS opens it while it builds the tree, so that the first
-read finds it open (unless that would close the MAIN of another MS, or leave the process fewer file descriptors than it
-takes). Where the tiles hold fewer channels than a cell and every polarization, a read of part of a band of tiles
-(chunks of channels across tiles, or of fewer polarizations) reads the band whole and keeps it until the reads of its
-other values took them (casacore keeps one tile for such reads, so each would read the band's tiles again); likewise, a
-read of some channels or polarizations of a weight that the converter repeats along frequency (from the ``WEIGHT`` or
-``SIGMA`` column) reads the cells of its times and baselines (at least as many rows as channels) for the reads of the
-other channels and polarizations. The bands kept hold at most ``XRADIO_MSV2_SHARED_BANDS_MIB`` MiB (default 256, ``0``
-keeps none), and the reads of a band that does not fit read their own values.
+read finds it open (unless that would close the MAIN of another MS or one that reads use, or leave the process fewer
+file descriptors than it takes). Where the tiles hold fewer channels than a cell and every polarization, a read of part
+of a band of tiles (chunks of channels across tiles, or of fewer polarizations) reads the band whole and keeps it until
+the reads of its other values took them (casacore keeps one tile for such reads, so each would read the band's tiles
+again); likewise, a read of some channels or polarizations of a weight that the converter repeats along frequency (from
+the ``WEIGHT`` or ``SIGMA`` column) reads the cells of its times and baselines (at least as many rows as channels) for
+the reads of the other channels and polarizations. The bands kept hold at most ``XRADIO_MSV2_SHARED_BANDS_MIB`` MiB
+(default 256, ``0`` keeps none), and the reads of a band that does not fit read their own values.
 Opening reads no value of their MAIN columns: a variable's dtype is that of its column's description, the type of the
 cell of the partition's first row that the converter reads (only a column of another value type than boolean, integer,
 float or complex has that cell read; the ``CORRECTED_DATA`` and ``MODEL_DATA`` of single-dish data give the type of
@@ -137,32 +139,26 @@ another process holds a lock on it).
 **A writable table handle in the same process.** Within one process, closing any handle of a table releases the locks
 that the process holds on it, also those of handles opened with another package (casacore's locks are POSIX record
 locks). Every open of an MS by xradio (the engine in every ``partition_cache`` mode, as the converter) and every read of
-its data opens and closes the tables of the MS (with arcae, opens and reads keep MAIN open, and close it when it
-changed or MAIN tables of 8 other MSs were used since), so it releases the write lock of a writable MAIN handle that the
-process holds, also one opened with ``lockoptions="permanent"``, without flushing the handle's changes: xradio does not
-see them, and the handle goes on writing as if it held the lock while another process can take it. So close writable
-handles of an MS before xradio opens or reads it; with arcae, one opened after that can lose its lock whenever xradio
-closes the MAIN it keeps.
+its data opens and closes the tables of the MS (with arcae, opens and reads keep MAIN open, and close it when a later
+open of the MS builds a new processing set or 8 other MAIN tables were used since), so it releases the write lock of a
+writable MAIN handle that the process holds, also one opened with ``lockoptions="permanent"``, without flushing the
+handle's changes: xradio does not see them, and the handle goes on writing as if it held the lock while another process
+can take it. So close writable handles of an MS before xradio opens or reads it; with arcae, one opened after that can
+lose its lock whenever xradio closes the MAIN it keeps.
 
 **When the MS changes.** The stored partitions are used only while a fingerprint of the tables they are computed from
 (the data managers and key columns of MAIN, and the FIELD, STATE and SOURCE tables, read from casacore's lock files) is
 unchanged and the ``HISTORY`` table has no rows newer than xradio's own. They are also checked against their MAIN rows
 when the MS is opened, and so are partitions computed while the MS may have changed (if they do not describe their rows
 because the MS changed meanwhile, the open is done again with the partitions computed). An MS that changes after it was
-opened is not followed: a lazy read returns the current values of the rows of its partition, or raises
-:py:class:`MSv2ChangedError`, and the MS must then be opened again. It raises if MAIN or POINTING has another number of
-rows, if the partition no longer has exactly the rows it had when the MS was opened (rows moved to or from another
-partition because their ``DATA_DESC_ID``, ``OBSERVATION_ID``, observing mode, ephemeris or a key of the
-``partition_scheme`` changed, in MAIN or in the ``FIELD``, ``STATE`` or ``SOURCE`` rows they refer to), or if the (time,
-baseline) grid of the partition, or the times, antennas and rows of its ``pointing_xds``, changed. To tell, a read first
-looks at casacore's lock files: while the key columns of MAIN (and their data managers) and the FIELD, STATE and SOURCE
-tables have not been written since the open, nothing more is read (reads under way at once may share a look, one that
-began after each of them started: the check of every read sees the writes flushed before it started). Otherwise the
-whole partition is checked against the MS as it is now (the key columns of every MAIN row are read), once per state of
-the MS in a process, and the rows a read reads are checked against the times and antennas of their cells (MAIN ``TIME``,
-``ANTENNA1``, ``ANTENNA2``; POINTING ``TIME``, ``ANTENNA_ID``), so the outcome does not depend on what the process kept
-in memory: values rewritten in place are read as they are now, as are rows moved within an unchanged grid. For reference
-and concatenated MSs (their lock files do not show the writes of the MSs they read), every read checks its partition so.
+opened is not followed: as with xarray-ms, the lazy reads never look at the MS on disk for changes (xradio reads no lock
+file for them, and checks no row against the partitions of the open). They read the rows of the partitions as the open
+found them, and values written since may or may not be read (with arcae, the reads keep MAIN open, and tiles in its
+caches). A read raises :py:class:`MSv2ChangedError` only if MAIN or POINTING has another number of rows than when the MS
+was opened, or if what it reads does not fit the opened processing set (the (time, baseline) grid of a partition whose
+index is made again in another process; the times, antennas or cells of a ``pointing_xds``). To read an MS that was
+written, open it again: the open looks at the MS on disk (and computes the partitions again if their inputs changed),
+and the reads of the processing set it returns open MAIN afresh.
 
 Writing MAIN from another process while the MS is being opened is not supported. As the converter, the engine reads
 the MS without casacore's read locks (``lockoptions="usernoread"``: it never waits for a writer, nor makes one wait), so

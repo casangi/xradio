@@ -123,8 +123,6 @@ def backend_locks(msname: str) -> list:
         CASATOOLS_LOCK,
         backend_arrays.INDEX_MEMO._lock,
         *backend_arrays.INDEX_MEMO._build_locks,
-        backend_arrays.CHECK_MEMO._lock,
-        *backend_arrays.CHECK_MEMO._check_locks,
         backend_arrays.TILE_CACHE_BOUNDS._lock,
         partition_cache.PARTITIONS_MEMO._lock,
         partition_cache.PARTITIONS_MEMO.build_lock(key),
@@ -201,8 +199,8 @@ def test_fork_child_reads_the_values(opened):
 def test_fork_while_other_threads_hold_the_locks(opened, ms_copy):
     """
     A child forked while another thread holds every lock of the backend (the
-    casatools lock, the index, check, partition and pointing memos and their
-    build locks, the tile cache bounds, the cache's write mutexes and
+    casatools lock, the index, partition and pointing memos and their build
+    locks, the tile cache bounds, the cache's write mutexes and
     notices, the sub-table cache state) opens a copy of the MS (storing its
     partitions) and reads every lazy variable, instead of deadlocking.
     """
@@ -235,11 +233,9 @@ def test_fork_child_reads_through_every_lock(ms_copy, monkeypatch):
     reads the lazy variables of trees the parent opened through the locks
     that only some reads take, instead of deadlocking: channel-sliced reads
     (TILE_CACHE_BOUNDS: a selection of a few channels of the "narrow_tiles"
-    MS, whose columns are in tiles of fewer channels), whole-partition
-    checks (CHECK_MEMO: MAIN's key columns written since the open, with the
-    same values) and pointing_xds variables built on read
-    (POINTING_BUILD_MEMO: a POINTING column the lazy reads cannot describe).
-    They give the values read in the parent.
+    MS, whose columns are in tiles of fewer channels) and pointing_xds
+    variables built on read (POINTING_BUILD_MEMO: a POINTING column the lazy
+    reads cannot describe). They give the values read in the parent.
     """
     from xradio._utils._casacore.backend import tables
 
@@ -249,8 +245,6 @@ def test_fork_child_reads_through_every_lock(ms_copy, monkeypatch):
         tb.putcol("OVER_THE_TOP", (np.arange(tb.nrows()) % 3).astype(np.int32))
     narrow_tree = xr.open_datatree(narrow, engine=ENGINE, chunks={}, **OPTIONS)
     rich_tree = xr.open_datatree(rich, engine=ENGINE, chunks={}, **OPTIONS)
-    with tables.table(narrow, readonly=False, ack=False) as main_tb:
-        main_tb.putcol("TIME", main_tb.getcol("TIME"))
     arrays = {
         name: var.isel(frequency=slice(4, 6)) if "frequency" in var.dims else var
         for name, var in lazy_variables(narrow_tree).items()
@@ -273,7 +267,7 @@ def test_fork_child_reads_through_every_lock(ms_copy, monkeypatch):
     expected = digests(compute(arrays, scheduler="synchronous"))
     # (the reads took these locks in the parent)
     assert {"DATA", "CORRECTED_DATA", "FLAG", "WEIGHT_SPECTRUM"} <= set(bounded_columns)
-    assert len(backend_arrays.CHECK_MEMO) and len(backend_pointing.POINTING_BUILD_MEMO)
+    assert len(backend_pointing.POINTING_BUILD_MEMO)
 
     def child():
         bounded_columns.clear()
@@ -353,8 +347,6 @@ def open_files():
 
 from xradio.measurement_set._utils._msv2 import backend_arrays
 
-# (MAIN kept open just after a write, as in the conftest)
-backend_arrays.KEPT_MAIN_RECENT_CHANGE_NS = 0
 with open(payload_path, "rb") as payload:
     subset = pickle.load(payload)
 seen = {"open_after_load": open_files(), "memo_after_load": len(backend_arrays.INDEX_MEMO)}

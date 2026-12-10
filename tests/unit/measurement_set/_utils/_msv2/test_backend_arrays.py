@@ -1,14 +1,17 @@
 """Tests of the lazy arrays of the MSv2 xarray backend (backend_arrays.py)."""
 
+import builtins
 import collections
 import contextlib
 import copy
 import os
 import pickle
-import re
 import shutil
+import subprocess
+import sys
 import threading
 import time
+import uuid
 
 import cloudpickle
 import dask
@@ -19,11 +22,6 @@ import xarray as xr
 from xradio._utils._casacore.backend import BACKEND, tables
 from xradio.measurement_set._utils._msv2 import backend_arrays, conversion, stream_write
 from xradio.measurement_set._utils._msv2._tables.read_rows import ColumnStorage
-from xradio.measurement_set._utils._msv2._tables.table_lock_file import (
-    read_table_lock,
-    tables_state_within,
-    uncounted_files,
-)
 from xradio.measurement_set._utils._msv2.backend_arrays import (
     INDEX_MEMO,
     MSv2BackendArray,
@@ -551,13 +549,8 @@ def lazy_and_reference(msname, idx=0, scheme=(), **kw):
     (read_deferred_variables), by name. The arrays know the channel tiling of
     their columns, as when the MS is opened.
     """
-    keys = backend_arrays.keys_token(os.path.abspath(msname))
-    partitions, _ = create_partitions_with_main_rows(msname, list(scheme))
-    grouping = backend_arrays.partition_grouping(partitions[idx], tuple(scheme))
     with built_partition(msname, idx, scheme, **kw) as built:
-        index = PartitionIndex.seed(
-            os.path.abspath(msname), built, keys, grouping, tuple(scheme)
-        )
+        index = PartitionIndex.seed(os.path.abspath(msname), built, uuid.uuid4().hex)
         xds = built.ms_xdt.to_dataset(inherit=False)
         lazy = {}
         for name, spec in built.deferred.items():
@@ -565,7 +558,7 @@ def lazy_and_reference(msname, idx=0, scheme=(), **kw):
                 continue
             var = xds.variables[name]
             if spec.col is None:
-                array = OnesArray(var.shape, index=index)
+                array = OnesArray(var.shape)
             else:
                 array = MSv2MainColumnArray.from_spec(
                     index,
@@ -980,11 +973,13 @@ def test_memo_key_of_a_partition_index_is_made_once(backend_ms, monkeypatch):
 
 
 def test_main_kept_open_between_reads(ms_copy, monkeypatch):
-    """With arcae, the reads of an MS share one MAIN handle (KEPT_MAIN) while
-    the lock file of MAIN shows no change: after a flushed write of a data
-    column, the next read opens MAIN again and reads the new values; a failed
-    read closes it; at most max_tables are kept (the least recently used
-    closed). Other backends open and close MAIN per read."""
+    """With arcae, the reads of a tree share one MAIN handle (KEPT_MAIN, by
+    the open token of the tree), which is never compared with the MS on
+    disk: a flushed write of a data column leaves it open for the reads of
+    the tree; the reads of another tree (another open token) keep a handle
+    of their own, which reads the new values, and leave the first one open;
+    a failed read closes its handle; at most max_tables are kept (the least
+    recently used closed). Other backends open and close MAIN per read."""
     msname, other = ms_copy("dense"), ms_copy("dense", name="other.ms")
     lazy, reference, _ = lazy_and_reference(msname, 0)
     kept = backend_arrays.KEPT_MAIN
@@ -1008,9 +1003,13 @@ def test_main_kept_open_between_reads(ms_copy, monkeypatch):
     assert len(opened) == 1 and len(kept) == 1
     with tables.table(msname, readonly=False, ack=False) as table:
         table.putcol("DATA", table.getcol("DATA") * 2)
-    doubled = reference["VISIBILITY"].values * 2
+    lazy["VISIBILITY"].values  # noqa: B018
+    assert len(opened) == 1 and not opened[0]._closed
+    lazy, reference, _ = lazy_and_reference(msname, 0)  # (a new open)
+    doubled = reference["VISIBILITY"].values
     assert_same_values(lazy["VISIBILITY"].values, doubled)
-    assert len(opened) == 2 and opened[0]._closed and not opened[1]._closed
+    assert len(opened) == 2 and len(kept) == 2
+    assert not opened[0]._closed and not opened[1]._closed
 
     def failing(*args, **kwargs):
         raise OSError("simulated read failure")
@@ -1019,104 +1018,68 @@ def test_main_kept_open_between_reads(ms_copy, monkeypatch):
         patch.setattr(backend_arrays, "read_grid", failing)
         with pytest.raises(MSv2ReadError, match="simulated"):
             lazy["VISIBILITY"].values  # noqa: B018
-    assert opened[1]._closed and len(kept) == 0
+    assert opened[1]._closed and not opened[0]._closed and len(kept) == 1
     assert_same_values(lazy["VISIBILITY"].values, doubled)
+    assert len(opened) == 3 and len(kept) == 2
     monkeypatch.setattr(kept, "max_tables", 1)
     lazy_other, _, _ = lazy_and_reference(other, 0)
     lazy_other["VISIBILITY"].values  # noqa: B018
-    assert len(opened) == 4 and opened[2]._closed and len(kept) == 1
+    assert len(opened) == 4 and opened[0]._closed and opened[2]._closed
+    assert len(kept) == 1
 
 
-@pytest.mark.parametrize(
-    "column, name, change",
-    [
-        ("FLAG", "FLAG", np.logical_not),
-        ("MODEL_DATA", "VISIBILITY_MODEL", lambda values: 2 * values),
-    ],
-)
-def test_kept_main_renewed_when_an_uncounted_write_changes_it(
-    ms_copy, monkeypatch, column, name, change
-):
-    """casacore counts in the lock file of MAIN neither an array held
-    indirectly by a StandardStMan, rewritten in place (FLAG of "dense", in
-    table.f1i), nor a write of a DyscoStMan (MODEL_DATA, added in one): with
-    arcae, the next read sees it all the same, with MAIN opened again (the
-    state of MAIN that KEPT_MAIN compares has their files, uncounted_files);
-    while one changed less than KEPT_MAIN_RECENT_CHANGE_NS ago, the reads
-    open MAIN themselves, and see a write that leaves them as they were (as
-    one within the resolution of file times may)."""
-    msname = ms_copy("dense", "dysco")
-    lazy, reference, _ = lazy_and_reference(msname, 0)
+@pytest.mark.skipif(BACKEND != "arcae", reason="MAIN is kept with arcae")
+def test_trees_of_one_ms_keep_a_main_each(ms_copy, monkeypatch):
+    """With arcae, the trees of one MS (other open tokens: other opens) keep
+    a MAIN handle each, so that their reads, at once or in turn, never close
+    the handle of another tree: each tree's reads open MAIN once. An open of
+    the MS closes the handles of the earlier trees that no read uses (the
+    next read of such a tree opens one again), not one that reads use."""
+    msname = ms_copy("dense")
+    path = os.path.abspath(msname)
+    first, reference, _ = lazy_and_reference(msname, 0)
+    second, _, _ = lazy_and_reference(msname, 0)
+    token, other = (
+        _lazy_array(lazy["VISIBILITY"], (MSv2MainColumnArray,)).index.open_token
+        for lazy in (first, second)
+    )
+    assert token != other
+    kept = backend_arrays.KEPT_MAIN
     opened = []
     open_kept_main = backend_arrays._open_kept_main
 
-    def spy(path):
-        opened.append(open_kept_main(path))
+    def spy(ms_path):
+        opened.append(open_kept_main(ms_path))
         return opened[-1]
 
     monkeypatch.setattr(backend_arrays, "_open_kept_main", spy)
-    values = reference[name].values
-    assert_same_values(lazy[name].values, values)
-    lock = read_table_lock(msname)
-    _update_main(msname, column, change)
-    assert read_table_lock(msname) == lock
-    changed = lazy_and_reference(msname, 0)[1][name].values
-    assert not np.array_equal(changed, values)
-    # (the last time first: a DyscoStMan keeps the rows it read last)
-    assert_same_values(lazy[name].isel(time=-1).values, changed[-1])
-    assert_same_values(lazy[name].values, changed)
-    if BACKEND == "arcae":
-        assert len(opened) == 2 and opened[0]._closed and not opened[1]._closed
-    monkeypatch.setattr(backend_arrays, "KEPT_MAIN_RECENT_CHANGE_NS", 3600 * 10**9)
-    files = uncounted_files(msname, read_table_lock(msname))
-    _update_main(msname, column, change)
-    for file_name, _, _, mtime in files:
-        path = os.path.join(msname, file_name)
-        os.utime(path, ns=(os.stat(path).st_atime_ns, mtime))
-    assert uncounted_files(msname, read_table_lock(msname)) == files
-    assert_same_values(lazy[name].values, lazy_and_reference(msname, 0)[1][name].values)
-    assert backend_arrays._main_state(msname) is None
-    assert len(opened) == (2 if BACKEND == "arcae" else 0)
-
-
-def test_main_not_kept_when_its_columns_are_read_from_another_table(
-    ms_copy, monkeypatch, tmp_path
-):
-    """python-casacore's msconcat makes a MAIN whose columns are read from a
-    concatenation of its parts (ForwardColumnEngine; the concatenation has no
-    lock file): no write of a part shows in its lock file or files, so it is
-    not kept (uncounted_files: None) and every read opens it, seeing the
-    writes of the parts."""
-    msutil = pytest.importorskip(
-        "casacore.tables.msutil", reason="msconcat is python-casacore's"
-    )
-    part = ms_copy("dense", name="part.ms")
-    concat = str(tmp_path / "concat.ms")
-    msutil.msconcat([part], concat, concatTime=False)
-    lazy, reference, _ = lazy_and_reference(concat, 0)
-    opened = []
-    open_kept_main = backend_arrays._open_kept_main
-
-    def spy(path):
-        opened.append(path)
-        return open_kept_main(path)
-
-    monkeypatch.setattr(backend_arrays, "_open_kept_main", spy)
-    values = reference["VISIBILITY"].values
-    assert_same_values(lazy["VISIBILITY"].values, values)
-    _update_main(part, "DATA", lambda data: 2 * data)
-    doubled = lazy_and_reference(concat, 0)[1]["VISIBILITY"].values
-    assert not np.array_equal(doubled, values)
-    assert_same_values(lazy["VISIBILITY"].values, doubled)
-    assert opened == [] and backend_arrays._main_state(concat) is None
+    expected = reference["VISIBILITY"].values
+    assert_same_values(first["VISIBILITY"].values, expected)
+    assert len(opened) == 1
+    with kept.table(path, token) as (table, used):  # (a read of the first tree)
+        assert table is opened[0] and used == token
+        assert_same_values(second["VISIBILITY"].values, expected)
+        assert len(opened) == 2 and len(kept) == 2
+        with kept.opened_ahead(path, "the token of a third tree"):
+            pass
+        assert len(opened) == 3 and len(kept) == 2
+        assert not opened[0]._closed and opened[1]._closed
+        assert_same_values(first["VISIBILITY"].values, expected)
+    for _ in range(2):
+        for lazy in (second, first):
+            assert_same_values(lazy["VISIBILITY"].values, expected)
+    assert len(opened) == 4 and len(kept) == 3
+    assert not any(table._closed for table in (opened[0], opened[2], opened[3]))
 
 
 def test_main_opened_ahead_by_the_open(ms_copy, monkeypatch):
-    """With arcae, the open of an MS opens its MAIN for the reads (KEPT_MAIN)
-    while it builds the tree, and waits for it; the reads use it while the
-    lock file of MAIN shows no change. An open that raises closes the MAIN
-    it opened, not one kept before; if MAIN cannot be opened then, the reads
-    open it. Other backends open nothing ahead."""
+    """With arcae, the open of an MS opens its MAIN for the reads of the tree
+    (KEPT_MAIN, by its open token) while it builds the tree, and waits for
+    it; the reads of the tree use it, also after a write of the MS (never
+    looked for). A new open of the MS opens MAIN again, for its own tree
+    (the handle of the earlier tree is closed); one that raises closes the
+    MAIN it opened. If MAIN cannot be opened then, the reads open it. Other
+    backends open nothing ahead."""
     from xradio.measurement_set._utils._msv2 import backend_open
 
     msname = ms_copy("dense")
@@ -1137,11 +1100,14 @@ def test_main_opened_ahead_by_the_open(ms_copy, monkeypatch):
         return
     assert len(opened) == 1 and len(kept) == 1 and not opened[0]._closed
     vis = tree["dense_shared_0"].VISIBILITY.values
-    assert len(opened) == 1
     with tables.table(msname, readonly=False, ack=False) as table:
         table.putcol("DATA", table.getcol("DATA") * 2)
-    assert_same_values(tree["dense_shared_0"].VISIBILITY.values, vis * 2)
+    tree["dense_shared_0"].VISIBILITY.values  # noqa: B018
+    assert len(opened) == 1
+    tree = xr.open_datatree(msname, engine="xradio_msv2", cache=False)
     assert len(opened) == 2 and opened[0]._closed and not opened[1]._closed
+    assert_same_values(tree["dense_shared_0"].VISIBILITY.values, vis * 2)
+    assert len(opened) == 2
 
     def failing(*args, **kwargs):
         raise ValueError("simulated open failure")
@@ -1150,11 +1116,8 @@ def test_main_opened_ahead_by_the_open(ms_copy, monkeypatch):
         patch.setattr(backend_open, "open_partition", failing)
         with pytest.raises(RuntimeError, match="simulated open failure"):
             xr.open_datatree(msname, engine="xradio_msv2", on_partition_error="raise")
-        assert len(opened) == 2 and not opened[1]._closed
-        kept.close_all()
-        with pytest.raises(RuntimeError, match="simulated open failure"):
-            xr.open_datatree(msname, engine="xradio_msv2", on_partition_error="raise")
-    assert len(opened) == 3 and opened[2]._closed and len(kept) == 0
+    assert len(opened) == 3 and opened[1]._closed and opened[2]._closed
+    assert len(kept) == 0
 
     def failing_once(path):
         monkeypatch.setattr(backend_arrays, "_open_kept_main", spy)
@@ -1178,11 +1141,11 @@ def test_main_opened_ahead_only_with_room(ms_copy, monkeypatch):
     monkeypatch.setattr(kept, "max_tables", 1)
     first, second = ms_copy("dense"), ms_copy("dense", name="second.ms")
     xr.open_datatree(first, engine="xradio_msv2", cache=False)
-    assert [os.path.basename(path) for path in kept._entries] == ["dense_shared.ms"]
+    assert [os.path.basename(path) for path, _ in kept._entries] == ["dense_shared.ms"]
     tree = xr.open_datatree(second, engine="xradio_msv2", cache=False)
-    assert [os.path.basename(path) for path in kept._entries] == ["dense_shared.ms"]
+    assert [os.path.basename(path) for path, _ in kept._entries] == ["dense_shared.ms"]
     vis = tree["second_0"].VISIBILITY.values
-    assert [os.path.basename(path) for path in kept._entries] == ["second.ms"]
+    assert [os.path.basename(path) for path, _ in kept._entries] == ["second.ms"]
     kept.close_all()
     start = threading.Thread.start
 
@@ -2412,12 +2375,6 @@ def test_open_msv2_arrays_read_channel_slices(backend_ms):
     assert seen == {16, 24}
 
 
-# The layouts of the ms_copy fixture (conftest.MS_COPY_LAYOUTS): MAIN's key
-# columns in one StandardStMan shared with other columns, or in a data manager
-# each
-LAYOUTS = ("shared", "per_column")
-
-
 def _update_main(msname, column, change):
     from xradio._utils._casacore.backend import tables
 
@@ -2435,7 +2392,6 @@ def _row(index, value):
     return change
 
 
-@pytest.mark.parametrize("layout", LAYOUTS)
 @pytest.mark.parametrize("memo", ["index of the open", "rebuilt"])
 @pytest.mark.parametrize(
     "column, change, outcome",
@@ -2447,45 +2403,40 @@ def _row(index, value):
         ("DATA", lambda v: v * 2, None),
     ],
 )
-def test_keys_rewritten_after_the_open(ms_copy, layout, memo, column, change, outcome):
+def test_keys_rewritten_after_the_open(ms_copy, memo, column, change, outcome):
     """TIME, ANTENNA1 or ANTENNA2 rewritten in place after the open (the same
-    number of rows): with the index of the open in the memo or rebuilt (as in
-    another process), a read gives the same outcome: MSv2ChangedError if the
+    number of rows): with the index of the open in the memo, the reads never
+    look at the MS on disk: the values are placed by the keys of the open.
+    With the index rebuilt (as in another process), MSv2ChangedError if the
     partition's (time, baseline) grid changed, else the values placed by the
-    current keys (those of an open of the changed MS). With the key columns
-    in one data manager shared with other columns, or in a data manager each
-    (as CASA split outputs: a write of one key column changes only its own
-    data manager)."""
-    msname = ms_copy("dense", layout)
-    lazy, _, _ = lazy_and_reference(msname, 0)
+    current keys (those of an open of the changed MS). DATA rewritten before
+    the first read: its values now."""
+    msname = ms_copy("dense")
+    lazy, opened, _ = lazy_and_reference(msname, 0)
     _update_main(msname, column, change)
-    if memo == "rebuilt":
+    rebuilt = memo == "rebuilt"
+    if rebuilt:
         backend_arrays.clear_index_memo()
     rebuilds = INDEX_MEMO.stats["rebuilds"]
-    if outcome is not None:
+    if outcome is not None and rebuilt:
         for name in ("VISIBILITY", "FLAG"):
             with pytest.raises(MSv2ChangedError, match=outcome):
                 lazy[name].values  # noqa: B018
         return
     values = {name: lazy[name].values for name in ("VISIBILITY", "FLAG", "UVW")}
-    rebuilds = INDEX_MEMO.stats["rebuilds"] - rebuilds
-    _, reference, _ = lazy_and_reference(msname, 0)  # (an open of the changed MS)
+    assert INDEX_MEMO.stats["rebuilds"] - rebuilds == rebuilt
+    expected = opened
+    if rebuilt or column == "DATA":
+        _, expected, _ = lazy_and_reference(msname, 0)  # (an open of the changed MS)
     for name, got in values.items():
-        assert_same_values(got, reference[name].values, f"{name} {column}")
-    if column == "DATA":
-        assert rebuilds == (1 if memo == "rebuilt" else 0)
-    else:
-        # the check of the partition (its keys were written) made the index
-        # again, once; with an empty memo the read had made it first
-        assert rebuilds == (2 if memo == "rebuilt" else 1)
+        assert_same_values(got, expected[name].values, f"{name} {column}")
 
 
-@pytest.mark.parametrize("memo", ["index of the open", "rebuilt"])
-def test_grid_changed_outside_the_selection(ms_copy, memo):
+def test_grid_changed_outside_the_selection(ms_copy):
     """The TIME of one row rewritten to a time its partition did not have
-    (its grid has one more time now): a read of other times, which reads
-    none of its rows, raises MSv2ChangedError too (the partition is checked
-    whole), with the index of the open in the memo or rebuilt."""
+    (its grid has one more time now): with the index rebuilt (as in another
+    process), a read of other times, which reads none of its rows, raises
+    MSv2ChangedError too (the rebuilt index is checked whole)."""
     msname = ms_copy("dense")
     lazy, _, _ = lazy_and_reference(msname, 0)
 
@@ -2494,61 +2445,10 @@ def test_grid_changed_outside_the_selection(ms_copy, memo):
         return values
 
     _update_main(msname, "TIME", change)
-    if memo == "rebuilt":
-        backend_arrays.clear_index_memo()
+    backend_arrays.clear_index_memo()
     for name in ("VISIBILITY", "UVW"):
         with pytest.raises(MSv2ChangedError, match=r"grid of \(31, 10\)"):
             lazy[name].isel(time=slice(5, 8)).values  # noqa: B018
-
-
-@pytest.mark.parametrize("layout", LAYOUTS)
-def test_rows_are_checked_only_after_writes(ms_copy, layout, monkeypatch):
-    """The keys of the rows read are checked one by one only when the data
-    managers of MAIN's key columns (ROW_KEY_COLUMNS) were written since the
-    open (keys_token, from the lock file), or while a handle of this process
-    has MAIN open for writing (its writes are seen before they are flushed).
-    With a data manager per key column, a write of another column (FLAG_ROW)
-    is no write of them, and a write of any one key column is."""
-    from xradio._utils._casacore.backend import tables
-
-    msname = ms_copy("dense", layout)
-    lazy, reference, index = lazy_and_reference(msname, 0)
-    assert index.keys_token is not None
-    checks = []
-    rows_moved = PartitionIndex.rows_moved
-
-    def spy(self, *args):
-        checks.append(args[1].size)
-        return rows_moved(self, *args)
-
-    monkeypatch.setattr(PartitionIndex, "rows_moved", spy)
-    assert_same_values(lazy["FLAG"].values, reference["FLAG"].values)
-    assert checks == []
-    writer = tables.table(msname, readonly=False, ack=False)
-    try:
-        assert_same_values(lazy["FLAG"].values, reference["FLAG"].values)
-        # (arcae handles share no table object)
-        assert checks == ([] if BACKEND == "arcae" else [300])
-    finally:
-        writer.close()
-    checks.clear()
-    # (shared: the SSM of the key columns; per_column: a data manager of its own)
-    _update_main(msname, "FLAG_ROW", lambda v: v)
-    assert_same_values(lazy["FLAG"].values, reference["FLAG"].values)
-    assert checks == ([300] if layout == "shared" else [])
-    # (a grid key rewritten, a key that does not group rows changed)
-    for column, change in (("ANTENNA2", lambda v: v), ("SCAN_NUMBER", _row(0, 2))):
-        lazy, reference, index = lazy_and_reference(msname, 0)
-        checks.clear()
-        _update_main(msname, column, change)
-        assert_same_values(lazy["FLAG"].values, reference["FLAG"].values)
-        assert checks == [300], column
-    # without a token (lock file not readable): always checked
-    checks.clear()
-    lazy, reference, index = lazy_and_reference(msname, 0)
-    index.keys_token = None
-    assert_same_values(lazy["UVW"].values, reference["UVW"].values)
-    assert checks == [300]
 
 
 def test_keys_token_is_memoised_by_the_state_of_the_tables(ms_copy, monkeypatch):
@@ -2588,241 +2488,38 @@ def test_keys_token_is_memoised_by_the_state_of_the_tables(ms_copy, monkeypatch)
     assert backend_arrays.keys_token(msname) == touched and len(computed) == 5
 
 
-def test_keys_token_of_a_state_the_tables_are_no_longer_in(ms_copy):
+def test_keys_token_of_a_state_the_tables_are_no_longer_in(ms_copy, monkeypatch):
     """keys_token gives and memoises a token only for a state that the tables
-    are still in once its fingerprint is taken: asked for the state of a look
-    from before a write of a key column, it gives None and memoises nothing,
-    as the fingerprint is that of the MS after the write."""
+    are still in once its fingerprint is taken: with a write of a key column
+    between its state and its fingerprint, it gives None and memoises
+    nothing, as the fingerprint is that of the MS after the write."""
     msname = os.path.abspath(ms_copy("dense"))
+    followed_ms_fingerprint = backend_arrays.followed_ms_fingerprint
+
+    def written_first(*args, **kwargs):
+        _update_main(msname, "DATA_DESC_ID", lambda values: values)
+        return followed_ms_fingerprint(*args, **kwargs)
+
     before = backend_arrays.keys_state(msname)
-    _update_main(msname, "DATA_DESC_ID", lambda values: values)
-    assert backend_arrays.keys_token(msname, state=before) is None
+    with monkeypatch.context() as patch:
+        patch.setattr(backend_arrays, "followed_ms_fingerprint", written_first)
+        assert backend_arrays.keys_token(msname) is None
     assert (msname, before) not in backend_arrays.KEYS_TOKEN_MEMO
     now = backend_arrays.keys_state(msname)
-    token = backend_arrays.keys_token(msname, state=now)
+    assert now != before
+    token = backend_arrays.keys_token(msname)
     assert token is not None and backend_arrays.KEYS_TOKEN_MEMO[msname, now] == token
 
 
-def test_reads_share_looks_at_the_ms_that_began_after_they_started(
-    ms_copy, monkeypatch
-):
-    """A read takes the latest look at the MS on disk (DISK_STATES) if it
-    began after the read started, else a new one, which the reads that
-    started before it began and wait for it take too. The state of MAIN for
-    KEPT_MAIN (arcae) has the lock data that keys_state read. A look that
-    raises is not kept: its error reaches the read that took it, and the
-    next read takes a look of its own. At most DISK_STATES_MAX_ENTRIES MSs."""
-    msname = os.path.abspath(ms_copy("dense"))
-    disk_states = backend_arrays._DiskStates()
-    looks = []
-    keys_state = backend_arrays.keys_state
-    looking, release = threading.Event(), threading.Event()
-
-    def spy(path, *args):
-        looks.append(path)
-        if len(looks) == 2:  # (lasts until released)
-            looking.set()
-            assert release.wait(10)
-        return keys_state(path, *args)
-
-    monkeypatch.setattr(backend_arrays, "keys_state", spy)
-    lock_reads = []
-    read_lock = backend_arrays.read_table_lock
-    monkeypatch.setattr(
-        backend_arrays,
-        "read_table_lock",
-        lambda *args: lock_reads.append(args) or read_lock(*args),
-    )
-    started = time.monotonic_ns()
-    main, keys = disk_states.get(msname, started)
-    assert lock_reads == []  # (MAIN's lock file is read by keys_state alone)
-    # (with arcae, the look memoised MAIN's data managers, uncounted_files: the
-    # looks since have the files of its key columns' data managers only)
-    now = (main, keys_state(msname))
-    assert tables_state_within(now[1], keys)
-    assert main is None if BACKEND != "arcae" else main[2] is keys[0][0]
-    assert disk_states.get(msname, started) == (main, keys) and len(looks) == 1
-    before = time.monotonic_ns()
-    got = []
-    taker = threading.Thread(
-        target=lambda: got.append(disk_states.get(msname, time.monotonic_ns()))
-    )
-    taker.start()
-    assert looking.wait(10)
-    waiter = threading.Thread(
-        target=lambda: got.append(disk_states.get(msname, before))
-    )
-    waiter.start()
-    release.set()
-    taker.join()
-    waiter.join()
-    assert got == [now] * 2 and len(looks) == 2
-    assert disk_states.get(msname, time.monotonic_ns()) == now
-    assert len(looks) == 3
-
-    def failing(path, *args):
-        looks.append(path)
-        raise OSError("simulated")
-
-    monkeypatch.setattr(backend_arrays, "keys_state", failing)
-    started = time.monotonic_ns()
-    for _ in range(2):
-        with pytest.raises(OSError, match="simulated"):
-            disk_states.get(msname, started)
-    assert len(looks) == 5
-    monkeypatch.setattr(backend_arrays, "keys_state", keys_state)
-    monkeypatch.setattr(backend_arrays, "DISK_STATES_MAX_ENTRIES", 1)
-    disk_states.get(os.path.abspath(ms_copy("dense", name="other.ms")), started)
-    assert len(disk_states) == 1
-
-
-def test_a_read_that_starts_during_a_look_takes_a_new_one(ms_copy, monkeypatch):
-    """A look is stamped when it begins, before it reads the lock files: a
-    read that starts while a look is under way (after it read MAIN's lock
-    file, and a write was flushed) does not take that look but a new one,
-    which sees the write."""
-    msname = os.path.abspath(ms_copy("dense"))
-    disk_states = backend_arrays._DiskStates()
-    keys_state = backend_arrays.keys_state
-    looked, release = threading.Event(), threading.Event()
-    looks = []
-
-    def spy(path, *args):
-        state = keys_state(path, *args)  # (the lock files are read)
-        looks.append(state)
-        if len(looks) == 1:  # (the look lasts until released)
-            looked.set()
-            assert release.wait(10)
-        return state
-
-    monkeypatch.setattr(backend_arrays, "keys_state", spy)
-    taker = threading.Thread(
-        target=lambda: disk_states.get(msname, time.monotonic_ns())
-    )
-    taker.start()
-    assert looked.wait(10)
-    _update_main(msname, "FLAG_ROW", lambda v: v)
-    counter = read_table_lock(msname).modify_counter
-    started = time.monotonic_ns()  # (after the write was flushed)
-    got = []
-    reader = threading.Thread(
-        target=lambda: got.append(disk_states.get(msname, started))
-    )
-    reader.start()
-    release.set()
-    taker.join()
-    reader.join()
-    assert looks[0][0][0].modify_counter < counter  # (read before the write)
-    assert len(looks) == 2 and got[0][1][0][0].modify_counter >= counter
-
-
-def test_a_look_at_one_ms_does_not_hold_up_the_reads_of_another(ms_copy, monkeypatch):
-    """While a look at one MS lasts (on a slow or hung file system, say), a
-    read of another MS takes a look of its own and goes on."""
-    a = os.path.abspath(ms_copy("dense", name="a.ms"))
-    b = os.path.abspath(ms_copy("dense", name="b.ms"))
-    disk_states = backend_arrays._DiskStates()
-    keys_state = backend_arrays.keys_state
-    looking, release = threading.Event(), threading.Event()
-
-    def spy(path, *args):
-        if path == a:  # (the look at A lasts until released)
-            looking.set()
-            assert release.wait(10)
-        return keys_state(path, *args)
-
-    monkeypatch.setattr(backend_arrays, "keys_state", spy)
-    taker = threading.Thread(target=disk_states.get, args=(a, time.monotonic_ns()))
-    taker.start()
-    got = []
-    reader = threading.Thread(
-        target=lambda: got.append(disk_states.get(b, time.monotonic_ns()))
-    )
-    try:
-        assert looking.wait(10)
-        reader.start()
-        reader.join(5)
-        assert got and tables_state_within(keys_state(b), got[0][1])
-    finally:
-        release.set()
-        taker.join()
-    reader.join()
-
-
-def test_looks_see_every_write_flushed_before_their_reads_started(ms_copy):
-    """Reads in several threads, which share their looks at the MS on disk
-    (DISK_STATES), each see every write of MAIN flushed before they
-    started: the modify counter of MAIN's lock file in the state a read
-    takes is at least that of the last write flushed before it started."""
-    msname = os.path.abspath(ms_copy("dense"))
-    flushed, seen, errors = [], [], []
-    stop = threading.Event()
-
-    def read():
-        try:
-            while not stop.is_set():
-                started = time.monotonic_ns()
-                _, keys = backend_arrays.DISK_STATES.get(msname, started)
-                seen.append((started, keys[0][0].modify_counter))
-        except Exception as exc:  # (reported below)
-            errors.append(exc)
-
-    readers = [threading.Thread(target=read) for _ in range(4)]
-    for reader in readers:
-        reader.start()
-    try:
-        for _ in range(10):
-            _update_main(msname, "FLAG_ROW", lambda v: v)
-            flushed.append(
-                (time.monotonic_ns(), read_table_lock(msname).modify_counter)
-            )
-            # (at least 4 reads started after it: one per reader may have
-            # started before)
-            done, deadline = len(seen) + 8, time.monotonic() + 30
-            while len(seen) < done and time.monotonic() < deadline:
-                if not any(reader.is_alive() for reader in readers):
-                    break
-                time.sleep(0.001)
-    finally:
-        stop.set()
-        for reader in readers:
-            reader.join()
-    assert errors == []
-    counters = [counter for _, counter in flushed]
-    assert counters == sorted(set(counters))  # (every write changes it)
-    after = 0
-    for started, counter in seen:
-        before = [counter for flush, counter in flushed if flush < started]
-        if before:
-            assert counter >= before[-1]
-            after += 1
-    assert after >= 40
-
-
-@pytest.mark.skipif(not hasattr(os, "fork"), reason="needs os.fork")
-@pytest.mark.filterwarnings("ignore:This process .* is multi-threaded")
-def test_disk_states_are_reset_in_a_fork_child(ms_copy):
-    """A fork child starts with no look at an MS and locks it can take, also
-    when a thread of the parent held them at the fork."""
-    disk_states = backend_arrays.DISK_STATES
-    msname = os.path.abspath(ms_copy("dense"))
-    disk_states.get(msname, time.monotonic_ns())
-    with disk_states._lock, disk_states._look_locks[msname]:
-        pid = os.fork()
-        if pid == 0:  # child
-            ok = len(disk_states) == 0 and disk_states._lock.acquire(timeout=5)
-            os._exit(0 if ok and not disk_states._look_locks else 1)
-    assert _exit_code(pid) == 0
-    assert len(disk_states) >= 1  # the parent keeps its looks
-
-
 def test_a_read_of_a_removed_ms_raises_the_error_of_opening_it(ms_copy):
-    """A read of an MS removed since a read took a look at it (DISK_STATES:
-    no table found) raises the error of opening its MAIN table."""
+    """A read of an MS removed since the open that opens MAIN (every read
+    with python-casacore; with arcae, once the MAIN kept open for the tree
+    is closed) raises the error of opening its MAIN table."""
     msname = ms_copy("dense")
     lazy, _, _ = lazy_and_reference(msname, 0)
     lazy["VISIBILITY"].isel(time=slice(0, 2)).values  # noqa: B018
     shutil.rmtree(msname)
+    backend_arrays.KEPT_MAIN.close_all()
     with pytest.raises(MSv2ReadError) as raised:
         lazy["VISIBILITY"].isel(time=slice(0, 2)).values  # noqa: B018
     with pytest.raises(Exception) as opening:
@@ -2830,218 +2527,234 @@ def test_a_read_of_a_removed_ms_raises_the_error_of_opening_it(ms_copy):
     assert type(raised.value.__cause__) is type(opening.value)
 
 
-def _partition_of(msname, scheme, **keys):
-    """The index of the partition whose description has these values."""
-    partitions, _ = create_partitions_with_main_rows(msname, list(scheme))
-    (idx,) = (
-        idx
-        for idx, info in enumerate(partitions)
-        if all(info[key] == [value] for key, value in keys.items())
-    )
-    return idx
+# --- reads never look at the MS on disk (as xarray-ms) --------------------------
+
+# The functions of xradio that read lock files or look at the MS on disk for
+# changes (states and fingerprints of its tables): the open calls them, the
+# reads of the tree it opened none
+LOOKS_AT_THE_MS = (
+    "read_table_lock",
+    "_read_table_lock",
+    "parse_sync_data",
+    "tables_state",
+    "tables_state_within",
+    "ms_tables_state",
+    "table_nrows",
+    "data_manager_files",
+    "table_fingerprint",
+    "followed_table_fingerprint",
+    "ms_fingerprint",
+    "followed_ms_fingerprint",
+    "history_nrows",
+    "write_locked_here",
+    "resync_unless_write_locked",
+    "keys_state",
+    "keys_token",
+)
 
 
-def _update_subtable(subtable, column, row, value):
-    def change(msname):
-        from xradio._utils._casacore.backend import tables
+@contextlib.contextmanager
+def no_looks_at_the_ms(monkeypatch):
+    """Inside: the functions LOOKS_AT_THE_MS, wherever an xradio module has
+    them, and Python's opens of a ``table.lock`` file raise, and record their
+    calls in the list yielded."""
+    calls = []
 
-        with tables.table(
-            os.path.join(msname, subtable), readonly=False, ack=False
-        ) as table:
-            table.putcell(column, row, value)
-
-    return change
-
-
-def _update_rows(column, value):
-    def change(msname):
-        _update_main(msname, column, _row(slice(0, 10), value))
-
-    return change
-
-
-def _remove_field_ephemeris_id(msname):
-    from xradio._utils._casacore.backend import tables
-
-    with tables.table(os.path.join(msname, "FIELD"), readonly=False, ack=False) as t:
-        t.removecols(["EPHEMERIS_ID"])
-
-
-CAL, TARGET = "CALIBRATE_PHASE#ON_SOURCE", "OBSERVE_TARGET#ON_SOURCE"
-# (variant, scheme, the partition that loses rows, the one that gains them,
-# the change, what the first one's reads say, a partition it does not touch):
-# rows 0-9 are time 0 of DDI 0; in "rich" they are field 0 (source 0), scan
-# 1, state 0 (CAL; state 1 is TARGET)
-MOVED_CASES = {
-    "DATA_DESC_ID": (
-        "dense",
-        [],
-        {"DATA_DESC_ID": 0},
-        {"DATA_DESC_ID": 2},
-        _update_rows("DATA_DESC_ID", 2),
-        "has the DATA_DESC_ID 2, 0 when it was opened: it is in another partition",
-        {"DATA_DESC_ID": 1},
-    ),
-    "FIELD_ID, scheme FIELD_ID": (
-        "rich",
-        ["FIELD_ID"],
-        {"DATA_DESC_ID": 0, "FIELD_ID": 0, "OBS_MODE": CAL},
-        {"DATA_DESC_ID": 0, "FIELD_ID": 1, "OBS_MODE": CAL},
-        _update_rows("FIELD_ID", 1),
-        "has the FIELD_ID 1, 0 when it was opened: it is in another partition",
-        {"DATA_DESC_ID": 3, "FIELD_ID": 0, "OBS_MODE": CAL},
-    ),
-    "STATE_ID to another OBS_MODE": (
-        "rich",
-        [],
-        {"DATA_DESC_ID": 0, "OBS_MODE": CAL},
-        {"DATA_DESC_ID": 0, "OBS_MODE": TARGET},
-        _update_rows("STATE_ID", 1),
-        f"has the OBS_MODE '{TARGET}', '{CAL}' when it was opened",
-        {"DATA_DESC_ID": 3, "OBS_MODE": TARGET},
-    ),
-    # (FIELD, STATE and SOURCE changed after the open: the rows of the
-    # partition are those with its keys as create_partitions derives them)
-    "STATE OBS_MODE": (
-        "rich",
-        [],
-        {"DATA_DESC_ID": 0, "OBS_MODE": CAL},
-        {"DATA_DESC_ID": 0, "OBS_MODE": TARGET},
-        _update_subtable("STATE", "OBS_MODE", 0, TARGET),
-        f"has the OBS_MODE '{TARGET}', '{CAL}' when it was opened",
-        None,
-    ),
-    "FIELD SOURCE_ID, scheme SOURCE_ID": (
-        "rich",
-        ["SOURCE_ID"],
-        {"DATA_DESC_ID": 0, "SOURCE_ID": 0, "OBS_MODE": CAL},
-        {"DATA_DESC_ID": 0, "SOURCE_ID": 1, "OBS_MODE": CAL},
-        _update_subtable("FIELD", "SOURCE_ID", 0, 1),
-        "has the SOURCE_ID 1, 0 when it was opened",
-        None,
-    ),
-    "FIELD EPHEMERIS_ID removed": (
-        "rich",
-        [],
-        {"DATA_DESC_ID": 0, "OBS_MODE": CAL},
-        None,
-        _remove_field_ephemeris_id,
-        "the MS no longer has the partition key EPHEMERIS_ID",
-        None,
-    ),
-}
-
-
-@pytest.mark.parametrize("layout", LAYOUTS)
-@pytest.mark.parametrize("case", list(MOVED_CASES))
-def test_rows_moved_to_another_partition(ms_copy, layout, case):
-    """
-    Rows that belong to another partition after the open (a key column of
-    MAIN rewritten in place: DATA_DESC_ID; FIELD_ID with the scheme FIELD_ID;
-    STATE_ID to a state of another OBS_MODE; or FIELD / STATE changed: an
-    OBS_MODE, a SOURCE_ID; or a partition key the MS no longer has): every
-    read of the partition that lost them and of the one that gained them
-    raises MSv2ChangedError, also a selection without the moved rows (the
-    partition is not the one of the open). A partition the change does not
-    touch reads as before. The outcome is the same with the memos of the
-    open or empty (as in another process).
-    """
-    variant, scheme, lost_keys, gained_keys, change, message, other_keys = MOVED_CASES[
-        case
-    ]
-    msname = ms_copy(variant, layout)
-
-    def partition(keys):
-        if keys is None:
-            return None
-        return lazy_and_reference(msname, _partition_of(msname, scheme, **keys), scheme)
-
-    lost, gained, other = (partition(k) for k in (lost_keys, gained_keys, other_keys))
-    change(msname)
-    for memo in ("of the open", "empty"):
-        if memo == "empty":
-            backend_arrays.clear_index_memo()
-        for name in ("VISIBILITY", "FLAG"):
-            with pytest.raises(MSv2ChangedError, match=re.escape(message)):
-                lost[0][name].values  # noqa: B018
-            with pytest.raises(MSv2ChangedError, match=re.escape(message)):
-                lost[0][name].isel(time=slice(1, None)).values  # noqa: B018
-            if gained is not None:
-                with pytest.raises(
-                    MSv2ChangedError, match="has the keys of the partition now"
+    def refusing(name, function=None):
+        def refuse(*args, **kwargs):
+            if function is not None:
+                file = args[0] if args else kwargs.get("file", kwargs.get("path"))
+                if not (
+                    isinstance(file, str | bytes | os.PathLike)
+                    and os.path.basename(os.fsdecode(file)) == "table.lock"
                 ):
-                    gained[0][name].isel(time=slice(1, 4)).values  # noqa: B018
-        if other is not None:
-            assert_same_values(
-                other[0]["VISIBILITY"].values, other[1]["VISIBILITY"].values
-            )
+                    return function(*args, **kwargs)
+                name_called = f"{name} {os.fsdecode(file)}"
+            else:
+                name_called = name
+            calls.append(name_called)
+            raise AssertionError(f"{name_called} during a read")
+
+        return refuse
+
+    with monkeypatch.context() as patch:
+        for module_name, module in list(sys.modules.items()):
+            namespace = getattr(module, "__dict__", None)
+            if not module_name.startswith("xradio") or namespace is None:
+                continue
+            for name in LOOKS_AT_THE_MS:
+                if callable(namespace.get(name)):
+                    patch.setattr(module, name, refusing(f"{module_name}.{name}"))
+        patch.setattr(builtins, "open", refusing("open", builtins.open))
+        patch.setattr(os, "open", refusing("os.open", os.open))
+        yield calls
 
 
-def test_weight_ones_check_the_partition(ms_copy):
-    """The WEIGHT=1 fallback reads no MAIN value, but a read of it checks the
-    partition like the other variables: MSv2ChangedError after rows moved to
-    another partition, also without the memos of the open."""
-    msname = ms_copy("no_weight")
-    lazy, reference, _ = lazy_and_reference(msname, 0)
-    assert isinstance(lazy["WEIGHT"]._data.array, OnesArray)
-    assert_same_values(lazy["WEIGHT"].values, reference["WEIGHT"].values)
-    _update_main(msname, "DATA_DESC_ID", _row(slice(0, 10), 2))
-    for _ in range(2):
-        with pytest.raises(MSv2ChangedError, match="another partition now"):
-            lazy["WEIGHT"].isel(time=slice(3, 5)).values  # noqa: B018
-        backend_arrays.clear_index_memo()
-    assert pickle.loads(pickle.dumps(lazy["WEIGHT"]._data.array)).index is not None
+def _lazy_array(var, kinds: tuple):
+    """The lazy array of ``kinds`` under the wrappers of a variable, or None."""
+    data = getattr(var, "variable", var)._data
+    for _ in range(10):
+        if isinstance(data, kinds):
+            return data
+        data = getattr(data, "array", None)
+        if data is None:
+            break
+    return None
 
 
-def test_partition_is_checked_once_per_state(ms_copy, monkeypatch):
-    """After a write of the data manager of MAIN's key columns (here FLAG_ROW,
-    which shares it), the whole partition is checked once per state of the
-    MS (CHECK_MEMO, by keys_token), not on every read; a further write checks
-    it again; while a handle of this process has MAIN open for writing (its
-    writes are not flushed), on every read."""
-    from xradio._utils._casacore.backend import tables
+def _lazy_arrays(tree: xr.DataTree, kinds: tuple) -> list:
+    """The lazy arrays of ``kinds`` under the variables of every node."""
+    arrays = (
+        _lazy_array(var, kinds)
+        for node in tree.subtree
+        for var in node.to_dataset(inherit=False).variables.values()
+    )
+    return [array for array in arrays if array is not None]
+
+
+@pytest.fixture
+def pointing_built_on_read(monkeypatch):
+    """No POINTING index is read (read_pointing_index gives None): the
+    pointing_xds of the opens are built by the converter's code, at the open
+    and on read. The pointing memos are emptied before the test (an index
+    that an earlier test memoised would be used) and after it (they keep
+    the None that the patch gave)."""
+    from xradio.measurement_set._utils._msv2 import backend_pointing
+
+    backend_pointing.clear_pointing_memos()
+    monkeypatch.setattr(backend_pointing, "read_pointing_index", lambda *a, **k: None)
+    yield
+    backend_pointing.clear_pointing_memos()
+
+
+@pytest.mark.parametrize("memos", ["of the open", "emptied"])
+@pytest.mark.parametrize("pointing", ["read lazily", "built on read"])
+def test_computes_do_not_look_at_the_ms_on_disk(
+    ms_copy, monkeypatch, request, memos, pointing
+):
+    """A compute of a tree opened with the engine (dask threads) reads no
+    lock file and calls none of xradio's functions that look at the MS on
+    disk for changes (LOOKS_AT_THE_MS), with either backend, as xarray-ms
+    reads: with the indexes of the open in the memos, or with the memos
+    emptied (as in another process: the indexes of MAIN and POINTING are
+    made again, the POINTING cell shapes taken from the MS by the token of
+    the open); with pointing_xds read lazily, or built by the converter's
+    code on read. The values are those of another open's compute."""
+    from xradio.measurement_set._utils._msv2 import backend_pointing
 
     msname = ms_copy("rich")
-    lazy, reference, _ = lazy_and_reference(msname, 0)
-    stats = backend_arrays.CHECK_MEMO.stats
-    checks = stats["checks"]
-    for _ in range(3):
-        assert_same_values(lazy["FLAG"].values, reference["FLAG"].values)
-    assert stats["checks"] == checks  # (unchanged since the open)
-    for expected in (1, 2):
-        _update_main(msname, "FLAG_ROW", lambda v: v)
-        for _ in range(3):
-            assert_same_values(lazy["FLAG"].values, reference["FLAG"].values)
-            assert_same_values(
-                lazy["VISIBILITY"].isel(time=2).values,
-                reference["VISIBILITY"].isel(time=2).values,
-            )
-        assert stats["checks"] == checks + expected
-    writer = tables.table(msname, readonly=False, ack=False)
-    try:
-        for count in (1, 2):
-            assert_same_values(lazy["FLAG"].values, reference["FLAG"].values)
-            # (arcae handles share no table object)
-            assert stats["checks"] == checks + 2 + (BACKEND != "arcae") * count
-    finally:
-        writer.close()
-
-
-@pytest.mark.parametrize("layout", LAYOUTS)
-def test_rows_changed_within_their_partition(ms_copy, layout):
-    """A key that does not group the rows (SCAN_NUMBER under the scheme [])
-    rewritten in place: the rows stay in their partition, which a read
-    reads as an open of the changed MS does."""
-    msname = ms_copy("rich", layout)
-    idx = _partition_of(
-        msname, [], DATA_DESC_ID=0, OBS_MODE="CALIBRATE_PHASE#ON_SOURCE"
+    if pointing == "built on read":
+        request.getfixturevalue("pointing_built_on_read")
+    tree = xr.open_datatree(
+        msname, engine="xradio_msv2", chunks={}, partition_cache="auto"
     )
-    lazy, _, _ = lazy_and_reference(msname, idx)
-    _update_main(msname, "SCAN_NUMBER", _row(slice(0, 10), 2))
-    values = {name: lazy[name].values for name in ("VISIBILITY", "FLAG")}
-    _, reference, _ = lazy_and_reference(msname, idx)
-    for name, got in values.items():
-        assert_same_values(got, reference[name].values, name)
+    assert any("pointing_xds" in node.children for node in tree.children.values())
+    if memos == "emptied":
+        backend_arrays.clear_index_memo()
+        backend_pointing.clear_pointing_memos()
+    with no_looks_at_the_ms(monkeypatch) as calls:
+        with dask.config.set(scheduler="threads", num_workers=4):
+            computed = tree.compute()
+    assert calls == []
+    expected = xr.open_datatree(msname, engine="xradio_msv2", partition_cache="off")
+    for node in computed.subtree:
+        xr.testing.assert_equal(
+            node.to_dataset(inherit=False),
+            expected[node.path].to_dataset(inherit=False),
+        )
+
+
+# A write of the FLAG column of an MS by another process (python-casacore)
+WRITE_FLAG = """
+import sys
+from casacore import tables
+with tables.table(sys.argv[1], readonly=False, ack=False) as table:
+    table.putcol("FLAG", ~table.getcol("FLAG"))
+"""
+
+
+@pytest.mark.skipif(BACKEND != "arcae", reason="MAIN is kept with arcae")
+def test_reads_of_a_tree_share_its_kept_main_until_a_new_open(ms_copy, monkeypatch):
+    """With arcae, the computes of a tree reuse the MAIN handle kept for its
+    open token (opened once, ahead, by the open); an open that TREE_MEMO
+    serves (the MS unchanged) gives a copy with the same token, whose reads
+    use the same handle. After a write of FLAG by another process, the next
+    open builds a new tree, of another token, whose open opens MAIN again
+    (the earlier handle closed) and whose compute returns the written
+    values."""
+    msname = ms_copy("dense")
+    kept = backend_arrays.KEPT_MAIN
+    opened = []
+    open_kept_main = backend_arrays._open_kept_main
+
+    def spy(path):
+        opened.append(open_kept_main(path))
+        return opened[-1]
+
+    monkeypatch.setattr(backend_arrays, "_open_kept_main", spy)
+
+    def open_flag():
+        tree = xr.open_datatree(
+            msname, engine="xradio_msv2", cache=False, partition_cache="read"
+        )
+        flag = tree["dense_shared_0"].FLAG
+        return flag, _lazy_array(flag, (MSv2MainColumnArray,)).index.open_token
+
+    flag, token = open_flag()
+    assert token is not None
+    values = [flag.values for _ in range(2)]
+    assert_same_values(values[1], values[0])
+    assert len(opened) == 1 and len(kept) == 1
+    memoised, memoised_token = open_flag()
+    assert memoised_token == token
+    assert_same_values(memoised.values, values[0])
+    assert len(opened) == 1 and not opened[0]._closed
+    subprocess.run([sys.executable, "-c", WRITE_FLAG, msname], check=True)
+    written, written_token = open_flag()
+    assert written_token != token
+    assert len(opened) == 2 and opened[0]._closed and not opened[1]._closed
+    assert_same_values(written.values, ~values[0])
+    assert len(opened) == 2 and len(kept) == 1
+
+
+@pytest.mark.parametrize("pickler", [pickle, cloudpickle])
+def test_open_token_survives_pickling(
+    backend_ms, monkeypatch, pointing_built_on_read, pickler
+):
+    """The lazy arrays of a tree carry its open token (one per tree: those of
+    MAIN and the pointing_xds built on read) and pickle with it: unpickled
+    (as dask does for other processes) they read with the token of the
+    tree; with arcae, in this process, with the MAIN kept for it."""
+    from xradio.measurement_set._utils._msv2 import backend_pointing
+
+    opened = []
+    open_kept_main = backend_arrays._open_kept_main
+
+    def spy(path):
+        opened.append(open_kept_main(path))
+        return opened[-1]
+
+    monkeypatch.setattr(backend_arrays, "_open_kept_main", spy)
+    tree = xr.open_datatree(backend_ms("rich"), engine="xradio_msv2", cache=False)
+    kinds = (MSv2MainColumnArray, backend_pointing.PointingBuildArray)
+    arrays = _lazy_arrays(tree, kinds)
+    assert {type(array) for array in arrays} == set(kinds)
+
+    def token_of(array):
+        if isinstance(array, MSv2MainColumnArray):
+            return array.index.open_token
+        return array.open_token
+
+    (token,) = {token_of(array) for array in arrays}
+    assert token
+    for array in arrays:
+        assert token_of(pickle.loads(pickler.dumps(array))) == token
+    array = next(a for a in arrays if isinstance(a, MSv2MainColumnArray))
+    copied = pickle.loads(pickler.dumps(array))
+    key = xr.core.indexing.BasicIndexer((slice(None),) * len(array.shape))
+    before = len(opened)
+    assert_same_values(copied[key], array[key])
+    assert len(opened) == before == (1 if BACKEND == "arcae" else 0)
 
 
 def test_seeded_index_is_used_and_rebuilt_equal(backend_ms):

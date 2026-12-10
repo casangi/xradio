@@ -410,52 +410,6 @@ def make_per_column_dm_copy(msname: str, copy_name: str) -> str:
     return copy_name
 
 
-# The DyscoStMan of add_dysco_column (casacore's specification of it)
-DYSCO_DMINFO = {
-    "TYPE": "DyscoStMan",
-    "NAME": "Dysco",
-    "SPEC": {
-        "dataBitCount": 10,
-        "weightBitCount": 12,
-        "distribution": "TruncatedGaussian",
-        "normalization": "AF",
-        "studentTNu": 0.0,
-        "distributionTruncation": 2.5,
-    },
-}
-
-
-def add_dysco_column(msname: str, column: str, source: str) -> str:
-    """
-    Add ``column`` to the MAIN table of an MS in a DyscoStMan (DYSCO_DMINFO:
-    lossy compression of visibilities; its flush tells casacore nothing, so
-    the lock file of MAIN does not change when it is written), with the
-    values of ``source``.
-
-    Returns
-    -------
-    str
-        ``msname``.
-    """
-    from xradio._utils._casacore.backend import tables
-
-    with tables.table(msname, readonly=False, ack=False) as main_tb:
-        values = main_tb.getcol(source)
-        desc = tables.makearrcoldesc(
-            column,
-            values.flat[0],
-            ndim=values.ndim - 1,
-            shape=list(values.shape[1:]),
-            valuetype="complex",
-            datamanagertype="DyscoStMan",
-            datamanagergroup=DYSCO_DMINFO["NAME"],
-            options=5,  # (Direct | FixedShape: Dysco stores no other columns)
-        )
-        main_tb.addcols(tables.maketabdesc([desc]), dminfo=DYSCO_DMINFO)
-        main_tb.putcol(column, values)
-    return msname
-
-
 def file_states(path: str) -> dict[str, tuple[int, int]]:
     """(size, mtime_ns) of every file under ``path`` but the table.lock
     files (lock requests rewrite them), by relative path."""
@@ -511,16 +465,13 @@ def ms_copy(backend_ms, tmp_path):
     ``ms_copy(variant, layout="shared", name=None)``: a copy in ``tmp_path``
     of a generated MS (backend_ms), which the test may write into. Layouts
     (MS_COPY_LAYOUTS): "shared" (a file copy, modification times kept) or
-    "per_column" (make_per_column_dm_copy); or "dysco": as "shared", with
-    MODEL_DATA added in a DyscoStMan (add_dysco_column, of DATA's values).
+    "per_column" (make_per_column_dm_copy).
     """
 
     def copy(variant: str, layout: str = "shared", name: str | None = None) -> str:
         target = str(tmp_path / (name or f"{variant}_{layout}.ms"))
-        if layout in ("shared", "dysco"):
+        if layout == "shared":
             shutil.copytree(backend_ms(variant), target, symlinks=True)
-            if layout == "dysco":
-                add_dysco_column(target, "MODEL_DATA", "DATA")
         elif layout == "per_column":
             make_per_column_dm_copy(backend_ms(variant), target)
         else:
@@ -535,12 +486,8 @@ def _msv2_partition_cache_off(monkeypatch):
     """The partition cache of the MSv2 backend is off in these tests (the
     default of partition_cache=None): opening an MS never uses partitions of
     an earlier open. Tests of the cache pass partition_cache explicitly.
-    The reads keep MAIN open also just after a write that its lock file does
-    not count (the generated MSs were written just now:
-    KEPT_MAIN_RECENT_CHANGE_NS 0).
     The MAIN tables kept open by the reads of a test are closed after it,
     and the bands of tiles they keep and the trees of its opens forgotten."""
-    from xradio.measurement_set._utils._msv2 import backend_arrays
     from xradio.measurement_set._utils._msv2.backend_arrays import (
         KEPT_MAIN,
         SHARED_BANDS,
@@ -548,7 +495,6 @@ def _msv2_partition_cache_off(monkeypatch):
     from xradio.measurement_set._utils._msv2.backend_open import TREE_MEMO
 
     monkeypatch.setenv("XRADIO_MSV2_PARTITION_CACHE", "off")
-    monkeypatch.setattr(backend_arrays, "KEPT_MAIN_RECENT_CHANGE_NS", 0)
     yield
     KEPT_MAIN.close_all()
     SHARED_BANDS.clear()

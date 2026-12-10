@@ -140,9 +140,10 @@ def open_msv2(
     Raises
     ------
     MSv2ChangedError
-        From a lazy read, if the MS changed since it was opened (MAIN or
-        POINTING rows added or removed, rows moved to or from another
-        partition, or the time and baseline grid of a partition changed).
+        From a lazy read, if MAIN or POINTING has another number of rows than
+        when the MS was opened, or what it reads does not fit the opened
+        processing set (the reads do not otherwise look for changes of the
+        MS: open it again after writing it, see the API documentation).
         From the open, if MAIN changes while the MS is opened (another
         process writing it, which is not supported: such an open may also
         fail inside casacore, see the API documentation).

@@ -252,6 +252,43 @@ def test_another_process_reuses_the_stored_cell_shapes(ms_copy):
     assert scans == [] and stats["stored shapes"] == 1
 
 
+def test_a_read_takes_the_stored_cell_shapes_by_the_token_of_its_open(ms_copy, scans):
+    """A read that reads the POINTING index again (in another process, or
+    once the memo lost it) takes the cell shapes stored in the MS if the
+    fingerprint stored with them has the token of the fingerprint its open
+    took: no fingerprint of the table is taken (the reads never look at the
+    MS on disk for changes), nothing is scanned, and the values are those
+    of the open. Shapes stored for another state of the table (by an open
+    after a write of POINTING) are not taken: the read scans again, and
+    the reads of that later open take them."""
+    msname = ms_copy("rich")
+    tree = open_tree(msname, "auto", chunks={})
+    expected = pointing_values(tree)
+    for _ in range(2):
+        new_process()
+        scans.clear()
+        values = pointing_values(tree)
+        assert scans == [] and bpt.POINTING_INDEX_MEMO.stats["stored shapes"] == 1
+        assert values.keys() == expected.keys() and values
+        for name, xds in values.items():
+            xr.testing.assert_identical(xds, expected[name])
+    with tables.table(
+        os.path.join(msname, "POINTING"), readonly=False, ack=False
+    ) as tb:
+        tb.putcol("TRACKING", ~tb.getcol("TRACKING"))
+    new_process()
+    later = open_tree(msname, "auto", chunks={})  # (stores the new shapes)
+    new_process()
+    scans.clear()
+    pointing_values(tree)
+    assert sorted(scans) == sorted(SCANNED)
+    assert "stored shapes" not in bpt.POINTING_INDEX_MEMO.stats
+    new_process()
+    scans.clear()
+    pointing_values(later)
+    assert scans == [] and bpt.POINTING_INDEX_MEMO.stats["stored shapes"] == 1
+
+
 def test_caches_without_cell_shapes(ms_copy, scans):
     """A sub-table stored without the cell shapes (partitions only, as
     before them): "read" uses its partitions and scans, writing nothing;

@@ -27,7 +27,7 @@ import pytest
 import xarray as xr
 
 from _xradio_xarray_backends import MSv2BackendEntrypoint  # noqa: E402
-from xradio._utils._casacore.backend import BACKEND, tables  # noqa: E402
+from xradio._utils._casacore.backend import tables  # noqa: E402
 from xradio.measurement_set._utils._msv2 import (  # noqa: E402
     backend_pointing as bpt,
 )
@@ -696,7 +696,8 @@ def test_table_without_rows_is_not_read(pointing_ms, monkeypatch, cached):
 
 def test_rebuilt_pointing_changed(pointing_ms, tmp_path):
     """A pointing_xds built again on read whose POINTING table changed shape
-    since the open: MSv2ChangedError; a table gone: MSv2ReadError."""
+    since the open: MSv2ChangedError; a table gone: MSv2ReadError (built
+    again: the memo, as in another process, has no build of the tree)."""
     ms = shutil.copytree(pointing_ms["float_over_the_top"], str(tmp_path / "copy.ms"))
     ant_names = antenna_names(range(NANTS))
     actual = opened_pointing(ms, ant_names, whole_time_range(ms))
@@ -705,6 +706,7 @@ def test_rebuilt_pointing_changed(pointing_ms, tmp_path):
     with pytest.raises(MSv2ChangedError, match="POINTING_BEAM"):
         _ = actual.POINTING_BEAM.values
     shutil.rmtree(os.path.join(ms, "POINTING"))
+    bpt.clear_pointing_memos()
     with pytest.raises(MSv2ReadError, match="test_node"):
         _ = actual.POINTING_BEAM.values
 
@@ -730,14 +732,16 @@ def test_rebuilt_pointing_with_other_times_raises(
     pointing_ms, tmp_path, variant, window
 ):
     """POINTING TIME rewritten in place after the open, keeping the shape of
-    the grid (every time shifted by half a sample): the pointing_xds built
-    again on read has other time coordinates than the one opened, so a read
-    raises MSv2ChangedError (its values would be served under the opened
-    coordinates), as for lazily read pointing_xds; also with the memos
-    emptied. Values rewritten in place (the same times) are read as they
-    are now. (A table the index cannot describe, a partition with fewer
-    than 1,000 POINTING rows that include cells of another shape, and one
-    with more, read lazily.)"""
+    the grid (every time shifted by half a sample): the reads of the open
+    take the build or index the open's reads made (the write is not seen);
+    a pointing_xds built again (as in another process: memos emptied) has
+    other time coordinates than the one opened, so a read raises
+    MSv2ChangedError (its values would be served under the opened
+    coordinates), as for lazily read pointing_xds whose index is read
+    again. Values rewritten in place (the same times) before the first read
+    are read as they are now. (A table the index cannot describe, a
+    partition with fewer than 1,000 POINTING rows that include cells of
+    another shape, and one with more, read lazily.)"""
     ms = shutil.copytree(pointing_ms[variant], str(tmp_path / "copy.ms"))
     ant_names = antenna_names(range(NANTS))
     time_min_max = whole_time_range(ms)
@@ -753,20 +757,18 @@ def test_rebuilt_pointing_with_other_times_raises(
         boolean = isinstance(value, bool | np.bool_)
         tb.putcell("OVER_THE_TOP", 0, (not value) if boolean else value + 1)
         tb.putcol("OVER_THE_TOP", tb.getcol("OVER_THE_TOP")[::-1])
-    assert_bits_equal(
-        actual[name].values,
-        create_pointing_xds(ms, ant_names, time_min_max, None)[name].values,
-    )
+    before = create_pointing_xds(ms, ant_names, time_min_max, None)[name].values
+    assert_bits_equal(actual[name].values, before)
     with tables.table(os.path.join(ms, "POINTING"), readonly=False, ack=False) as tb:
         tb.putcol("TIME", tb.getcol("TIME") + 0.5)
+    assert_bits_equal(actual[name].values, before)
     # (a grid of other times, or here of another number of times)
     match = "times or antennas|when it was opened"
     if find is pointing_array:
         match = "times, antennas or rows"
-    for _ in range(2):
-        with pytest.raises(MSv2ChangedError, match=match):
-            _ = actual[name].values
-        bpt.clear_pointing_memos()
+    bpt.clear_pointing_memos()
+    with pytest.raises(MSv2ChangedError, match=match):
+        _ = actual[name].values
 
 
 def _window_without(ms: str, rows: np.ndarray) -> tuple:
@@ -1078,9 +1080,10 @@ def test_partition_of_cells_of_another_shape(tmp_path, monkeypatch, getcol_only)
 
 def test_odd_partition_with_changed_cells_raises(pointing_ms, tmp_path):
     """A partition with cells of another shape read lazily (1,000 rows or
-    more): a cell it reads rewritten with another shape after the open
-    raises MSv2ChangedError (in this process and in another one); values
-    rewritten in place are read as they are now."""
+    more): values rewritten in place are read as they are now; a cell it
+    reads rewritten with another shape after the open makes the read raise
+    (in this process and in another one): its values are never served
+    under the cell shape of the open."""
     ms = shutil.copytree(pointing_ms["varying_direction"], str(tmp_path / "copy.ms"))
     ant_names = antenna_names(range(NANTS))
     time_min_max = whole_time_range(ms)
@@ -1095,7 +1098,7 @@ def test_odd_partition_with_changed_cells_raises(pointing_ms, tmp_path):
     with tables.table(os.path.join(ms, "POINTING"), readonly=False, ack=False) as tb:
         tb.putcell("ENCODER", 7, np.zeros(3))
     for _ in range(2):
-        with pytest.raises(MSv2ChangedError, match="ENCODER has the shape"):
+        with pytest.raises((MSv2ChangedError, MSv2ReadError), match="ENCODER"):
             _ = actual.POINTING_DISH_MEASURED.values
         bpt.clear_pointing_memos()
 
@@ -1277,9 +1280,11 @@ def test_engine_pointing_built_on_read(ms_copy, tmp_path, monkeypatch, variant):
 
 def test_rebuilt_pointing_variables_share_a_build(pointing_ms, tmp_path, monkeypatch):
     """The variables of a pointing_xds built again on read share one build
-    (POINTING_BUILD_MEMO), also when dask threads read them at once; a
-    POINTING table written since (its fingerprint) is built again, with its
-    new values; a build larger than the memo's bound is not kept."""
+    (POINTING_BUILD_MEMO, by the open token), also when dask threads read
+    them at once; a POINTING table written since is not built again for the
+    reads of the open (they never look at the table on disk), but for those
+    of a new open, with its new values; a build larger than the memo's
+    bound is not kept."""
     ms = shutil.copytree(pointing_ms["float_over_the_top"], str(tmp_path / "copy.ms"))
     ant_names = antenna_names(range(NANTS))
     time_min_max = whole_time_range(ms)
@@ -1294,9 +1299,12 @@ def test_rebuilt_pointing_variables_share_a_build(pointing_ms, tmp_path, monkeyp
     )
     with tables.table(os.path.join(ms, "POINTING"), readonly=False, ack=False) as tb:
         tb.putcell("OVER_THE_TOP", 0, 5.0)
-    assert_xds_bit_identical(
-        actual.compute(), create_pointing_xds(ms, ant_names, time_min_max, None)
-    )
+    assert_xds_bit_identical(actual.compute(), values)
+    assert memo.stats["builds"] == 1
+    reopened = opened_pointing(ms, ant_names, time_min_max)
+    written = create_pointing_xds(ms, ant_names, time_min_max, None)
+    assert not written.identical(values)
+    assert_xds_bit_identical(reopened.compute(), written)
     assert memo.stats["builds"] == 2
     memo.clear()
     monkeypatch.setattr(memo, "max_bytes", 16)
@@ -1557,18 +1565,18 @@ def test_changed_pointing_rows_raise(pointing_ms, tmp_path):
 
 
 def test_changed_pointing_times_raise(pointing_ms, tmp_path):
-    """A TIME changed in place (same number of rows): a read checks the TIME
-    and ANTENNA_ID of its rows, reads the index again and finds another
-    selection: MSv2ChangedError, with the index of the open in the memo as
-    in a process that reads it again."""
+    """A TIME changed in place (same number of rows): the reads of the open
+    take the rows of the index of the open (in the memo: the table on disk
+    is not looked at); in a process that reads the index again, the rows
+    selected differ from those of the open: MSv2ChangedError."""
     ms = shutil.copytree(pointing_ms["regular"], str(tmp_path / "copy.ms"))
     ant_names = antenna_names(range(NANTS))
     time_min_max = time_range(ms, (0, 1))
+    expected = create_pointing_xds(ms, ant_names, time_min_max, None)
     actual, _ = lazy_pointing(ms, ant_names, time_min_max)
     with tables.table(os.path.join(ms, "POINTING"), readonly=False, ack=False) as tb:
         tb.putcell("TIME", 3, tb.getcell("TIME", 3) + 0.01)
-    with pytest.raises(MSv2ChangedError, match="times, antennas or rows"):
-        _ = actual.POINTING_BEAM.values
+    assert_bits_equal(actual.POINTING_BEAM.values, expected.POINTING_BEAM.values)
     bpt.clear_pointing_memos()
     with pytest.raises(MSv2ChangedError, match="times, antennas or rows"):
         _ = actual.POINTING_DISH_MEASURED.values
@@ -1577,7 +1585,9 @@ def test_changed_pointing_times_raise(pointing_ms, tmp_path):
 def test_swapped_pointing_antennas_are_read(pointing_ms, tmp_path):
     """The ANTENNA_ID of two rows of one time swapped in place (the same
     times, antennas and rows of the partition): with the index of the open in
-    the memo or read again, the values are those of the changed table."""
+    the memo, the reads take the rows of the open (the table on disk is not
+    looked at: the values of the open); with the index read again (another
+    process), the values are those of the changed table."""
     ms = shutil.copytree(pointing_ms["regular"], str(tmp_path / "copy.ms"))
     ant_names = antenna_names(range(NANTS))
     time_min_max = time_range(ms, (0, 1))
@@ -1591,6 +1601,7 @@ def test_swapped_pointing_antennas_are_read(pointing_ms, tmp_path):
     )
     for clear in (False, True):
         bpt.clear_pointing_memos()
+        opened = create_pointing_xds(ms, ant_names, time_min_max, None)
         actual, _ = lazy_pointing(ms, ant_names, time_min_max)
         with tables.table(
             os.path.join(ms, "POINTING"), readonly=False, ack=False
@@ -1598,52 +1609,17 @@ def test_swapped_pointing_antennas_are_read(pointing_ms, tmp_path):
             values = tb.getcol("ANTENNA_ID").copy()
             values[rows] = values[rows[::-1]]
             tb.putcol("ANTENNA_ID", values)
+        written = create_pointing_xds(ms, ant_names, time_min_max, None)
+        assert not written.identical(opened)
         if clear:
             bpt.clear_pointing_memos()
-        assert_xds_bit_identical(
-            actual, create_pointing_xds(ms, ant_names, time_min_max, None)
-        )
-
-
-def test_pointing_rows_are_checked_only_after_writes(
-    pointing_ms, tmp_path, monkeypatch
-):
-    """The TIME and ANTENNA_ID of the rows read are checked one by one only
-    when POINTING was written since the open (its fingerprint), or while a
-    handle of this process has it open for writing."""
-    ms = shutil.copytree(pointing_ms["regular"], str(tmp_path / "copy.ms"))
-    ant_names = antenna_names(range(NANTS))
-    time_min_max = time_range(ms, (0, 1))
-    expected = create_pointing_xds(ms, ant_names, time_min_max, None)
-    actual, _ = lazy_pointing(ms, ant_names, time_min_max)
-    checks = []
-    rows_moved = bpt.PointingColumnArray._rows_moved
-
-    def spy(self, *args):
-        checks.append(args[-1].size)
-        return rows_moved(self, *args)
-
-    monkeypatch.setattr(bpt.PointingColumnArray, "_rows_moved", spy)
-    assert_bits_equal(actual.POINTING_BEAM.values, expected.POINTING_BEAM.values)
-    assert checks == []
-    table = os.path.join(ms, "POINTING")
-    writer = tables.table(table, readonly=False, ack=False)
-    try:
-        assert_bits_equal(actual.POINTING_BEAM.values, expected.POINTING_BEAM.values)
-        # (arcae handles share no table object)
-        assert len(checks) == (BACKEND != "arcae")
-    finally:
-        writer.close()
-    checks.clear()
-    with tables.table(table, readonly=False, ack=False) as tb:
-        tb.putcol("TRACKING", tb.getcol("TRACKING"))
-    assert_bits_equal(actual.POINTING_BEAM.values, expected.POINTING_BEAM.values)
-    assert len(checks) == 1
+        assert_xds_bit_identical(actual, written if clear else opened)
 
 
 def test_changed_pointing_values_are_read(pointing_ms, tmp_path):
-    """Values rewritten after the open are read as they are now (as for MAIN),
-    and the next open reads the index again (its fingerprint changed)."""
+    """Values rewritten after the open are read as they are now (every read
+    opens POINTING), and the next open reads the index again (its
+    fingerprint changed)."""
     ms = shutil.copytree(pointing_ms["regular"], str(tmp_path / "copy.ms"))
     ant_names = antenna_names(range(NANTS))
     time_min_max = time_range(ms, (0, 1))
@@ -1795,12 +1771,12 @@ def test_engine_pointing_is_lazy(backend_ms, variant, monkeypatch):
         assert all(pointing_array(var) is None for var in xds.data_vars.values())
 
 
-def test_pointing_of_a_changed_partition_raises(ms_copy, monkeypatch):
+def test_pointing_of_a_changed_partition_reads_as_opened(ms_copy, monkeypatch):
     """The pointing_xds of a partition whose MAIN rows changed since the open
     (rows of its first time moved to another partition: its time range and
-    antennas select its POINTING rows) raises MSv2ChangedError, like its main
-    data variables, whichever kind of lazy array it has; the pointing_xds of
-    a partition the change does not touch reads its values."""
+    antennas select its POINTING rows) reads the values of the open,
+    whichever kind of lazy array it has (built on read after the change):
+    the reads never look at MAIN on disk for changes."""
     from xradio.measurement_set._utils._msv2.partition_queries import (
         create_partitions_with_main_rows,
     )
@@ -1808,33 +1784,31 @@ def test_pointing_of_a_changed_partition_raises(ms_copy, monkeypatch):
     ms = ms_copy("rich")
     partitions, _ = create_partitions_with_main_rows(ms, [])
     cal = "CALIBRATE_PHASE#ON_SOURCE"
-
-    def node_of(ddi, obs_mode):
-        (idx,) = (
-            i
-            for i, info in enumerate(partitions)
-            if info["DATA_DESC_ID"] == [ddi] and info["OBS_MODE"] == [obs_mode]
-        )
-        return sorted(tree.children)[idx]
-
+    (idx,) = (
+        i
+        for i, info in enumerate(partitions)
+        if info["DATA_DESC_ID"] == [0] and info["OBS_MODE"] == [cal]
+    )
     for kind in ("lazy", "rebuilt"):
         if kind == "rebuilt":  # (built by the converter's code on read)
             monkeypatch.setattr(bpt, "read_pointing_index", lambda *a, **k: None)
         bpt.clear_pointing_memos()
-        tree = xr.open_datatree(
-            ms, engine=MSv2BackendEntrypoint, chunks=None, partition_cache="off"
+        changed, reference = (
+            tree[sorted(tree.children)[idx]]["pointing_xds"].to_dataset(inherit=False)
+            for tree in (
+                xr.open_datatree(
+                    ms, engine=MSv2BackendEntrypoint, chunks=None, partition_cache="off"
+                )
+                for _ in range(2)
+            )
         )
-        changed = tree[node_of(0, cal)]["pointing_xds"].to_dataset(inherit=False)
-        other = tree[node_of(3, cal)]["pointing_xds"].to_dataset(inherit=False)
         find = pointing_array if kind == "lazy" else build_array
         assert find(changed.POINTING_BEAM) is not None
-        expected = other.POINTING_BEAM.values
+        expected = reference.POINTING_BEAM.values
         with tables.table(ms, readonly=False, ack=False) as main_tb:
             state = main_tb.getcol("STATE_ID")
             main_tb.putcol("STATE_ID", np.where(np.arange(state.size) < 10, 1, state))
-        with pytest.raises(MSv2ChangedError, match="another partition now"):
-            changed.POINTING_BEAM.values  # noqa: B018
-        assert_bits_equal(other.POINTING_BEAM.values, expected)
+        assert_bits_equal(changed.POINTING_BEAM.values, expected)
         with tables.table(ms, readonly=False, ack=False) as main_tb:
             main_tb.putcol("STATE_ID", state)
 

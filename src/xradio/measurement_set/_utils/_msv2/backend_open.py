@@ -19,6 +19,7 @@ import os
 import threading
 import time
 import traceback
+import uuid
 import warnings
 from collections.abc import Callable, Iterable
 from contextlib import ExitStack, nullcontext
@@ -171,16 +172,19 @@ if hasattr(os, "register_at_fork"):
 
 def _tree_memo_key(
     path: str,
+    scheme: list[str],
     build_options: dict,
     drop_variables: list[str] | None,
     on_partition_error: str,
     selected: list[tuple[str, int]],
 ) -> tuple | None:
-    """The key of an open in TREE_MEMO: its options and selected partitions
-    (None if an option is not hashable)."""
-    options = {k: v for k, v in build_options.items() if k != "keys_token"}
+    """The key of an open in TREE_MEMO: its partition scheme, options (but
+    the open token, one per tree) and selected partitions (None if an option
+    is not hashable)."""
+    options = {k: v for k, v in build_options.items() if k != "open_token"}
     key = (
         path,
+        tuple(scheme),
         _frozen(options),
         _frozen(drop_variables),
         on_partition_error,
@@ -260,7 +264,6 @@ def open_msv2_tree(
         "phase_cal_interpolate": phase_cal_interpolate,
         "sys_cal_interpolate": sys_cal_interpolate,
         "unreadable_columns": frozenset(skip_columns or ()),
-        "partition_scheme": tuple(scheme),
         # (the mode asked for, also when the partitions are computed again)
         "pointing_cache_mode": mode,
     }
@@ -274,7 +277,8 @@ def open_msv2_tree(
         # process, and the partitions are computed from them)
         own_rows = _check_main_is_current(path)
         # The state of the MS before the partitions are computed: a write of
-        # their inputs from here on is seen by the reads (keys_token)
+        # their inputs from here on makes the open check the partitions
+        # against their rows (_may_have_changed)
         with casatools_serialized():
             token = keys_token(path)
         if own_rows:
@@ -285,11 +289,18 @@ def open_msv2_tree(
         if attempt == 1:
             _warn_large_tree(path, len(selected))
         built = time.perf_counter()
-        build_options["keys_token"] = token
+        # (unique per tree: the reads of the tree share the MAIN handle kept
+        # for it, and never look at the MS on disk, see backend_arrays)
+        build_options["open_token"] = uuid.uuid4().hex
         memo_key = None
         if state is not None and attempt == 1 and not own_rows and token is not None:
             memo_key = _tree_memo_key(
-                path, build_options, drop_variables, on_partition_error, selected
+                path,
+                scheme,
+                build_options,
+                drop_variables,
+                on_partition_error,
+                selected,
             )
         tree = TREE_MEMO.get(memo_key, state)
         memoised = tree is not None
@@ -299,8 +310,9 @@ def open_msv2_tree(
             _check_main_is_current(path, result.main_nrows)
             # Partitions from the cache are checked against their rows, and so
             # are partitions computed while the MS may have changed (since the
-            # token: e.g. "memory:changed-during-build"); a change made during
-            # the builds is seen by the reads.
+            # token: e.g. "memory:changed-during-build"); a change made later
+            # (while the tree is built, or after) is not seen by the reads of
+            # the tree, which never look at the MS on disk.
             verify = None
             if result.source in ("stored", "memo") or _may_have_changed(path, token):
                 # (reads FIELD, SOURCE and STATE: casatools tables are used by
@@ -308,7 +320,11 @@ def open_msv2_tree(
                 with casatools_serialized():
                     verify = RowCheck(partition_key_maps(path), scheme)
             # (MAIN opened for the reads while the tree is built)
-            ahead = KEPT_MAIN.opened_ahead(path) if selected else nullcontext()
+            ahead = (
+                KEPT_MAIN.opened_ahead(path, build_options["open_token"])
+                if selected
+                else nullcontext()
+            )
             with ahead:
                 tree, complete = _build_tree(
                     path,

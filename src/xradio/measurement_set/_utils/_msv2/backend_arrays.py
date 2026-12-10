@@ -98,6 +98,7 @@ from numpy.typing import DTypeLike
 from xradio._utils._casacore.backend import BACKEND, tables
 from xradio._utils._casacore.tables import casatools_serialized
 from xradio._utils.env import env_int
+from xradio._utils.indices import INDICES
 from xradio._utils.list_and_array import get_pad_value
 from xradio._utils.logging import xradio_logger
 from xradio._utils.xarray_helpers import replace_empty_slices
@@ -192,13 +193,6 @@ KEYS_TOKEN_MEMO_MAX_ENTRIES = 1024
 # number
 WEIGHT_SPECTRUM_CHECKED: set = set()
 WEIGHT_SPECTRUM_CHECKED_MAX_ENTRIES = 4096
-
-
-# Ascending indices, read-only: those of a slice of a key are a view of them
-# (normalize_outer_key). numpy's arange releases the GIL for more than two
-# values: under threads, a hand-off of the GIL for every slice of every read.
-INDICES = np.arange(2**16, dtype=np.int64)
-INDICES.flags.writeable = False
 
 
 # --- the base class ------------------------------------------------------------

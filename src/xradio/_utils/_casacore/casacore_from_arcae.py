@@ -44,6 +44,8 @@ import pyarrow as pa
 import pyarrow.compute as pc
 from arcae.lib import arrow_tables as _at
 
+from xradio._utils.indices import INDICES as _INDICES
+
 # ---------------------------------------------------------------------------
 # type maps
 # ---------------------------------------------------------------------------
@@ -164,13 +166,6 @@ _TABLEDESC_ENTRIES = frozenset(
 # leaves them in the cells it skips (the undefined ones). casacore writes 0
 # or 1 for a boolean; the cells of other types that hold them are read again.
 _UNREAD = 0xA5
-
-# Ascending indices, read-only: the index arrays of the cell slices of a read
-# into an array are views of them (_getcol_into). arcae copies the indices
-# of a slice into a vector without the GIL, a hand-off of the GIL under
-# threads for every axis of every read; an int64 array it takes as it is.
-_INDICES = np.arange(2**16, dtype=np.int64)
-_INDICES.flags.writeable = False
 
 # Locking options of a read-only table that never synchronizes with the
 # table's writers: user locking without read locks (the shim never locks) and

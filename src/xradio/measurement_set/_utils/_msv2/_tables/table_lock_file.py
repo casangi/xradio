@@ -240,7 +240,6 @@ def _read_table_lock(table_path: str) -> TableLockInfo:
 def tables_state(
     table_paths: Iterable[str],
     key_columns: Mapping[str, Collection[str]] | None = None,
-    data_managers_keys: dict[str, tuple | None] | None = None,
 ) -> tuple | None:
     """
     The state on disk of tables, which a flushed write of any of them
@@ -261,9 +260,6 @@ def tables_state(
     ``table.dat`` or the change counters of its lock file changed
     (``TABLE_FILES_MEMO``): a data manager that adds a file also changes one
     that is stat'ed, its own (e.g. ``table.f3`` for ``table.f3_TSM1``).
-
-    ``data_managers_keys``, if given, gets the key in DATA_MANAGERS_MEMO
-    (``_data_managers_key``) of each table whose lock file was read, by path.
     """
     state = []
     for path in table_paths:
@@ -279,8 +275,6 @@ def tables_state(
         if not lock.lock_ok:
             return None
         key = _data_managers_key(path, lock)
-        if data_managers_keys is not None:
-            data_managers_keys[path] = key
         names = TABLE_FILES_MEMO.get(key)
         if names is None:
             try:

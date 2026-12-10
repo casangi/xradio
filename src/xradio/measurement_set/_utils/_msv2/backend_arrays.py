@@ -42,18 +42,31 @@ opened, and a token of the grid (unique times and baselines). The (time,
 baseline) index of every row is kept in a bounded per-process memo: seeded
 from the build when the MS is opened, rebuilt with the converter's
 ``calc_indx_for_row_split`` in another process (or after an eviction). A MAIN
-table with another number of rows, or a rebuilt index with another token,
-raises :class:`MSv2ChangedError`.
+table with another number of rows when a read opens it, or a rebuilt index
+with another token, raises :class:`MSv2ChangedError`. With arcae, which
+keeps MAIN open for the reads of a tree, a read opens it only where none is
+kept for the tree: in a process that did not open the MS (a dask or
+multiprocessing worker), the first read of the tree; in any process, the
+first read after its kept MAIN was closed (the open of the MS opens one for
+the reads of its own process, ``KEPT_MAIN.opened_ahead``).
 
 Changes after the open: the reads take the partitions as the open made
 them and never look at the MS on disk for changes (xradio reads no lock
 file for them and checks no row against the index), as with xarray-ms. A
 write of the MS after the open is not detected by the reads of its tree
-(only a MAIN table with another number of rows, or an index rebuilt in
-another process with another grid, raises MSv2ChangedError). Opening the
-MS again after the write gives a new tree (the open looks at the MS on
-disk, ``backend_open``), whose reads open MAIN afresh: another open token
-(``PartitionIndex.open_token``, one per tree the open builds).
+(only a read that opens MAIN when it has another number of rows, or an
+index rebuilt in another process with another grid, raises
+MSv2ChangedError); with arcae, one result of them may hold values from
+before the write, from the tiles that its kept MAIN caches, next to values
+as written. Only a new tree is sure to read the MS as written: opening the
+MS again after the write builds one (the open looks at the MS on disk,
+``backend_open``), whose reads open MAIN afresh: another open token
+(``PartitionIndex.open_token``, one per tree the open builds). But an open
+that returns a copy of a memoised tree (``TREE_MEMO``, with partition_cache
+"auto" or "read", while the lock files and the stat of the files of the
+tables of the MS are as at its open: ``ms_tables_state``) shares the token
+of that tree, and the MAIN kept for it; with "rebuild" or "off", every
+open builds a new tree.
 
 The arrays pickle to their path, runs, open token and column description
 (about 1 kB plus 16 bytes per run), never per-row arrays or table handles.
@@ -691,6 +704,11 @@ TILE_CACHE_BOUNDS = _TileCacheBounds()
 # MAIN tables kept open between reads (KEPT_MAIN), at most: the least recently
 # used is closed
 KEPT_MAIN_MAX_TABLES = 8
+# A read that opens MAIN for a tree keeps the handle of the other tree of the
+# MS read last if a read of it ended less than this long ago (s): trees read
+# in turn (A - B of two trees, on a worker of one thread say) keep their
+# handles, while a process that reads trees one after the other keeps one
+KEPT_MAIN_SWITCH_S = 1.0
 # arcae instances of a kept MAIN (reads of an MS in parallel) when
 # XRADIO_ARCAE_NINSTANCES is not set. Each instance has its own tile caches,
 # and opening each takes about 5 ms in a new process: 2 read about as fast as
@@ -747,10 +765,11 @@ def _spare_fds(ms_path: str) -> bool:
 class _KeptMain:
     """A kept MAIN handle and its reads under way."""
 
-    __slots__ = ("table", "users", "retired")
+    __slots__ = ("table", "users", "retired", "used")
 
     def __init__(self, table: Any):
         self.table, self.users, self.retired = table, 0, False
+        self.used = time.monotonic()  # (when its last read ended)
 
 
 class _KeptMainTables:
@@ -761,15 +780,24 @@ class _KeptMainTables:
     table. One handle per tree, kept for the path of the MS and the open
     token of the tree whose reads use it (``PartitionIndex.open_token``: one
     per tree that an open of the MS builds, shared by the copies of a
-    memoised tree), so that trees of one MS read at once or in turn each
-    keep their own. A handle is never compared with the MS on disk: the
-    reads of a tree read MAIN as its handle has it, and a tree that a new
-    open of the MS builds (after a write, say) reads with a handle of its
-    own. The open of an MS opens MAIN for the token of the tree while it
-    builds the tree (``opened_ahead``), so that the first read finds it
-    open, and closes the handles of the earlier trees of the MS that no
-    read uses (the next read of such a tree opens one again). A handle is
-    also closed, once its reads end, when a read with it fails and when
+    memoised tree), so that trees of one MS read at once each keep their
+    own. A handle is never compared with the MS on disk: the reads of a
+    tree read MAIN as its handle has it (the number of rows it had when it
+    was opened; after a write, one result may hold values from before the
+    write, from the tiles in its caches, next to values as written,
+    depending on the chunks and on what the process read before), and a
+    tree that a new open of the MS builds (after a write, say) reads with a
+    handle of its own. The open of an MS opens MAIN for the token of the
+    tree while it builds the tree (``opened_ahead``), so that the first
+    read finds it open. A handle opened for a tree, by the open or by a
+    read, closes the handles of the other trees of the MS that no read uses
+    (the next read of such a tree opens one again), but one that a read
+    opens keeps that of the tree read last if a read of it ended less than
+    ``KEPT_MAIN_SWITCH_S`` ago (trees read in turn): a process, also one
+    that reads trees it did not open (a dask or multiprocessing worker),
+    keeps one handle per MS, two of trees read in turn, or one per tree of
+    it read at once. A handle
+    is also closed, once its reads end, when a read with it fails and when
     more than ``max_tables`` are kept (the least recently used). Not with
     python-casacore, which shares one table object per table in a process:
     a kept handle would keep the write lock and the writable state that a
@@ -826,6 +854,7 @@ class _KeptMainTables:
         finally:
             with self._lock:
                 entry.users -= 1
+                entry.used = time.monotonic()
                 if not read and self._entries.get(key) is entry:
                     self._retire(key)
                 else:
@@ -882,13 +911,9 @@ class _KeptMainTables:
         ms_path = key[0]
         try:
             with self._lock:
-                # (the earlier trees of the MS give way to the new one)
-                for earlier in [
-                    k
-                    for k, e in self._entries.items()
-                    if k[0] == ms_path and k != key and not e.users
-                ]:
-                    self._retire(earlier)
+                # (also when MAIN is not opened ahead, and before the file
+                # descriptors and the room are counted)
+                self._retire_other_trees(key)
             if not _spare_fds(ms_path):
                 return
             with self._lock:
@@ -906,16 +931,33 @@ class _KeptMainTables:
 
     def _entry(self, key: tuple[str, str]) -> _KeptMain:
         """The handle kept for ``key`` (the path of an MS and an open token),
-        opened now if there is none, made the most recently used (holding
-        the lock)."""
+        opened now if there is none (``_retire_other_trees`` first), made
+        the most recently used (holding the lock)."""
         entry = self._entries.get(key)
         if entry is None:
+            self._retire_other_trees(key, KEPT_MAIN_SWITCH_S)
             entry = _KeptMain(_open_kept_main(key[0]))
             self._entries[key] = entry
             while len(self._entries) > self.max_tables:
                 self._retire(next(iter(self._entries)))
         self._entries.move_to_end(key)
         return entry
+
+    def _retire_other_trees(self, key: tuple[str, str], recent: float = 0.0) -> None:
+        """Close the handles kept for the other trees of the MS of ``key``
+        that no read uses (holding the lock): the trees of an MS give way to
+        the one whose handle is opened; but the most recently used of them
+        if a read of it ended less than ``recent`` seconds ago (trees read
+        in turn)."""
+        idle = [
+            k
+            for k, e in self._entries.items()
+            if k[0] == key[0] and k != key and not e.users
+        ]
+        if idle and time.monotonic() - self._entries[idle[-1]].used < recent:
+            idle.pop()
+        for other in idle:
+            self._retire(other)
 
     def close_all(self) -> None:
         """Close every kept handle (those in use once their reads end)."""

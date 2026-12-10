@@ -97,6 +97,7 @@ from numpy.typing import DTypeLike
 
 from xradio._utils._casacore.backend import BACKEND, tables
 from xradio._utils._casacore.tables import casatools_serialized
+from xradio._utils.env import env_int
 from xradio._utils.list_and_array import get_pad_value
 from xradio._utils.logging import xradio_logger
 from xradio._utils.xarray_helpers import replace_empty_slices
@@ -728,15 +729,6 @@ KEPT_MAIN_NINSTANCES = 2
 KEPT_MAIN_CACHE_MIB = 256
 
 
-def _env_int(name: str, default: int | None, minimum: int) -> int | None:
-    """An integer environment variable, at least ``minimum``; ``default`` if
-    it is not set or not an integer."""
-    try:
-        return max(minimum, int(os.environ[name]))
-    except (KeyError, ValueError):
-        return default
-
-
 def _open_kept_main(ms_path: str) -> Any:
     """MAIN of an MS opened for KEPT_MAIN: read-only, without locks, with
     XRADIO_ARCAE_NINSTANCES instances (default KEPT_MAIN_NINSTANCES) and tile
@@ -747,8 +739,12 @@ def _open_kept_main(ms_path: str) -> Any:
         readonly=True,
         lockoptions={"option": "usernoread"},
         ack=False,
-        ninstances=_env_int("XRADIO_ARCAE_NINSTANCES", KEPT_MAIN_NINSTANCES, 1),
-        cache_size=_env_int("XRADIO_ARCAE_CACHE_MIB", KEPT_MAIN_CACHE_MIB, 0),
+        ninstances=env_int(
+            "XRADIO_ARCAE_NINSTANCES", default=KEPT_MAIN_NINSTANCES, minimum=1
+        ),
+        cache_size=env_int(
+            "XRADIO_ARCAE_CACHE_MIB", default=KEPT_MAIN_CACHE_MIB, minimum=0
+        ),
     )
 
 
@@ -765,7 +761,10 @@ def _spare_fds(ms_path: str) -> bool:
         files = sum(name.startswith("table.f") for name in os.listdir(ms_path))
     except (ImportError, OSError):
         return True
-    takes = _env_int("XRADIO_ARCAE_NINSTANCES", KEPT_MAIN_NINSTANCES, 1) * (files + 1)
+    ninstances = env_int(
+        "XRADIO_ARCAE_NINSTANCES", default=KEPT_MAIN_NINSTANCES, minimum=1
+    )
+    takes = ninstances * (files + 1)
     return bound == resource.RLIM_INFINITY or bound - used >= 2 * takes
 
 
@@ -1276,7 +1275,7 @@ class _SharedBands:
 
 
 SHARED_BANDS = _SharedBands(
-    _env_int("XRADIO_MSV2_SHARED_BANDS_MIB", SHARED_BANDS_MIB, 0) * 2**20
+    env_int("XRADIO_MSV2_SHARED_BANDS_MIB", default=SHARED_BANDS_MIB, minimum=0) * 2**20
 )
 
 

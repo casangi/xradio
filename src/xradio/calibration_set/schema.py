@@ -29,9 +29,9 @@ The datasets follow these conventions:
   ``frequency``, ``receptor_label``, then the label dimension of the
   components of a quantity: ``parameter_label`` or ``cartesian_pos_label``.
 * ``receptor_label`` holds receptor positions, as the ``receptor_label`` of
-  the ``antenna_xds`` of the calibrated measurement sets, whose
-  ``polarization_type`` gives the polarization of the receptor at each
-  position.
+  the ``antenna_xds`` of the calibrated measurement sets, and
+  ``polarization_type`` the polarization of the receptor at each position,
+  as in the ``antenna_xds``.
 * A Jones matrix is a ``GAIN`` over ``receptor_label`` (rows: the receptor
   at each position) and ``parameter_label`` (columns: the nominal
   polarizations ``X`` and ``Y``, or ``R`` and ``L``, to which each receptor
@@ -65,7 +65,10 @@ from typing import Literal
 
 import numpy
 
-from xradio.measurement_set.schema import QuantityInPerSquareMetersArray
+from xradio.measurement_set.schema import (
+    QuantityInPerSquareMetersArray,
+    UnitsDimensionless,
+)
 from xradio.schema.bases import (
     dict_schema,
     xarray_dataarray_schema,
@@ -75,6 +78,7 @@ from xradio.schema.coordinates import (
     AntennaNameArrayBase,
     FrequencyCoordArrayBase,
     ReceptorLabelArrayBase,
+    ScanArrayBase,
     TimeCoordArrayBase,
 )
 from xradio.schema.dimensions import (
@@ -88,8 +92,10 @@ from xradio.schema.dimensions import (
 )
 from xradio.schema.info import CreatorDictBase, SchemaVersionAttrs
 from xradio.schema.measures import (
+    AllowedSpectralCoordFrames,
     FrequencySamplingArrayBase,
     QuantityArrayBase,
+    QuantityInHertzArray,
     QuantityInMetersArray,
     QuantityInRadiansArray,
     QuantityInSecondsArray,
@@ -111,11 +117,6 @@ ParameterLabel = Literal["parameter_label"]
 """ Labels of the components of one calibrated quantity, such as the columns
 of a Jones matrix. """
 
-# Units
-UnitsDimensionless = Literal["dimensionless"]
-""" Units of dimensionless quantities (spelled as in the measurement set
-schema). """
-
 
 # Coordinates
 @xarray_dataarray_schema
@@ -124,7 +125,7 @@ class TimeCoordArray(TimeCoordArrayBase):
     interval of each solution. See also
     :py:class:`~xradio.schema.measures.TimeArray`."""
 
-    integration_time: Attr[QuantityInSecondsArray] | None = None
+    integration_time: Attr[QuantityInSecondsArray] = None
     """ The nominal solution interval. Units of seconds. """
 
 
@@ -136,13 +137,21 @@ class FrequencyCoordArray(FrequencyCoordArrayBase):
     dimension of length one), with ``channel_width`` the width of the
     interval."""
 
+    spectral_window_name: Attr[str]
+    """ Name of the spectral window of the calibrated data, as the
+    ``spectral_window_name`` of its frequency coordinate. """
     reference_frequency: Attr[SpectralCoordArray]
     """ The frequency at which a parameterised frequency dependence has the
     value of its offset: the phase ramp of a delay, for example, is
     ``PHASE + 2 * pi * DELAY * (frequency - reference_frequency)``. """
-    spectral_window_name: Attr[str] | None = None
-    """ Name of the spectral window of the calibrated data, as the
-    ``spectral_window_name`` of its frequency coordinate. """
+
+    _: KW_ONLY
+
+    channel_width: Attr[QuantityInHertzArray]
+    """ The width of the frequency interval of each solution. """
+    observer: Attr[AllowedSpectralCoordFrames]
+    """ Spectral reference frame of the frequencies, as the ``observer`` of the
+    frequency coordinate of the calibrated data (typically ``"TOPO"``). """
 
 
 @xarray_dataarray_schema
@@ -157,12 +166,14 @@ class ReceptorLabelArray(ReceptorLabelArrayBase):
     """Receptor label coordinate of the calibration datasets: the positions
     of the receptors of the feed of each antenna (the rows of a Jones
     matrix). The labels are those of the ``receptor_label`` coordinate of the
-    ``antenna_xds`` of the calibrated measurement sets, whose
-    ``polarization_type`` gives the polarization of the receptor at each
-    position for each antenna. The labels are positions, for example
+    ``antenna_xds`` of the calibrated measurement sets, and the
+    ``polarization_type`` coordinate gives the polarization of the receptor
+    at each position for each antenna. The labels are positions, for example
     ``pol_0`` and ``pol_1``, not polarizations, so that they are the same for
     linear and circular feeds."""
 
+    data: Data[ReceptorLabel, str]
+    """ Receptor positions, as in the ``antenna_xds``. """
     long_name: Attr[str] | None = "Receptor label"
 
 
@@ -183,7 +194,7 @@ class ParameterLabelArray:
 class DirectionCoordArray:
     """Direction coordinate of the direction-dependent calibration datasets:
     an index of the directions (facets) within one field of view. The optional
-    ``DIRECTION_CENTER`` data variable gives the sky coordinates of each
+    ``CENTER_DIRECTION`` data variable gives the sky coordinates of each
     direction."""
 
     data: Data[Direction, numpy.int64 | numpy.int32]
@@ -263,6 +274,12 @@ class EffectiveChannelWidthArray(FrequencySamplingArrayBase):
     antenna_name: Coordof[AntennaNameArray] | None = None
 
 
+@xarray_dataarray_schema
+class ScanArray(ScanArrayBase):
+    """Scan name coordinate of the calibration datasets: the scan of the data
+    of each solution."""
+
+
 # Information
 @dict_schema
 class CreatorDict(CreatorDictBase):
@@ -290,11 +307,11 @@ class CalibrationXdsBase(SchemaVersionAttrs):
     """ Name of the reference antenna, if the solve used one. """
 
     field_name: Coord[Time, str] | None = None
-    """ Name of the field of each solution, if each solution derives from the
-    data of one field. """
-    scan_name: Coord[Time, str] | None = None
-    """ Name of the scan of each solution, if each solution derives from the
-    data of one scan. """
+    """ Field name of each solution, if each solution derives from the data
+    of one field. """
+    scan_name: Coordof[ScanArray] | None = None
+    """ Scan name of each solution, if each solution derives from the data of
+    one scan. """
 
     TIME_CENTROID: Dataof[TimeSamplingArray] | None = None
     """ The time centroid of the data of each solution, which includes the
@@ -329,6 +346,9 @@ class PhenomenologicalGainXds(SpectralCalibrationXdsBase):
     antenna_name: Coordof[AntennaNameArray]
     frequency: Coordof[FrequencyCoordArray]
     receptor_label: Coordof[ReceptorLabelArray]
+    polarization_type: Coord[tuple[AntennaName, ReceptorLabel], str]
+    """ Polarization type to which the receptor at each position responds
+    (``"X"``, ``"Y"``, ``"R"`` or ``"L"``), as in the ``antenna_xds``. """
     parameter_label: Coordof[ParameterLabelArray]
     """ The nominal polarizations to which each receptor responds, the
     columns of the Jones matrix, for example ``["X", "Y"]`` or
@@ -363,6 +383,9 @@ class AntennaGainXds(SpectralCalibrationXdsBase):
     antenna_name: Coordof[AntennaNameArray]
     frequency: Coordof[FrequencyCoordArray]
     receptor_label: Coordof[ReceptorLabelArray]
+    polarization_type: Coord[tuple[AntennaName, ReceptorLabel], str]
+    """ Polarization type to which the receptor at each position responds
+    (``"X"``, ``"Y"``, ``"R"`` or ``"L"``), as in the ``antenna_xds``. """
 
     GAIN: Data[tuple[Time, AntennaName, Frequency, ReceptorLabel], GainArray]
     """ Complex gain of each receptor. """
@@ -431,6 +454,9 @@ class BandpassXds(SpectralCalibrationXdsBase):
     antenna_name: Coordof[AntennaNameArray]
     frequency: Coordof[FrequencyCoordArray]
     receptor_label: Coordof[ReceptorLabelArray]
+    polarization_type: Coord[tuple[AntennaName, ReceptorLabel], str]
+    """ Polarization type to which the receptor at each position responds
+    (``"X"``, ``"Y"``, ``"R"`` or ``"L"``), as in the ``antenna_xds``. """
 
     GAIN: Data[tuple[Time, AntennaName, Frequency, ReceptorLabel], GainArray]
     """ Complex gain of each receptor and channel. """
@@ -455,6 +481,9 @@ class LeakageXds(SpectralCalibrationXdsBase):
     antenna_name: Coordof[AntennaNameArray]
     frequency: Coordof[FrequencyCoordArray]
     receptor_label: Coordof[ReceptorLabelArray]
+    polarization_type: Coord[tuple[AntennaName, ReceptorLabel], str]
+    """ Polarization type to which the receptor at each position responds
+    (``"X"``, ``"Y"``, ``"R"`` or ``"L"``), as in the ``antenna_xds``. """
 
     GAIN: Data[tuple[Time, AntennaName, Frequency, ReceptorLabel], GainArray]
     """ Leakage of each receptor and channel: the off-diagonal element of
@@ -482,6 +511,9 @@ class DelayXds(SpectralCalibrationXdsBase):
     antenna_name: Coordof[AntennaNameArray]
     frequency: Coordof[FrequencyCoordArray]
     receptor_label: Coordof[ReceptorLabelArray]
+    polarization_type: Coord[tuple[AntennaName, ReceptorLabel], str]
+    """ Polarization type to which the receptor at each position responds
+    (``"X"``, ``"Y"``, ``"R"`` or ``"L"``), as in the ``antenna_xds``. """
 
     PHASE: Data[
         tuple[Time, AntennaName, Frequency, ReceptorLabel], QuantityInRadiansArray
@@ -508,8 +540,6 @@ class AntennaPositionsXds(CalibrationXdsBase):
 
     time: Coordof[TimeCoordArray]
     antenna_name: Coordof[AntennaNameArray]
-    cartesian_pos_label: Coord[CartesianPosLabel, str]
-    """ Labels of the components of the offsets, typically ``("x", "y", "z")``. """
 
     ANTENNA_POSITION_OFFSET: Data[
         tuple[Time, AntennaName, CartesianPosLabel], QuantityInMetersArray
@@ -518,6 +548,9 @@ class AntennaPositionsXds(CalibrationXdsBase):
     (``ANTENNA_POSITION`` of the ``antenna_xds``). """
     FLAG: Data[tuple[Time, AntennaName], SolutionFlagArray]
     """ Solution flags. """
+
+    cartesian_pos_label: Coord[CartesianPosLabel, str] = ("x", "y", "z")
+    """ Labels of the components of the offsets, typically ``("x", "y", "z")``. """
 
     _: KW_ONLY
 
@@ -538,6 +571,9 @@ class FringeFitXds(SpectralCalibrationXdsBase):
     antenna_name: Coordof[AntennaNameArray]
     frequency: Coordof[FrequencyCoordArray]
     receptor_label: Coordof[ReceptorLabelArray]
+    polarization_type: Coord[tuple[AntennaName, ReceptorLabel], str]
+    """ Polarization type to which the receptor at each position responds
+    (``"X"``, ``"Y"``, ``"R"`` or ``"L"``), as in the ``antenna_xds``. """
 
     PHASE: Data[
         tuple[Time, AntennaName, Frequency, ReceptorLabel], QuantityInRadiansArray
@@ -578,6 +614,9 @@ class DirectionDependentPhenomenologicalGainXds(SpectralCalibrationXdsBase):
     antenna_name: Coordof[AntennaNameArray]
     frequency: Coordof[FrequencyCoordArray]
     receptor_label: Coordof[ReceptorLabelArray]
+    polarization_type: Coord[tuple[AntennaName, ReceptorLabel], str]
+    """ Polarization type to which the receptor at each position responds
+    (``"X"``, ``"Y"``, ``"R"`` or ``"L"``), as in the ``antenna_xds``. """
     parameter_label: Coordof[ParameterLabelArray]
     """ The nominal polarizations to which each receptor responds, the
     columns of the Jones matrix, for example ``["X", "Y"]`` or
@@ -593,7 +632,7 @@ class DirectionDependentPhenomenologicalGainXds(SpectralCalibrationXdsBase):
 
     sky_dir_label: Coord[SkyDirLabel, str] | None = None
     """ Coordinate labels of sky directions (typically shape 2 and 'ra', 'dec'). """
-    DIRECTION_CENTER: Data[tuple[Direction], SkyCoordArray] | None = None
+    CENTER_DIRECTION: Data[tuple[Direction], SkyCoordArray] | None = None
     """ Sky coordinates of the center of each direction. """
 
     _: KW_ONLY
@@ -625,7 +664,7 @@ class IonosphereXds(CalibrationXdsBase):
 
     sky_dir_label: Coord[SkyDirLabel, str] | None = None
     """ Coordinate labels of sky directions (typically shape 2 and 'ra', 'dec'). """
-    DIRECTION_CENTER: Data[tuple[Direction], SkyCoordArray] | None = None
+    CENTER_DIRECTION: Data[tuple[Direction], SkyCoordArray] | None = None
     """ Sky coordinates of the center of each direction. """
 
     _: KW_ONLY

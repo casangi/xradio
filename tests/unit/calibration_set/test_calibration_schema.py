@@ -121,7 +121,17 @@ def _coord(name: str) -> xr.DataArray:
         return xr.DataArray(
             1.7e9 + 60.0 * np.arange(size),
             dims="time",
-            attrs={"type": "time", "units": "s", "scale": "utc", "format": "unix"},
+            attrs={
+                "type": "time",
+                "units": "s",
+                "scale": "utc",
+                "format": "unix",
+                "integration_time": {
+                    "data": 60.0,
+                    "dims": [],
+                    "attrs": {"type": "quantity", "units": "s"},
+                },
+            },
         )
     if name == "frequency":
         hertz = {"type": "spectral_coord", "units": "Hz", "observer": "TOPO"}
@@ -130,6 +140,7 @@ def _coord(name: str) -> xr.DataArray:
             dims="frequency",
             attrs={
                 **hertz,
+                "spectral_window_name": "spw_0",
                 "reference_frequency": {"data": 1.0e9, "dims": [], "attrs": hertz},
                 "channel_width": {
                     "data": 1.0e6,
@@ -171,7 +182,13 @@ def make_calibration_xds(cal_type: str) -> xr.Dataset:
     }
     if jones_structure is not None:
         attrs["jones_structure"] = jones_structure
-    return xr.Dataset(data_vars, {dim: _coord(dim) for dim in dims}, attrs)
+    coords = {dim: _coord(dim) for dim in dims}
+    if "receptor_label" in dims:
+        coords["polarization_type"] = (
+            ("antenna_name", "receptor_label"),
+            np.array([["X", "Y"]] * SIZES["antenna_name"]),
+        )
+    return xr.Dataset(data_vars, coords, attrs)
 
 
 @pytest.mark.parametrize("cal_type", CATALOGUE)
@@ -186,6 +203,10 @@ def test_schema_matches_catalogue(cal_type):
         assert units_attr.literal == [units], name
     assert required["FLAG"].dimensions == [list(flag_dims)]
     assert required["FLAG"].dtypes == ["|b1"]
+    # As in the measurement set schema, receptors come with their polarizations
+    coords = {coord.name for coord in schema.coordinates if not coord.optional}
+    has_receptors = any("receptor_label" in dims for dims, _ in quantities.values())
+    assert ("polarization_type" in coords) == has_receptors
     attrs = {attr.name: attr for attr in schema.attributes}
     assert attrs["type"].literal == [cal_type]
     if jones_structure is None:

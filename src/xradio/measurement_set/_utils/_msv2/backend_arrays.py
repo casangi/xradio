@@ -81,6 +81,7 @@ The arrays pickle to their path, runs, open token and column description
 import atexit
 import collections
 import contextlib
+import dataclasses
 import functools
 import hashlib
 import json
@@ -1960,6 +1961,46 @@ def one_cell_shape(storage: ColumnStorage | None, cell_shape: tuple[int, ...]) -
     return bool(cubes)
 
 
+@dataclasses.dataclass(frozen=True)
+class ColumnTiling:
+    """
+    How the 2-D (chan, pol) cells of a MAIN column are stored in tiles, for
+    its channel-sliced reads (``MSv2MainColumnArray``): found from the
+    column's storage when the MS is opened (``from_spec``), and pickled with
+    the array. The default, WHOLE_CELLS: whole cells are read.
+
+    Attributes
+    ----------
+    channels : int
+        Channels of a tile, at most the cell's (``channel_tiling``); 0:
+        whole cells are read.
+    band_bytes : int
+        Bytes of the tiles of one band of ``channels`` channels
+        (``channel_tiling``), for the bound of the tile cache of a
+        channel-sliced read.
+    bridge : bool
+        Whether a channel-sliced read may bridge gaps of rows of other
+        partitions (``one_cell_shape``); False: the partition's rows only.
+    dm_name : str
+        Name of the column's data manager (``ColumnStorage.dm_name``; "": not
+        known), whose tile cache a channel-sliced read bounds
+        (TILE_CACHE_BOUNDS).
+    all_pols : bool
+        Whether the tiles hold all the polarizations of the cells
+        (``tiles_hold_all_polarizations``).
+    """
+
+    channels: int = 0
+    band_bytes: int = 0
+    bridge: bool = False
+    dm_name: str = ""
+    all_pols: bool = False
+
+
+# The tiling of a column whose cells are read whole
+WHOLE_CELLS = ColumnTiling()
+
+
 class MSv2MainColumnArray(MSv2BackendArray):
     """
     One data variable of the main xds of an MSv4, read from a MAIN column of
@@ -1973,14 +2014,14 @@ class MSv2MainColumnArray(MSv2BackendArray):
     Sliced reads: the cells of a column of CHANNEL_SLICED_COLUMNS (values as
     read: VISIBILITY*, SPECTRUM*, FLAG, WEIGHT from WEIGHT_SPECTRUM; the real
     part of VISIBILITY_CORRECTED and VISIBILITY_MODEL in single-dish data)
-    whose 2-D (chan, pol) cells are stored in tiles of ``tile_channels``
+    whose 2-D (chan, pol) cells are stored in tiles of ``tiling.channels``
     channels (``channel_tiling``) are read, with python-casacore or arcae,
     for the range of channels and the range of polarizations of a selection
     that does not hold every element of the cells (``_cell_ranges``;
     casacore reads the tiles that hold them and copies the ranges alone);
     with casatools (no sliced reads), and for other columns, whole cells.
     A range of fewer polarizations than the cells' is read with all of them
-    if the tiles hold them all (``tile_all_pols``). The selected channels
+    if the tiles hold them all (``tiling.all_pols``). The selected channels
     and polarizations are taken in numpy afterwards from what was read, so
     the values are the same.
 
@@ -2019,27 +2060,12 @@ class MSv2MainColumnArray(MSv2BackendArray):
         of the whole partition, ``_check_weight_spectrum_cells``).
     node : str
         Name of the MSv4 node (for messages).
-    tile_channels : int, optional
-        Channels of the column's tiles, at most the cell's
-        (``channel_tiling``, when the MS was opened), 0 (default) for
-        whole-cell reads. Ignored (0) for a column that is not in
-        CHANNEL_SLICED_COLUMNS, cells that are not 2-D or a converted cell
-        shape that is not the cell shape.
-    tile_band_bytes : int, optional
-        Bytes of the tiles of one band of ``tile_channels`` channels
-        (``channel_tiling``), for the bound of the tile cache of a
-        channel-sliced read.
-    tile_bridge : bool, optional
-        Whether a channel-sliced read may bridge gaps of rows of other
-        partitions (``one_cell_shape`` of the column when the MS was
-        opened), by default False: the partition's rows only.
-    tile_dm : str, optional
-        Name of the column's data manager when the MS was opened
-        (``ColumnStorage.dm_name``; "": not known), whose tile cache a
-        channel-sliced read bounds (TILE_CACHE_BOUNDS).
-    tile_all_pols : bool, optional
-        Whether the column's tiles hold all the polarizations of the cells
-        (``tiles_hold_all_polarizations``), by default False.
+    tiling : ColumnTiling, optional
+        How the column's cells are tiled, found when the MS was opened, by
+        default WHOLE_CELLS (whole-cell reads). Ignored (WHOLE_CELLS) for a
+        column that is not in CHANNEL_SLICED_COLUMNS, cells that are not 2-D,
+        a converted cell shape that is not the cell shape, or tiles of no
+        channels or of more than a cell's.
     repeated : bool, optional
         Whether the values are those of the cells (1-D, of polarizations)
         converted for one channel and repeated along frequency (shape (time,
@@ -2061,11 +2087,7 @@ class MSv2MainColumnArray(MSv2BackendArray):
         transform: Callable[[np.ndarray], np.ndarray] | None = None,
         verified: bool = True,
         node: str = "",
-        tile_channels: int = 0,
-        tile_band_bytes: int = 0,
-        tile_bridge: bool = False,
-        tile_dm: str = "",
-        tile_all_pols: bool = False,
+        tiling: ColumnTiling = WHOLE_CELLS,
         repeated: bool = False,
         reverse_channels: bool = False,
     ):
@@ -2094,13 +2116,9 @@ class MSv2MainColumnArray(MSv2BackendArray):
             self.col in CHANNEL_SLICED_COLUMNS
             and len(self.cell_shape) == 2
             and self.shape[2:] == self.cell_shape
-            and 0 < int(tile_channels) <= self.cell_shape[0]
+            and 0 < tiling.channels <= self.cell_shape[0]
         )
-        self.tile_channels = int(tile_channels) if sliced else 0
-        self.tile_band_bytes = max(0, int(tile_band_bytes)) if sliced else 0
-        self.tile_bridge = bool(tile_bridge) and sliced
-        self.tile_dm = str(tile_dm) if sliced else ""
-        self.tile_all_pols = bool(tile_all_pols) and sliced
+        self.tiling = tiling if sliced else WHOLE_CELLS
         self.repeated = bool(repeated)
         self.reverse_channels = bool(reverse_channels)
 
@@ -2123,14 +2141,18 @@ class MSv2MainColumnArray(MSv2BackendArray):
         (``frequency_constant``: WEIGHT and SIGMA, which the converter's
         postprocess_main_column repeats along frequency) is ``repeated``:
         converted by postprocess_main_column for one channel."""
-        tile_channels, tile_band_bytes, tile_bridge = 0, 0, False
-        tile_all_pols = False
+        tiling = WHOLE_CELLS
         if spec.col in CHANNEL_SLICED_COLUMNS:
-            tile_channels, tile_band_bytes = channel_tiling(
+            channels, band_bytes = channel_tiling(
                 storage, spec.cell_shape, spec.grid_dtype
             )
-            tile_bridge = one_cell_shape(storage, spec.cell_shape)
-            tile_all_pols = tiles_hold_all_polarizations(storage, spec.cell_shape)
+            tiling = ColumnTiling(
+                channels,
+                band_bytes,
+                bridge=one_cell_shape(storage, spec.cell_shape),
+                dm_name="" if storage is None else storage.dm_name,
+                all_pols=tiles_hold_all_polarizations(storage, spec.cell_shape),
+            )
         transform = spec.transform
         if spec.frequency_constant:
             transform = functools.partial(
@@ -2147,11 +2169,7 @@ class MSv2MainColumnArray(MSv2BackendArray):
             transform,
             spec.verified,
             node,
-            tile_channels,
-            tile_band_bytes,
-            tile_bridge,
-            "" if storage is None else storage.dm_name,
-            tile_all_pols,
+            tiling,
             spec.frequency_constant,
             reverse_channels,
         )
@@ -2177,10 +2195,10 @@ class MSv2MainColumnArray(MSv2BackendArray):
         The channels [c0, c1) and polarizations [p0, p1) that a sliced read
         of the selected channels and polarizations (sorted unique) reads:
         the range of each. None (whole cells) if the column is not read in
-        slices (``tile_channels`` 0) or the ranges hold every channel and
+        slices (``tiling.channels`` 0) or the ranges hold every channel and
         polarization.
         """
-        if not self.tile_channels:
+        if not self.tiling.channels:
             return None
         ranges = tuple(
             (int(sel[0]), int(sel[-1]) + 1) if sel.size else (0, n)
@@ -2208,13 +2226,14 @@ class MSv2MainColumnArray(MSv2BackendArray):
         read were kept; nothing with the bound). The bytes read are the same
         without a bound and with bounds of 16 MiB to 1 GiB: the tiles that
         the rows of two runs share are read again either way, as with whole
-        cells. The bound is set while the read runs
-        (TILE_CACHE_BOUNDS), on the column's data manager (``tile_dm``): for
-        the other columns it stores too, and for every handle of MAIN open in
-        the process at that time.
+        cells. The bound is set while the read runs (TILE_CACHE_BOUNDS), on
+        the column's data manager (``tiling.dm_name``): for the other columns
+        it stores too, and for every handle of MAIN open in the process at
+        that time.
         """
-        bands = (c1 - 1) // self.tile_channels - c0 // self.tile_channels + 1
-        needed = -(-2 * bands * self.tile_band_bytes // 2**20)
+        channels = self.tiling.channels
+        bands = (c1 - 1) // channels - c0 // channels + 1
+        needed = -(-2 * bands * self.tiling.band_bytes // 2**20)
         return max(CHANNEL_SLICE_MIN_CACHE_MIB, needed)
 
     def _read_cells(
@@ -2232,7 +2251,7 @@ class MSv2MainColumnArray(MSv2BackendArray):
         last row wins) but for those ranges only (the column is in
         CHANNEL_SLICED_COLUMNS: the transform converts value by value, as for
         whole cells). Gaps of rows of other partitions are bridged only in a
-        column of one cell shape (``tile_bridge``). Read into ``out`` (a
+        column of one cell shape (``tiling.bridge``). Read into ``out`` (a
         block of the result: of the grid's shape and dtype, and the
         transform's, its channels in reverse order with
         ``reverse_channels``) if given, else in the order of the MSv2. With
@@ -2266,8 +2285,8 @@ class MSv2MainColumnArray(MSv2BackendArray):
                 grid,
                 chan=slice(c0, c1),
                 pol=slice(p0, p1),
-                bridge=self.tile_bridge,
-                cell_pols=self.cell_shape[1] if self.tile_all_pols else 0,
+                bridge=self.tiling.bridge,
+                cell_pols=self.cell_shape[1] if self.tiling.all_pols else 0,
                 reverse_channels=reverse,
             )
         if self.transform is not None:
@@ -2291,7 +2310,7 @@ class MSv2MainColumnArray(MSv2BackendArray):
         GETCOL_MAX_BYTES and not the whole column (see
         ``read_rows_to_grid``), by a table without in-place reads that reads
         the cells of row numbers (``ROW_READ_METHOD``, the arcae shim): one
-        call, of every polarization with ``tile_all_pols``, whose values go
+        call, of every polarization with ``tiling.all_pols``, whose values go
         straight into their cells, as ``read_rows_to_grid`` reads them,
         without its planning (Python, holding the GIL: a quarter of the time
         of a read of a few hundred rows). False (nothing read) for any other
@@ -2300,7 +2319,7 @@ class MSv2MainColumnArray(MSv2BackendArray):
         rows = plan.grid.rows
         first, last = int(rows[0]), int(rows[-1])
         (c0, c1), (p0, p1) = ranges
-        q0, q1 = (0, self.cell_shape[1]) if self.tile_all_pols else (p0, p1)
+        q0, q1 = (0, self.cell_shape[1]) if self.tiling.all_pols else (p0, p1)
         shape = (rows.size, c1 - c0, q1 - q0)
         if (
             not hasattr(table, ROW_READ_METHOD)
@@ -2357,10 +2376,10 @@ class MSv2MainColumnArray(MSv2BackendArray):
         first channels of the MSv2). A band of which no read takes the rest
         (of a selection of the last channels, or of a chunk of channels
         alone) is kept until idle (SHARED_BAND_IDLE_S)."""
-        if SHARED_BANDS.max_bytes <= 0 or not self.tile_all_pols:
+        if SHARED_BANDS.max_bytes <= 0 or not self.tiling.all_pols:
             return False
         (c0, c1), (p0, p1) = ranges
-        T, (n_chan, n_pol) = self.tile_channels, self.cell_shape
+        T, (n_chan, n_pol) = self.tiling.channels, self.cell_shape
         last = c0 == 0 if self.reverse_channels else c1 == n_chan
         if T >= n_chan and (
             c1 - c0 == n_chan
@@ -2399,7 +2418,7 @@ class MSv2MainColumnArray(MSv2BackendArray):
         With ``reverse``, the grid holds the channels in reverse order.
         """
         (c0, c1), (p0, p1) = ranges
-        T, (n_chan, n_pol) = self.tile_channels, self.cell_shape
+        T, (n_chan, n_pol) = self.tiling.channels, self.cell_shape
         rows = plan.grid.rows
         row0, nrow = int(rows[0]), int(rows.size)
         flat = grid.reshape((plan.grid.ncells,) + grid.shape[2:])
@@ -2648,7 +2667,7 @@ class MSv2MainColumnArray(MSv2BackendArray):
         key: tuple[slice, ...],
     ) -> np.ndarray:
         """The values of a selection read with the index ``entry``. Of a
-        column whose channels are tiled (``tile_channels``), with
+        column whose channels are tiled (``tiling.channels``), with
         python-casacore or arcae, only the selection's ranges of channels and
         polarizations are read (``_cell_ranges``); with arcae, the bands of
         tiles they hold part of are shared with the reads of their other
@@ -2702,7 +2721,7 @@ class MSv2MainColumnArray(MSv2BackendArray):
                                         self.index.ms_path,
                                         self.col,
                                         self._channel_cache_mib(*cell_ranges[0]),
-                                        self.tile_dm,
+                                        self.tiling.dm_name,
                                     )
                                 )
                             # (arcae bounds its tile caches itself, 128 MiB

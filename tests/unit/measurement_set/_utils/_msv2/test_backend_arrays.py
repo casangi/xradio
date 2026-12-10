@@ -4,6 +4,7 @@ import builtins
 import collections
 import contextlib
 import copy
+import dataclasses
 import os
 import pickle
 import shutil
@@ -24,6 +25,7 @@ from xradio.measurement_set._utils._msv2 import backend_arrays, conversion, stre
 from xradio.measurement_set._utils._msv2._tables.read_rows import ColumnStorage
 from xradio.measurement_set._utils._msv2.backend_arrays import (
     INDEX_MEMO,
+    ColumnTiling,
     MSv2BackendArray,
     MSv2MainColumnArray,
     OnesArray,
@@ -846,7 +848,7 @@ def test_sliced_reads_of_ranges_go_into_the_result(
                 reference[name].isel(sel).values,
                 f"{name} {sel}",
             )
-            sliced = lazy[name]._data.array.tile_channels and BACKEND != "casatools"
+            sliced = lazy[name]._data.array.tiling.channels and BACKEND != "casatools"
             assert (taken == []) == bool(direct and sliced), (name, sel)
 
 
@@ -1495,19 +1497,13 @@ def test_channel_sliced_arrays(col, cell_shape, shape, tile_channels, expected):
         np.float32,
         np.float32,
         cell_shape,
-        tile_channels=tile_channels,
-        tile_band_bytes=100,
-        tile_dm="TiledData",
+        tiling=ColumnTiling(tile_channels, 100, dm_name="TiledData"),
     )
-    assert array.tile_channels == expected
-    assert array.tile_band_bytes == (100 if expected else 0)
-    assert array.tile_dm == ("TiledData" if expected else "")
+    assert array.tiling.channels == expected
+    assert array.tiling.band_bytes == (100 if expected else 0)
+    assert array.tiling.dm_name == ("TiledData" if expected else "")
     restored = pickle.loads(pickle.dumps(array))
-    assert (restored.tile_channels, restored.tile_band_bytes, restored.tile_dm) == (
-        array.tile_channels,
-        array.tile_band_bytes,
-        array.tile_dm,
-    )
+    assert restored.tiling == array.tiling
 
 
 def test_reversed_channels_need_a_channel_axis():
@@ -1606,9 +1602,9 @@ def test_channel_sliced_reads_equal_the_converter_reads(backend_ms, monkeypatch,
     for name, width in tiles.items():
         variable = lazy[name]
         array = variable._data.array
-        assert array.tile_channels == width, name
+        assert array.tiling.channels == width, name
         # (WEIGHT_SPECTRUM: tiles of 1 polarization)
-        assert array.tile_all_pols == (name != "WEIGHT_CORRECTED"), name
+        assert array.tiling.all_pols == (name != "WEIGHT_CORRECTED"), name
         cell_pols.clear()
         for sel in _channel_selections(n_chan):
             sliced.clear()
@@ -1626,7 +1622,7 @@ def test_channel_sliced_reads_equal_the_converter_reads(backend_ms, monkeypatch,
                 assert sliced and set(sliced) == {(chan, pol)}, (name, sel, sliced)
             else:
                 assert not sliced, (name, sel, sliced)
-        assert cell_pols == {2 if array.tile_all_pols else 0}, name
+        assert cell_pols == {2 if array.tiling.all_pols else 0}, name
         chunked = variable.isel(frequency=slice(2, 9)).chunk({"time": 7})
         with dask.config.set(scheduler="threads"):
             assert_same_values(
@@ -2030,8 +2026,8 @@ def test_shared_band_reads_equal_the_converter_reads(
         assert_same_values(got, reference[name].values, f"{name} {chunks}")
         assert len(backend_arrays.SHARED_BANDS) == 0, name
         assert not backend_arrays.SHARED_BANDS._left, name
-        T, n_chan = array.tile_channels, array.cell_shape[0]
-        if BACKEND != "arcae" or not array.tile_all_pols or not 0 < T < n_chan:
+        T, n_chan = array.tiling.channels, array.cell_shape[0]
+        if BACKEND != "arcae" or not array.tiling.all_pols or not 0 < T < n_chan:
             assert not shared and not calls, name
             continue
         # (tiles of 3 channels: chunks of 2 and 4 channels across them; the
@@ -2061,7 +2057,7 @@ def test_whole_cell_bands_of_time_chunks_read_once(backend_ms, monkeypatch, idx)
         variable, expected = lazy[name], reference[name]
         array = variable._data.array
         n_chan, n_pol = array.cell_shape
-        assert array.tile_all_pols and array.tile_channels == n_chan, name
+        assert array.tiling.all_pols and array.tiling.channels == n_chan, name
         assert array.reverse_channels == (idx == 2), name
         calls.clear()
         # (blocks of 50 of the 300 rows; chunks of 5, 5, 5 and 1 channels)
@@ -2357,10 +2353,10 @@ def test_channel_sliced_reads_bound_the_tile_cache(backend_ms, monkeypatch):
     )
     # (the maximum before: none, 0)
     assert calls == [("DATA", backend_arrays.CHANNEL_SLICE_MIN_CACHE_MIB), ("DATA", 0)]
-    array.tile_band_bytes = 7 * 2**20  # 3 bands: 2 x 3 x 7 MiB
+    array.tiling = dataclasses.replace(array.tiling, band_bytes=7 * 2**20)
     calls.clear()
     variable.isel(sel).values  # noqa: B018
-    assert calls == [("DATA", 42), ("DATA", 0)]
+    assert calls == [("DATA", 42), ("DATA", 0)]  # 3 bands: 2 x 3 x 7 MiB
     assert array._channel_cache_mib(0, 3) == 16 and array._channel_cache_mib(0, 9) == 42
     assert array._channel_cache_mib(2, 7) == 42 and array._channel_cache_mib(3, 6) == 16
     assert len(backend_arrays.TILE_CACHE_BOUNDS) == 0
@@ -2519,7 +2515,7 @@ def test_channel_sliced_reads_bound_the_tile_cache_of_the_data_manager(
     lazy, reference, _ = lazy_and_reference(msname, 0)
     for name in ("VISIBILITY", "VISIBILITY_CORRECTED", "FLAG"):
         array = lazy[name]._data.array
-        assert (array.tile_channels, array.tile_dm) == (3, SHARED_DM), name
+        assert (array.tiling.channels, array.tiling.dm_name) == (3, SHARED_DM), name
         sel = {"frequency": slice(4, 9)}
         assert_same_values(
             lazy[name].isel(sel).values, reference[name].isel(sel).values, name
@@ -2672,7 +2668,7 @@ def test_channel_sliced_reads_of_interleaved_rows(
     names = ("VISIBILITY", "VISIBILITY_CORRECTED", "FLAG", "WEIGHT_CORRECTED")
     for name in names:
         array = lazy[name]._data.array
-        assert array.tile_channels and array.tile_bridge == (kind == "one_shape")
+        assert array.tiling.channels and array.tiling.bridge == (kind == "one_shape")
     n_times = lazy["VISIBILITY"].sizes["time"]
     for sub_block_bytes in (128 * 2**20, 1, 300):
         monkeypatch.setattr(backend_arrays, "SUB_BLOCK_BYTES", sub_block_bytes)
@@ -2716,7 +2712,7 @@ def test_channel_sliced_reads_read_fewer_bytes(backend_ms):
     variable = lazy["VISIBILITY"]
     array = variable._data.array
     whole = copy.copy(array)
-    whole.tile_channels = 0
+    whole.tiling = backend_arrays.WHOLE_CELLS
     whole_variable = lazy_variable(whole, variable.dims)
 
     def rchar():
@@ -2767,9 +2763,9 @@ def test_open_msv2_arrays_read_channel_slices(backend_ms):
             data = ds[name].variable._data
             while not isinstance(data, MSv2BackendArray):
                 data = data.array
-            assert data.tile_channels == width, (node.name, name)
+            assert data.tiling.channels == width, (node.name, name)
             whole = copy.copy(data)
-            whole.tile_channels = 0
+            whole.tiling = backend_arrays.WHOLE_CELLS
             n_chan = ds.sizes["frequency"]
             for sel in ({"frequency": slice(4, 5)}, {"frequency": [n_chan - 1, 2]}):
                 key = xr.core.indexing.OuterIndexer(

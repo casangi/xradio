@@ -14,6 +14,7 @@ def open_asdm(
     partition_scheme: list[str] = None,
     include_processor_types: list[str] = None,
     include_spectral_resolution_types: list[str] = None,
+    include_correlation_mode: str = "cross_and_auto",
     with_pointing: bool = False,
     pointing_for_only_spectral_resolution_types: list[str] = None,
     ephemeris_interpolate: bool = True,
@@ -62,6 +63,11 @@ def open_asdm(
     ephemeris_interpolate: bool, optional
         Whether to interpolate ephemeris data to the correlated_xds time
         coordinate. True by default.
+    include_correlation_mode: str, optional
+        Correlation products to expose: ``"cross_and_auto"`` (default) or
+        ``"auto_only"``. This is the equivalent of importasdm's ``ocorr_mode``.
+        For example, ``"auto_only"`` turns the ``CROSS_AND_AUTO`` data of a
+        single-dish ASDM into a spectrum dataset over antennas.
 
     Returns
     -------
@@ -100,6 +106,7 @@ def open_asdm(
         partition_scheme,
         include_processor_types,
         include_spectral_resolution_types,
+        include_correlation_mode,
     )
 
     asdm_name = Path(asdm_path).name
@@ -131,9 +138,10 @@ def open_asdm(
             msv4_xdt = open_partition(
                 asdm,
                 partition_descr,
-                with_pointing,
-                pointing_for_only_spectral_resolution_types,
-                ephemeris_interpolate,
+                include_correlation_mode,
+                with_pointing=with_pointing,
+                pointing_for_only_spectral_resolution_types=pointing_for_only_spectral_resolution_types,
+                ephemeris_interpolate=ephemeris_interpolate,
             )
         except RuntimeError as exc:
             trace = traceback.format_exc()

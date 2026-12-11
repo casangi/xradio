@@ -207,11 +207,18 @@ def test_VisibilitySpectrumArray__raw_indexing_method_returns_bdf_loader_result(
         VisibilitySpectrumArray,
     )
 
-    def fake_load_visibilities(paths, spw_id, time_indices_by_bdf, key):
+    def fake_load_visibilities(
+        paths,
+        spw_id,
+        time_indices_by_bdf,
+        key,
+        include_correlation_mode="cross_and_auto",
+    ):
         assert paths == ["bdf_1"]
         assert spw_id == 3
         assert time_indices_by_bdf == {"bdf_1": [0, 1]}
         assert key == (slice(0, 2), slice(0, 2))
+        assert include_correlation_mode == "cross_and_auto"
         return expected
 
     expected = np.array([[1 + 2j, 3 + 4j], [5 + 6j, 7 + 8j]], dtype=np.complex64)
@@ -316,11 +323,18 @@ def test_FlagArray__raw_indexing_method(
 def test_FlagArray__raw_indexing_method_returns_bdf_loader_result(monkeypatch):
     from xradio.measurement_set._utils._asdm.asdm_backend_arrays import FlagArray
 
-    def fake_load_flags(paths, spw_id, time_indices_by_bdf, key):
+    def fake_load_flags(
+        paths,
+        spw_id,
+        time_indices_by_bdf,
+        key,
+        include_correlation_mode="cross_and_auto",
+    ):
         assert paths == ["bdf_1"]
         assert spw_id == 3
         assert time_indices_by_bdf == {"bdf_1": [10, 11]}
         assert key == (slice(0, 2), slice(0, 2))
+        assert include_correlation_mode == "cross_and_auto"
         return expected
 
     expected = np.array([[True, False], [False, True]], dtype=bool)

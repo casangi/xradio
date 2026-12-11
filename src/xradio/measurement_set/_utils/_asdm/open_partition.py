@@ -20,6 +20,9 @@ from xradio.measurement_set._utils._asdm import asdm_backend_arrays
 from xradio.measurement_set._utils._asdm._utils._bdf.load_time import (
     load_times_from_partition_bdfs,
 )
+from xradio.measurement_set._utils._asdm._utils.correlation_mode import (
+    effective_correlation_mode,
+)
 from xradio.measurement_set._utils._asdm._utils.metadata_tables import (
     exp_asdm_table_to_df,
 )
@@ -43,6 +46,7 @@ from xradio.measurement_set.schema import MSV4_SCHEMA_VERSION
 def open_partition(
     asdm: pyasdm.ASDM,
     partition_descr: dict[str, np.ndarray],
+    include_correlation_mode: str = "cross_and_auto",
     with_pointing: bool = False,
     pointing_for_only_spectral_resolution_types: list[str] = None,
     ephemeris_interpolate: bool = True,
@@ -70,6 +74,9 @@ def open_partition(
     ephemeris_interpolate: bool, optional
         Whether to interpolate ephemeris data to the correlated_xds time
         coordinate. True by default.
+    include_correlation_mode: str, optional
+        Correlation products to expose: ``"cross_and_auto"`` (default) or
+        ``"auto_only"``.
 
     Returns
     -------
@@ -79,7 +86,7 @@ def open_partition(
 
     # correlated_xds with already populated coordinates, data variables and info_dicts
     correlated_xds, num_antenna, spw_id, is_single_dish = create_correlated_xds(
-        asdm, partition_descr
+        asdm, partition_descr, include_correlation_mode
     )
 
     # antenna_xds
@@ -164,6 +171,7 @@ def open_partition(
 def create_correlated_xds(
     asdm: pyasdm.ASDM,
     partition_descr: dict[str, np.ndarray],
+    include_correlation_mode: str = "cross_and_auto",
 ) -> tuple[xr.DataTree, int, int, bool]:
     """
     Create an MSv4 dataset for a partition of correlated ASDM data.
@@ -218,7 +226,7 @@ def create_correlated_xds(
     info_dicts = create_info_dicts(asdm, xds, partition_descr)
     xds.attrs.update(info_dicts)
 
-    is_single_dish = find_if_single_dish(asdm)
+    is_single_dish = find_if_single_dish(asdm, include_correlation_mode)
     if xds.attrs["processor_info"]["type"] == "RADIOMETER":
         xds.attrs["type"] = "radiometer"
     else:
@@ -232,7 +240,9 @@ def create_correlated_xds(
         bdf_spw_id,
         time_vars,
         time_indices_by_bdf,
-    ) = create_coordinates(asdm, partition_descr, is_spectrum_xds)
+    ) = create_coordinates(
+        asdm, partition_descr, is_spectrum_xds, include_correlation_mode
+    )
     xds = _assign_coords_and_attributes(xds, coords, coord_attrs)
 
     xds = xds.assign(time_vars)
@@ -243,6 +253,7 @@ def create_correlated_xds(
             partition_descr["BDFPath"],
             bdf_spw_id,
             time_indices_by_bdf,
+            include_correlation_mode,
         )
     )
     for axis in ("time", "frequency"):
@@ -270,17 +281,24 @@ def create_correlated_xds(
     return xds, num_antenna, spw_id, is_single_dish
 
 
-def find_if_single_dish(asdm: pyasdm.ASDM) -> bool:
+def find_if_single_dish(
+    asdm: pyasdm.ASDM, include_correlation_mode: str = "cross_and_auto"
+) -> bool:
     """Determine whether the ASDM is single-dish.
 
     The ASDM is considered single-dish when every referenced configuration has
     a correlation mode ``AUTO_ONLY``. Configuration descriptions not referenced
-    by the ``Main`` table are ignored.
+    by the ``Main`` table are ignored. ``include_correlation_mode`` selects the correlation
+    products to expose (as in importasdm's ``ocorr_mode``), so that e.g. a
+    ``CROSS_AND_AUTO`` configuration can be seen as auto-only.
 
     Parameters
     ----------
     asdm : pyasdm.ASDM
         ASDM object
+    include_correlation_mode : str
+        Correlation products to expose: ``"cross_and_auto"`` (default) or
+        ``"auto_only"``.
 
     Returns
     -------
@@ -307,12 +325,12 @@ def find_if_single_dish(asdm: pyasdm.ASDM) -> bool:
         )
     ]
 
+    effective_modes = unique_used_configs_df["correlationMode"].apply(
+        lambda mode: effective_correlation_mode(mode, include_correlation_mode)
+    )
     is_single_dish = (
         not unique_used_configs_df.empty
-        and (
-            unique_used_configs_df["correlationMode"]
-            == pyasdm.enumerations.CorrelationMode.AUTO_ONLY
-        ).all()
+        and (effective_modes == pyasdm.enumerations.CorrelationMode.AUTO_ONLY).all()
     )
     return is_single_dish
 
@@ -323,6 +341,7 @@ def create_data_vars(
     bdf_paths: list[str],
     bdf_spw_id: int,
     time_indices_by_bdf: dict,
+    include_correlation_mode: str = "cross_and_auto",
 ) -> dict[str, tuple]:
     """
     Create lazy-backed data-variable definitions for a partition.
@@ -405,6 +424,7 @@ def create_data_vars(
                 bdf_paths,
                 bdf_spw_id,
                 time_indices_by_bdf,
+                include_correlation_mode,
             )
         ),
         data_attrs,
@@ -421,7 +441,11 @@ def create_data_vars(
         dims_data_weight_flag,
         xr.core.indexing.LazilyIndexedArray(
             asdm_backend_arrays.FlagArray(
-                shape_vis_weight_flag, bdf_paths, bdf_spw_id, time_indices_by_bdf
+                shape_vis_weight_flag,
+                bdf_paths,
+                bdf_spw_id,
+                time_indices_by_bdf,
+                include_correlation_mode,
             )
         ),
         {
@@ -441,6 +465,7 @@ def create_coordinates(
     asdm: pyasdm.ASDM,
     partition_descr: dict[str, np.ndarray],
     is_spectrum_xds: bool = False,
+    include_correlation_mode: str = "cross_and_auto",
 ) -> tuple[dict, dict, int, int, dict]:
     """
     Create partition coordinates, coordinate attributes, and time variables.
@@ -513,7 +538,9 @@ def create_coordinates(
     )
 
     antenna_or_baseline_coords, num_antenna, len_antenna_or_baseline_coords = (
-        _create_antenna_or_baseline_coords(asdm, partition_descr, is_spectrum_xds)
+        _create_antenna_or_baseline_coords(
+            asdm, partition_descr, is_spectrum_xds, include_correlation_mode
+        )
     )
     coords.update(antenna_or_baseline_coords)
 
@@ -583,11 +610,12 @@ def _create_antenna_or_baseline_coords(
     asdm: pyasdm.ASDM,
     partition_descr: dict[str, np.ndarray],
     is_spectrum_xds: bool,
+    include_correlation_mode: str = "cross_and_auto",
 ) -> tuple[dict, int, int]:
     if is_spectrum_xds:
         return _create_antenna_coords(asdm, partition_descr)
     else:
-        return _create_baseline_coords(asdm, partition_descr)
+        return _create_baseline_coords(asdm, partition_descr, include_correlation_mode)
 
 
 def _create_antenna_coords(
@@ -633,6 +661,7 @@ def _create_antenna_coords(
 def _create_baseline_coords(
     asdm: pyasdm.ASDM,
     partition_descr: dict[str, np.ndarray],
+    include_correlation_mode: str = "cross_and_auto",
 ) -> tuple[dict, int, int]:
     coords_baselines = {}
     sdm_main_attrs = ["time", "configDescriptionId", "fieldId", "numAntenna"]
@@ -658,7 +687,9 @@ def _create_baseline_coords(
         config_description_df["configDescriptionId"] == config_description_id
     ]
     num_antenna = config["numAntenna"].item()
-    correlation_mode = config["correlationMode"].item()
+    correlation_mode = effective_correlation_mode(
+        config["correlationMode"].item(), include_correlation_mode
+    )
     if correlation_mode == pyasdm.enumerations.CorrelationMode.AUTO_ONLY:
         auto_corr_indices = np.arange(num_antenna)
         baseline_antenna1_id = baseline_antenna2_id = auto_corr_indices
@@ -668,7 +699,8 @@ def _create_baseline_coords(
         )
     else:
         raise RuntimeError(
-            "Only AUTO_ONLY and CROSS_AND_AUTO correlation modes supported in ALMA. Found {correlation_mode=}"
+            "Only AUTO_ONLY and CROSS_AND_AUTO correlation modes supported in ALMA. "
+            f"Found {correlation_mode=} for {include_correlation_mode=}"
         )
 
     sdm_antenna_attrs = [

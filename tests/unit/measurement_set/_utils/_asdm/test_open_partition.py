@@ -575,9 +575,10 @@ def _open_partition_with_fake_bdfs(asdm, monkeypatch, frequency, time):
     reads = []
 
     def reader(array):
-        def read(*args):
-            reads.append(args[-1])
-            return array[args[-1]]
+        def read(*args, **kwargs):
+            key = args[3] if len(args) >= 4 else args[-1]
+            reads.append(key)
+            return array[key]
 
         return read
 

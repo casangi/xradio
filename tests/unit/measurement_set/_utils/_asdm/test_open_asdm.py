@@ -197,7 +197,7 @@ def test_open_datatree_reverses_decreasing_frequency(
     monkeypatch.setattr(
         "xradio.measurement_set._utils._asdm.asdm_backend_arrays."
         "load_visibilities_from_partition_bdfs",
-        lambda *args: stored[args[-1]],
+        lambda *args, **kwargs: stored[args[3]],
     )
     ps_xdt = xr.open_datatree(
         "/unused_path/foo",

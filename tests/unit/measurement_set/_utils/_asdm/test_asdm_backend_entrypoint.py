@@ -89,10 +89,13 @@ def test_open_datatree_mocked_open_asdm():
             None,
             None,
             None,
-            None,
-            None,
-            True,
+            "cross_and_auto",
         )
+        assert mock_open_asdm.call_args[1] == {
+            "with_pointing": None,
+            "pointing_for_only_spectral_resolution_types": None,
+            "ephemeris_interpolate": True,
+        }
 
 
 def test_xarray_open_groups():

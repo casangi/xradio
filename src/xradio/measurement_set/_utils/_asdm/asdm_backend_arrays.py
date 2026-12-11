@@ -82,6 +82,7 @@ class VisibilitySpectrumArray(ASDMBackendArray):
         bdf_paths: list[str],
         bdf_spw_id: int,
         time_indices_by_bdf: dict,
+        include_correlation_mode: str = "cross_and_auto",
     ):
         # Different sizes accepted in the schema could be
         # supported if ever needed via dtype parameter(s).
@@ -95,12 +96,17 @@ class VisibilitySpectrumArray(ASDMBackendArray):
         self._bdf_paths = bdf_paths
         self._bdf_spw_id = bdf_spw_id
         self._time_indices_by_bdf = time_indices_by_bdf
+        self._include_correlation_mode = include_correlation_mode
 
     def _raw_indexing_method(self, key: tuple) -> np.ndarray:
         xradio_logger().debug(f" VisibilitySpectrumArray._raw_indexing_method, {key=}")
         try:
             selected_data = load_visibilities_from_partition_bdfs(
-                self._bdf_paths, self._bdf_spw_id, self._time_indices_by_bdf, key
+                self._bdf_paths,
+                self._bdf_spw_id,
+                self._time_indices_by_bdf,
+                key,
+                self._include_correlation_mode,
             )
         except Exception as exc:
             trace = traceback.format_exc()
@@ -141,17 +147,23 @@ class FlagArray(ASDMBackendArray):
         bdf_paths: list[str],
         bdf_spw_id: int,
         time_indices_by_bdf: dict,
+        include_correlation_mode: str = "cross_and_auto",
     ):
         super().__init__(shape, np.dtype("bool"))
         self._bdf_paths = bdf_paths
         self._bdf_spw_id = bdf_spw_id
         self._time_indices_by_bdf = time_indices_by_bdf
+        self._include_correlation_mode = include_correlation_mode
 
     def _raw_indexing_method(self, key: tuple) -> np.ndarray:
         xradio_logger().debug(f" FlagArray._raw_indexing_method, {key=}")
         try:
             selected_flags = load_flags_from_partition_bdfs(
-                self._bdf_paths, self._bdf_spw_id, self._time_indices_by_bdf, key
+                self._bdf_paths,
+                self._bdf_spw_id,
+                self._time_indices_by_bdf,
+                key,
+                self._include_correlation_mode,
             )
         except Exception as exc:
             trace = traceback.format_exc()

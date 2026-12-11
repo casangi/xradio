@@ -6,6 +6,10 @@ import pandas as pd
 import pyasdm
 
 from xradio._utils.logging import xradio_logger
+from xradio.measurement_set._utils._asdm._utils.correlation_mode import (
+    effective_correlation_mode,
+    validate_correlation_mode,
+)
 from xradio.measurement_set._utils._asdm._utils.metadata_tables import (
     exp_asdm_table_to_df,
 )
@@ -17,6 +21,7 @@ def create_partitions(
     partition_scheme: list[str],
     include_processor_types: list[str] = None,
     include_spectral_resolution_types: list[str] = None,
+    include_correlation_mode: str = "cross_and_auto",
 ) -> list[dict]:
     """
     TODO
@@ -34,6 +39,10 @@ def create_partitions(
         when opening the ASDM, produce MSv4s only for partitions with these processor types.
         Possible values are "CORRELATOR", "SPECTROMETER", "RADIOMETER".
         Default is None, which is interpreted as include all possible types.
+    include_correlation_mode:
+        Correlation products to expose: "cross_and_auto" (default) or
+        "auto_only". This is the equivalent of importasdm's ``ocorr_mode``.
+        Configurations that contain no data for the selection are dropped.
 
     """
 
@@ -48,6 +57,7 @@ def create_partitions(
         return pd.to_datetime(time_unix, unit="s")
 
     start = time.perf_counter()
+    include_correlation_mode = validate_correlation_mode(include_correlation_mode)
 
     sdm_main_attrs = [
         "time",  # here for now to keep an eye on it
@@ -78,6 +88,7 @@ def create_partitions(
     sdm_config_description_attrs = [
         "configDescriptionId",
         "dataDescriptionId",
+        "correlationMode",
     ]  # , "processorId"]
     if include_processor_types:
         sdm_config_description_attrs.append("processorType")
@@ -119,6 +130,29 @@ def create_partitions(
             raise RuntimeError(
                 "No partitions left after filtering spectral resolution types"
             )
+
+    if include_correlation_mode != "cross_and_auto":
+        config_description_before_df = config_description_df
+        keep = config_description_df["correlationMode"].apply(
+            lambda mode: (
+                effective_correlation_mode(mode, include_correlation_mode) is not None
+            )
+        )
+        config_description_df = config_description_df.loc[keep]
+        xradio_logger().info(
+            f"Keeping only partitions with data for correlation mode selection "
+            f"{include_correlation_mode!r}. From the ConfigDescription table, with "
+            f"{config_description_before_df.shape[0]} rows, "
+            f"{config_description_df.shape[0]} rows are kept"
+        )
+        if config_description_df.empty:
+            raise RuntimeError(
+                f"No partitions left after filtering correlation mode {include_correlation_mode!r}"
+            )
+
+    # Not part of the partition description: open_partition reads it from the
+    # ConfigDescription table when it needs it.
+    config_description_df = config_description_df.drop(columns=["correlationMode"])
 
     # Explode the list in ConfigDescription/dataDescriptionId
     config_description_df = config_description_df.explode(

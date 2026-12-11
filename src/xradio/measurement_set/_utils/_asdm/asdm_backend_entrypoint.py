@@ -37,6 +37,7 @@ class ASDMBackendEntryPoint(BackendEntrypoint):
         partition_scheme: list[str] = None,
         include_processor_types: list[str] = None,
         include_spectral_resolution_types: list[str] = None,
+        include_correlation_mode: str = "cross_and_auto",
         with_pointing: bool = None,
         pointing_for_only_spectral_resolution_types: list[str] = None,
         ephemeris_interpolate: bool = True,
@@ -50,9 +51,10 @@ class ASDMBackendEntryPoint(BackendEntrypoint):
             partition_scheme,
             include_processor_types,
             include_spectral_resolution_types,
-            with_pointing,
-            pointing_for_only_spectral_resolution_types,
-            ephemeris_interpolate,
+            include_correlation_mode,
+            with_pointing=with_pointing,
+            pointing_for_only_spectral_resolution_types=pointing_for_only_spectral_resolution_types,
+            ephemeris_interpolate=ephemeris_interpolate,
         )
 
     def open_groups_as_dict(

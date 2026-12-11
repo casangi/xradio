@@ -607,6 +607,25 @@ def test_tables_state_lists_the_files_of_a_table_once_per_state(ms_copy, monkeyp
     assert len(table_lock_file.TABLE_FILES_MEMO) == 1
 
 
+def test_ms_tables_state_lists_a_linked_sub_table(ms_copy, tmp_path):
+    """A sub-table of an MS that is a link to a table elsewhere is in
+    ms_tables_state (by the path of the link, not followed): a change of
+    its files changes the state."""
+    msname = ms_copy("dense")
+    target = tmp_path / "elsewhere" / "POINTING"
+    target.parent.mkdir()
+    link = os.path.join(msname, "POINTING")
+    os.rename(link, target)
+    os.symlink(target, link)
+    paths, state = table_lock_file.ms_tables_state(msname)
+    assert link in paths and str(target) not in paths
+    assert table_lock_file.ms_tables_state(msname) == (paths, state)
+    data_file = os.path.join(target, "table.f0")
+    stat = os.stat(data_file)
+    os.utime(data_file, ns=(stat.st_atime_ns, stat.st_mtime_ns + 10**9))
+    assert table_lock_file.ms_tables_state(msname)[1] != state
+
+
 def test_read_table_lock_parses_a_content_once(ms_copy, monkeypatch):
     """read_table_lock parses the content of a lock file once
     (_SYNC_DATA_MEMO, bounded), and that of a written table again."""

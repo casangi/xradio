@@ -478,7 +478,10 @@ def test_load_flags_from_bdf(input_never_reshape, input_spw, expected_shape):
 
         empty_slice = (slice(None), slice(None), slice(None), slice(None))
         flags = load_flags_from_bdf(
-            bdf_path, input_spw, empty_slice, input_never_reshape
+            bdf_path,
+            input_spw,
+            empty_slice,
+            never_reshape_from_all_spws=input_never_reshape,
         )
         assert isinstance(flags, np.ndarray)
         assert flags.dtype == "bool"
@@ -502,4 +505,6 @@ def test_load_flags_from_bdf_with_error():
         mock_bdf_reader.return_value.getHeader.return_value = mock_bdf_header
 
         with pytest.raises(RuntimeError, match="Error while loading flags from a BDF"):
-            _flags = load_flags_from_bdf(bdf_path, 1, (slice(None),) * 4, True)
+            _flags = load_flags_from_bdf(
+                bdf_path, 1, (slice(None),) * 4, never_reshape_from_all_spws=True
+            )

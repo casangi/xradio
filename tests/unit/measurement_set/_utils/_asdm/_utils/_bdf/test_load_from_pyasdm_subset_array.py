@@ -298,6 +298,7 @@ def test__load_vis_subset():
         12345.6,
         pyasdm.enumerations.ProcessorType.CORRELATOR,
         empty_slice,
+        {"correlation_mode": pyasdm.enumerations.CorrelationMode.CROSS_AND_AUTO},
     )
 
     assert isinstance(visibilities, np.ndarray)

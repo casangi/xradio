@@ -15,13 +15,16 @@ import pyasdm
 
 from xradio._utils.logging import xradio_logger
 from xradio.measurement_set._utils._asdm._utils._bdf.array_indexing import (
-    calc_auto_cross_baseline_slices,
     find_data_components_needed,
-    is_empty_selection,
+    make_cross_auto_ranges,
 )
 from xradio.measurement_set._utils._asdm._utils._bdf.shapes import (
     add_cross_and_auto_flag_shapes,
     full_shape_to_output_filled_flags_shape,
+)
+from xradio.measurement_set._utils._asdm._utils.correlation_mode import (
+    auto_data_present,
+    cross_data_present,
 )
 
 
@@ -57,6 +60,7 @@ def load_visibilities_all_subsets(
             scale_factor,
             processor_type,
             array_slice,
+            bdf_descr,
         )
 
         vis_per_subset.append(vis_subset)
@@ -72,36 +76,33 @@ def _load_vis_subset(
     scale_factor: float,
     processor_type: pyasdm.enumerations.ProcessorType,
     array_slice: tuple[slice, ...],
+    bdf_descr: dict,
 ) -> np.ndarray:
-    auto_data_present = "autoData" in subset and subset["autoData"]["present"]
-    cross_data_present = "crossData" in subset and subset["crossData"]["present"]
+    has_auto_data = "autoData" in subset and subset["autoData"]["present"]
+    has_cross_data = "crossData" in subset and subset["crossData"]["present"]
 
     cross_baseline_len = guessed_shape[1]
     nantennas = guessed_shape[2]
-    cross_baseline_slice, auto_baseline_slice = calc_auto_cross_baseline_slices(
-        array_slice[1], cross_baseline_len, nantennas, cross_data_present
+    cross_baseline_slice, auto_baseline_slice = make_cross_auto_ranges(
+        array_slice[1], bdf_descr, cross_baseline_len, nantennas
     )
-    if is_empty_selection(cross_baseline_slice, cross_baseline_len):
-        cross_baseline_slice = None
-    if is_empty_selection(auto_baseline_slice, nantennas):
-        auto_baseline_slice = None
 
-    if auto_data_present:
-        if auto_baseline_slice is not None:
-            auto_array_slice = (array_slice[0], auto_baseline_slice, *array_slice[2:])
+    vis_subset_auto = None
+    if auto_baseline_slice is not None:
+        if not has_auto_data:
+            # Never allowed for ALMA (BDF doc) and seems so in real life
+            raise RuntimeError("autoData not present!")
+        auto_array_slice = (array_slice[0], auto_baseline_slice, *array_slice[2:])
 
-            vis_subset_auto = _load_vis_subset_auto_data(
-                subset["autoData"]["arr"],
-                guessed_shape,
-                baseband_spw_idxs,
-                auto_array_slice,
-            )
-    else:
-        # Never allowed for ALMA (BDF doc) and seems so in real life
-        raise RuntimeError("autoData not present!")
+        vis_subset_auto = _load_vis_subset_auto_data(
+            subset["autoData"]["arr"],
+            guessed_shape,
+            baseband_spw_idxs,
+            auto_array_slice,
+        )
 
     vis_subset_cross = None
-    if cross_data_present and cross_baseline_slice is not None:
+    if has_cross_data and cross_baseline_slice is not None:
         cross_array_slice = (array_slice[0], cross_baseline_slice, *array_slice[2:4])
         vis_subset_cross = _load_vis_subset_cross_data(
             subset["crossData"]["arr"],
@@ -286,6 +287,7 @@ def load_flags_all_subsets(
     guessed_shape: dict[str, tuple[int, ...]],
     baseband_spw_idxs: tuple[int, int],
     array_slice: tuple[slice, ...],
+    selected_mode=None,
 ) -> np.ndarray:
     flag_per_subset = []
     while bdf_reader.hasSubset():
@@ -299,7 +301,11 @@ def load_flags_all_subsets(
             return None
 
         flag_subset = _load_flags_subset(
-            subset, guessed_shape, baseband_spw_idxs, array_slice
+            subset,
+            guessed_shape,
+            baseband_spw_idxs,
+            array_slice,
+            selected_mode,
         )
 
         flag_per_subset.append(flag_subset)
@@ -391,6 +397,7 @@ def _load_flags_subset(
     guessed_shape: dict[str, tuple[int, ...]],
     baseband_spw_idxs: tuple[int, int],
     array_slice: tuple[slice, ...],
+    selected_mode=None,
 ) -> np.ndarray:
     """
     Loads the flags array from one subset in a BDF. The subset includes all the SPWs in the BDF.
@@ -399,6 +406,12 @@ def _load_flags_subset(
     The returned array does not have the frequency dim, as it is not effectively used in the BDFs.
     That will need to be added by the calling code.
     """
+    if selected_mode is None:
+        selected_mode = (
+            pyasdm.enumerations.CorrelationMode.CROSS_AND_AUTO
+            if guessed_shape["cross"]
+            else pyasdm.enumerations.CorrelationMode.AUTO_ONLY
+        )
 
     if "flags" in subset and subset["flags"]["present"]:
         shape, baseband_spw_idxs = _try_alternatives_guessed_shape(
@@ -406,14 +419,22 @@ def _load_flags_subset(
         )
 
         shape = add_cross_and_auto_flag_shapes(guessed_shape)
+        select_cross = cross_data_present(selected_mode)
+        select_auto = auto_data_present(selected_mode)
+        cross_baseline_len = guessed_shape["cross"][1] if guessed_shape["cross"] else 0
 
         # could also check the last dim of guessed_shape["auto"]
         # and guessed_shape["cross"]
         if guessed_shape["auto"][-1] != 3:
             flag_array = subset["flags"]["arr"].reshape(shape)
             flag_subset = flag_array[..., baseband_spw_idxs[0], baseband_spw_idxs[1], :]
+            if select_cross and not select_auto:
+                flag_subset = flag_subset[:, :cross_baseline_len, :]
+            elif select_auto and not select_cross:
+                flag_subset = flag_subset[:, cross_baseline_len:, :]
         else:
             flag_array = subset["flags"]["arr"]
+            cross_subset = None
             if guessed_shape["cross"]:
                 # first (bl) block => use directly as is
                 # second (ant) block => 3pol, so expand XY to YX
@@ -441,13 +462,24 @@ def _load_flags_subset(
                 ..., baseband_spw_idxs[0], baseband_spw_idxs[1], :
             ]
 
-            if guessed_shape["cross"]:
+            if select_cross and select_auto and cross_subset is not None:
                 flag_subset = np.concatenate([cross_subset, auto_subset], axis=1)
+            elif select_cross:
+                flag_subset = cross_subset
             else:
                 flag_subset = auto_subset
 
     else:
-        shape = add_cross_and_auto_flag_shapes(guessed_shape)
+        select_cross = cross_data_present(selected_mode)
+        select_auto = auto_data_present(selected_mode)
+        if select_cross and select_auto:
+            shape = add_cross_and_auto_flag_shapes(guessed_shape)
+        elif select_cross:
+            shape = guessed_shape["cross"]
+        elif select_auto:
+            shape = guessed_shape["auto"]
+        else:
+            raise RuntimeError(f"No correlation products selected for {selected_mode=}")
         flag_subset = np.full(
             full_shape_to_output_filled_flags_shape(shape), False, dtype="bool"
         )

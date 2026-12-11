@@ -2,7 +2,38 @@
 Functions related to indexing of the dimensions of the VISIBILITY and FLAG arrays.
 """
 
-import pyasdm
+from xradio.measurement_set._utils._asdm._utils.correlation_mode import (
+    auto_data_present,
+    cross_data_present,
+    selected_correlation_mode,
+)
+
+
+def make_cross_auto_ranges(
+    baseline_selection: slice | int | None,
+    bdf_descr: dict,
+    cross_baseline_len: int,
+    antenna_len: int,
+) -> tuple[slice | int | None, slice | int | None]:
+    """Map a baseline selection onto the cross and auto blocks.
+
+    Returns the selection for each block, or ``None`` when the block is not
+    part of the selected correlation products or the selection is empty.
+    """
+    selected_mode = selected_correlation_mode(bdf_descr)
+    include_cross = cross_data_present(selected_mode) and cross_data_present(
+        bdf_descr.get("correlation_mode")
+    )
+    include_auto = auto_data_present(selected_mode)
+
+    cross_selection, auto_selection = calc_auto_cross_baseline_slices(
+        baseline_selection, cross_baseline_len, antenna_len, include_cross
+    )
+    if not include_cross or is_empty_selection(cross_selection, cross_baseline_len):
+        cross_selection = None
+    if not include_auto or is_empty_selection(auto_selection, antenna_len):
+        auto_selection = None
+    return cross_selection, auto_selection
 
 
 def make_time_bounds_from_selection(
@@ -313,24 +344,24 @@ def find_data_components_needed(
     if not array_slice:
         return ["autoData", "crossData"]
 
-    cross_data_present = (
-        bdf_descr["correlation_mode"] != pyasdm.enumerations.CorrelationMode.AUTO_ONLY
-    )
+    selected_mode = selected_correlation_mode(bdf_descr)
+    has_cross = cross_data_present(selected_mode)
+    has_auto = auto_data_present(selected_mode)
     antenna_len = bdf_descr["num_antenna"]
     cross_baseline_len = int(antenna_len * (antenna_len - 1) / 2)
 
     cross_baseline_slice, auto_baseline_slice = calc_auto_cross_baseline_slices(
-        array_slice[1], cross_baseline_len, antenna_len, cross_data_present
+        array_slice[1], cross_baseline_len, antenna_len, has_cross
     )
-    if is_empty_selection(cross_baseline_slice, cross_baseline_len):
+    if not has_cross or is_empty_selection(cross_baseline_slice, cross_baseline_len):
         cross_baseline_slice = None
-    if is_empty_selection(auto_baseline_slice, antenna_len):
+    if not has_auto or is_empty_selection(auto_baseline_slice, antenna_len):
         auto_baseline_slice = None
 
     components_needed = []
     if auto_baseline_slice is not None:
         components_needed.append("autoData")
-    if cross_data_present and cross_baseline_slice is not None:
+    if cross_baseline_slice is not None:
         components_needed.append("crossData")
 
     return components_needed

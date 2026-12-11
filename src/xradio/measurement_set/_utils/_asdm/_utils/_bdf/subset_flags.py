@@ -11,11 +11,16 @@ from xradio.measurement_set._utils._asdm._utils._bdf.shapes import (
     add_cross_and_auto_flag_shapes,
     full_shape_to_output_filled_flags_shape,
 )
+from xradio.measurement_set._utils._asdm._utils.correlation_mode import (
+    auto_data_present,
+    cross_data_present,
+)
 
 
 def make_subset_empty_flags(
     guessed_shape: dict[str, tuple[int, ...]],
     array_slice: tuple[slice, ...] | None,
+    selected_mode=None,
 ) -> np.ndarray:
     """All-False flags with the shape of the selected flag elements.
 
@@ -30,6 +35,8 @@ def make_subset_empty_flags(
         time, baseline and polarization entries are applied here: the returned
         array has no frequency axis yet, as the BDF flags are per SPW. The
         selection is implicit in the shape of the result.
+    selected_mode : pyasdm.enumerations.CorrelationMode or None
+        Correlation products to expose. ``None`` keeps both blocks.
 
     Returns
     -------
@@ -37,9 +44,15 @@ def make_subset_empty_flags(
         Boolean array of shape ``(time, baseline, polarization)`` after the
         selection.
     """
-    shape = full_shape_to_output_filled_flags_shape(
-        add_cross_and_auto_flag_shapes(guessed_shape)
-    )
+    if selected_mode is None:
+        shape = add_cross_and_auto_flag_shapes(guessed_shape)
+    elif cross_data_present(selected_mode) and auto_data_present(selected_mode):
+        shape = add_cross_and_auto_flag_shapes(guessed_shape)
+    elif cross_data_present(selected_mode):
+        shape = guessed_shape["cross"]
+    else:
+        shape = guessed_shape["auto"]
+    shape = full_shape_to_output_filled_flags_shape(shape)
     flags = np.zeros(shape, dtype="bool")
     if array_slice:
         flags = flags[array_slice[0], array_slice[1], array_slice[3]]

@@ -46,6 +46,12 @@ from xradio.measurement_set._utils._asdm._utils._bdf.subset_flags import (
     expand_frequency_in_flags_subset,
     make_subset_empty_flags,
 )
+from xradio.measurement_set._utils._asdm._utils.correlation_mode import (
+    auto_data_present,
+    cross_data_present,
+    effective_correlation_mode,
+    validate_correlation_mode,
+)
 
 
 def load_visibilities_from_partition_bdfs(
@@ -58,7 +64,9 @@ def load_visibilities_from_partition_bdfs(
         slice(None),
         slice(None),
     ),
+    include_correlation_mode: str = "cross_and_auto",
 ) -> np.ndarray:
+    include_correlation_mode = validate_correlation_mode(include_correlation_mode)
     cumulative_vis = []
     start = time.perf_counter()
 
@@ -76,7 +84,12 @@ def load_visibilities_from_partition_bdfs(
         bdfs_in_selected_times, bdf_time_slices, strict=True
     ):
         array_slice = (time_slice, *array_slice[1:])
-        visibility_blob = load_visibilities_from_bdf(bdf_path, spw_id, array_slice)
+        visibility_blob = load_visibilities_from_bdf(
+            bdf_path,
+            spw_id,
+            array_slice,
+            include_correlation_mode,
+        )
         cumulative_vis.append(visibility_blob)
 
     visibility = np.concatenate(cumulative_vis)
@@ -90,14 +103,22 @@ def load_visibilities_from_partition_bdfs(
     return visibility
 
 
-def make_bdf_description(bdf_header: pyasdm.bdf.BDFHeader) -> dict:
+def make_bdf_description(
+    bdf_header: pyasdm.bdf.BDFHeader, include_correlation_mode: str = "cross_and_auto"
+) -> dict:
+    include_correlation_mode = validate_correlation_mode(include_correlation_mode)
+    correlation_mode = bdf_header.getCorrelationMode()
     bdf_descr = {
         # packed/TIM: dimensionality == 0
         "dimensionality": bdf_header.getDimensionality(),
         "num_time": bdf_header.getNumTime(),
         "processor_type": bdf_header.getProcessorType(),
         "binary_types": bdf_header.getBinaryTypes(),
-        "correlation_mode": bdf_header.getCorrelationMode(),
+        "correlation_mode": correlation_mode,
+        "selected_correlation_mode": effective_correlation_mode(
+            correlation_mode, include_correlation_mode
+        ),
+        "include_correlation_mode": include_correlation_mode,
         "apc": bdf_header.getAPClist(),
         "num_antenna": bdf_header.getNumAntenna(),
         "basebands": bdf_header.getBasebandsList(),
@@ -110,18 +131,24 @@ def load_visibilities_from_bdf(
     bdf_path: str,
     spw_id: int,
     array_slice: tuple[slice, ...],
+    include_correlation_mode: str = "cross_and_auto",
     never_reshape_from_all_spws: bool = True,
 ) -> np.ndarray:
     bdf_reader = pyasdm.bdf.BDFReader()
     bdf_reader.open(bdf_path)
     bdf_header = bdf_reader.getHeader()
 
-    bdf_descr = make_bdf_description(bdf_header)
+    bdf_descr = make_bdf_description(bdf_header, include_correlation_mode)
 
     check_correlation_mode(bdf_descr["correlation_mode"])
     check_basebands(bdf_descr["basebands"])
+    required_components = []
+    if auto_data_present(bdf_descr["selected_correlation_mode"]):
+        required_components.append("autoData")
+    if cross_data_present(bdf_descr["selected_correlation_mode"]):
+        required_components.append("crossData")
     ensure_presence_binary_components(
-        ["crossData", "autoData"], bdf_descr["binary_types"], bdf_path
+        required_components, bdf_descr["binary_types"], bdf_path
     )
     check_apc(bdf_descr, bdf_path)
     check_num_bin(bdf_descr, bdf_path)
@@ -166,7 +193,9 @@ def load_flags_from_partition_bdfs(
         slice(None),
         slice(None),
     ),
+    include_correlation_mode: str = "cross_and_auto",
 ) -> np.ndarray:
+    include_correlation_mode = validate_correlation_mode(include_correlation_mode)
     cumulative_flag = []
     start = time.perf_counter()
 
@@ -178,7 +207,12 @@ def load_flags_from_partition_bdfs(
         bdfs_in_selected_times, bdf_time_indices, strict=True
     ):
         array_slice = (bdf_time_slice, *array_slice[1:])
-        flag_blob = load_flags_from_bdf(bdf_path, spw_id, array_slice)
+        flag_blob = load_flags_from_bdf(
+            bdf_path,
+            spw_id,
+            array_slice,
+            include_correlation_mode,
+        )
         cumulative_flag.append(flag_blob)
 
     flag = np.concatenate(cumulative_flag)
@@ -198,6 +232,7 @@ def load_flags_from_bdf(
     bdf_path: list[str],
     spw_id: int,
     array_slice: tuple[slice, ...],
+    include_correlation_mode: str = "cross_and_auto",
     never_reshape_from_all_spws: bool = False,
 ) -> np.ndarray:
     bdf_reader = pyasdm.bdf.BDFReader()
@@ -206,7 +241,7 @@ def load_flags_from_bdf(
 
     check_flags_dims(bdf_header.getAxesNames("flags"))
 
-    bdf_descr = make_bdf_description(bdf_header)
+    bdf_descr = make_bdf_description(bdf_header, include_correlation_mode)
 
     check_correlation_mode(bdf_descr["correlation_mode"])
     check_basebands(bdf_descr["basebands"])
@@ -230,7 +265,11 @@ def load_flags_from_bdf(
             )
         else:
             bdf_flag = load_flags_all_subsets(
-                bdf_reader, guessed_shape, baseband_spw_idxs, array_slice
+                bdf_reader,
+                guessed_shape,
+                baseband_spw_idxs,
+                array_slice,
+                bdf_descr["selected_correlation_mode"],
             )
 
         if bdf_flag is None:

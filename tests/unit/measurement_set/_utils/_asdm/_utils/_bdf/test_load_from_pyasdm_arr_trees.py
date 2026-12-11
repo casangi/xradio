@@ -108,7 +108,7 @@ subset_for_load_vis_all_subsets = {
         (
             subset_empty,
             (slice(None), slice(1, 5), slice(None), slice(None)),
-            pytest.raises(RuntimeError, match="not present"),
+            no_raises(),
         ),
         (
             subset_for_load_vis_all_subsets,
@@ -138,7 +138,7 @@ subset_for_load_vis_all_subsets = {
         (
             subset_empty,
             (slice(1, 2), slice(0, 3), slice(900, 960), slice(0, 1)),
-            pytest.raises(RuntimeError, match="not present"),
+            no_raises(),
         ),
     ],
 )

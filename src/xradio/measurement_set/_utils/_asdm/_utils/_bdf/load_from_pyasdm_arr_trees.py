@@ -21,9 +21,8 @@ import pyasdm
 from xradio._utils.logging import xradio_logger
 from xradio.measurement_set._utils._asdm._utils._bdf import config
 from xradio.measurement_set._utils._asdm._utils._bdf.array_indexing import (
-    calc_auto_cross_baseline_slices,
     find_data_components_needed,
-    is_empty_selection,
+    make_cross_auto_ranges,
     make_subset_time_slice,
     make_time_bounds_from_selection,
     min_max_from_dimension_slice,
@@ -40,6 +39,10 @@ from xradio.measurement_set._utils._asdm._utils._bdf.pyasdm_get_ndarray_load_fun
 )
 from xradio.measurement_set._utils._asdm._utils._bdf.subset_flags import (
     make_subset_empty_flags,
+)
+from xradio.measurement_set._utils._asdm._utils.correlation_mode import (
+    cross_data_present,
+    selected_correlation_mode,
 )
 
 
@@ -196,21 +199,15 @@ def load_vis_subset_from_tree(
         bdf_descr["basebands"], baseband_idx, spw_idx
     )
 
-    cross_data_present = (
-        bdf_descr["correlation_mode"]
-        == pyasdm.enumerations.CorrelationMode.CROSS_AND_AUTO
-    )
     nantennas = bdf_descr["num_antenna"]  # guessed_shape[2]
     cross_baseline_len = guessed_shape[1]
-    cross_baseline_slice, auto_baseline_slice = calc_auto_cross_baseline_slices(
-        array_slice[1], cross_baseline_len, nantennas, cross_data_present
+    cross_baseline_slice, auto_baseline_slice = make_cross_auto_ranges(
+        array_slice[1], bdf_descr, cross_baseline_len, nantennas
     )
-    if is_empty_selection(cross_baseline_slice, cross_baseline_len):
-        cross_baseline_slice = None
-    if is_empty_selection(auto_baseline_slice, nantennas):
-        auto_baseline_slice = None
     vis_subset_auto = None
-    if "autoData" not in subset or not subset["autoData"]["present"]:
+    if auto_baseline_slice is not None and (
+        "autoData" not in subset or not subset["autoData"]["present"]
+    ):
         # Never allowed for ALMA (BDF doc) and seems so in real life
         raise RuntimeError(
             f"Binary component 'autoData' not present! This is never allowed in ALMA. Subset is: {subset}"
@@ -231,9 +228,9 @@ def load_vis_subset_from_tree(
 
     vis_subset_cross = None
     if (
-        "crossData" in subset
+        cross_baseline_slice is not None
+        and "crossData" in subset
         and subset["crossData"]["present"]
-        and cross_baseline_slice is not None
     ):
         baseband_description = bdf_descr["basebands"][baseband_spw_idxs[0]]
         spw_descr = baseband_description["spectralWindows"][baseband_spw_idxs[1]]
@@ -254,7 +251,10 @@ def load_vis_subset_from_tree(
     if vis_subset_auto is None and vis_subset_cross is None:
         vis_subset = None
     elif vis_subset_cross is None:
-        if cross_data_present and vis_subset_auto is not None:
+        if (
+            cross_data_present(bdf_descr["correlation_mode"])
+            and vis_subset_auto is not None
+        ):
             vis_subset_auto = vis_subset_auto.astype("complex64")
         vis_subset = vis_subset_auto
     elif vis_subset_auto is None:
@@ -516,7 +516,12 @@ def _load_flags_subset_from_tree(
             array_slice,
         )
     else:
-        flag_subset = make_subset_empty_flags(guessed_shape, array_slice)
+        selected_mode = (
+            selected_correlation_mode(bdf_descr)
+            if "include_correlation_mode" in bdf_descr
+            else None
+        )
+        flag_subset = make_subset_empty_flags(guessed_shape, array_slice, selected_mode)
 
     return flag_subset
 
@@ -539,19 +544,20 @@ def load_flags_subset_cross_and_auto_blocks_from_tree(
 
     flag_subset_integrations = []
     time_len = guessed_shape["auto"][0]
-    correlation_mode_is_auto_only = (
-        bdf_descr["correlation_mode"] == pyasdm.enumerations.CorrelationMode.AUTO_ONLY
+    raw_has_cross = cross_data_present(bdf_descr["correlation_mode"])
+    cross_selection, auto_selection = make_cross_auto_ranges(
+        array_slice[1], bdf_descr, baseline_len, antenna_len
     )
-    cross_len = 0 if correlation_mode_is_auto_only else baseline_len
-    row_min, row_max = min_max_from_dimension_slice(
-        array_slice[1], 0, cross_len + antenna_len
+    baseline_min, baseline_max = (
+        min_max_from_dimension_slice(cross_selection, 0, baseline_len)
+        if cross_selection is not None
+        else (0, 0)
     )
-    baseline_min, baseline_max = min(row_min, cross_len), min(row_max, cross_len)
-
-    baseline_min, baseline_max = min_max_from_dimension_slice(
-        array_slice[1], 0, baseline_len
+    antenna_min, antenna_max = (
+        min_max_from_dimension_slice(auto_selection, 0, antenna_len)
+        if auto_selection is not None
+        else (0, 0)
     )
-    antenna_min, antenna_max = max(row_min - cross_len, 0), max(row_max - cross_len, 0)
 
     polarization_min, polarization_max = min_max_from_dimension_slice(
         array_slice[3], 0, polarization_len
@@ -566,15 +572,13 @@ def load_flags_subset_cross_and_auto_blocks_from_tree(
         )
 
         cross_offset_addition_both = 0
-        if (
-            bdf_descr["correlation_mode"]
-            != pyasdm.enumerations.CorrelationMode.AUTO_ONLY
-        ):
+        if raw_has_cross:
             cross_offset_addition_before = offset_additions["cross"]["before"]
             cross_offset_addition_after = offset_additions["cross"]["after"]
             cross_offset_addition_both = (
                 cross_offset_addition_before + cross_offset_addition_after
             )
+        if cross_selection is not None:
             for baseline_idx in np.arange(baseline_min, baseline_max):
                 offset = (
                     time_idx * baseline_len * cross_offset_addition_both

@@ -15,12 +15,14 @@ import numpy as np
 import pyasdm
 
 from xradio.measurement_set._utils._asdm._utils._bdf.array_indexing import (
-    calc_auto_cross_baseline_slices,
-    is_empty_selection,
+    make_cross_auto_ranges,
     min_max_from_dimension_slice,
 )
 from xradio.measurement_set._utils._asdm._utils._bdf.basebands_spws import (
     find_spw_in_basebands_list,
+)
+from xradio.measurement_set._utils._asdm._utils.correlation_mode import (
+    cross_data_present,
 )
 
 
@@ -52,26 +54,15 @@ def load_visibilities_one_spw_to_ndarray(
         for spw_idx in range(0, len(bdf_descr["basebands"][bb_idx]["spectralWindows"]))
     ]
 
-    cross_data_present = (
-        bdf_descr["correlation_mode"]
-        == pyasdm.enumerations.CorrelationMode.CROSS_AND_AUTO
-    )
+    cross_data_in_bdf = cross_data_present(bdf_descr["correlation_mode"])
     cross_baseline_len = guessed_shape[1]
     nantennas = guessed_shape[2]
-    cross_baseline_slice, auto_baseline_slice = calc_auto_cross_baseline_slices(
-        array_slice[1], cross_baseline_len, nantennas, cross_data_present
+    cross_baseline_slice, auto_baseline_slice = make_cross_auto_ranges(
+        array_slice[1], bdf_descr, cross_baseline_len, nantennas
     )
-    if is_empty_selection(cross_baseline_slice, cross_baseline_len):
-        cross_baseline_slice = None
-    if is_empty_selection(auto_baseline_slice, nantennas):
-        auto_baseline_slice = None
 
     vis_one_spw = None
-    if (
-        component_name == "autoData"
-        and "autoData" in components_to_load
-        and auto_baseline_slice is not None
-    ):
+    if component_name == "autoData" and "autoData" in components_to_load:
         auto_array_slice = (array_slice[0], auto_baseline_slice, *array_slice[2:])
         vis_one_spw = _load_vis_one_spw_auto_data_from_tree(
             bdf_file,
@@ -87,14 +78,10 @@ def load_visibilities_one_spw_to_ndarray(
         if isinstance(auto_baseline_slice, int):
             vis_one_spw = np.squeeze(vis_one_spw, 1)
 
-        if cross_data_present and vis_one_spw is not None:
+        if cross_data_in_bdf and vis_one_spw is not None:
             vis_one_spw = vis_one_spw.astype("complex64")
 
-    elif (
-        component_name == "crossData"
-        and "crossData" in components_to_load
-        and cross_baseline_slice is not None
-    ):
+    elif component_name == "crossData" and "crossData" in components_to_load:
         baseband_spw_idxs = find_spw_in_basebands_list(
             overall_spw_idx, bdf_descr["basebands"], bdf_file.name
         )

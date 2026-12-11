@@ -3266,6 +3266,34 @@ def test_keys_token_of_a_state_the_tables_are_no_longer_in(ms_copy, monkeypatch)
     assert token is not None and backend_arrays.KEYS_TOKEN_MEMO[msname, now] == token
 
 
+def test_keys_token_memo_is_emptied_at_its_bound(monkeypatch):
+    """KEYS_TOKEN_MEMO is emptied when one more token would make it hold
+    more than KEYS_TOKEN_MEMO_MAX_ENTRIES (here 2, of stand-in states and
+    fingerprints of three MSs): that token is then the only one it holds."""
+    memo = {}
+    monkeypatch.setattr(backend_arrays, "KEYS_TOKEN_MEMO", memo)
+    monkeypatch.setattr(backend_arrays, "KEYS_TOKEN_MEMO_MAX_ENTRIES", 2)
+    monkeypatch.setattr(backend_arrays, "keys_state", lambda path: ("state of", path))
+    # (of an MS without FIELD, STATE and SOURCE; MAIN's lock file was read)
+    fingerprint = {
+        "main": {"lock_ok": True},
+        "FIELD": None,
+        "STATE": None,
+        "SOURCE": None,
+    }
+    monkeypatch.setattr(
+        backend_arrays, "followed_ms_fingerprint", lambda *args: (fingerprint, None)
+    )
+    backend_arrays.keys_token("a.ms")
+    backend_arrays.keys_token("b.ms")
+    assert list(memo) == [
+        ("a.ms", ("state of", "a.ms")),
+        ("b.ms", ("state of", "b.ms")),
+    ]
+    token = backend_arrays.keys_token("c.ms")
+    assert token is not None and memo == {("c.ms", ("state of", "c.ms")): token}
+
+
 def test_a_read_of_a_removed_ms_raises_the_error_of_opening_it(ms_copy):
     """A read of an MS removed since the open that opens MAIN (every read
     with python-casacore; with arcae, once the MAIN kept open for the tree

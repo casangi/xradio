@@ -314,6 +314,57 @@ def test_cell_shape_scan(pointing_ms, tmp_path, monkeypatch):
     assert bpt.read_pointing_index(table, DATA_COLUMNS) is None
 
 
+def test_stored_cell_shapes_are_taken_only_for_their_state(pointing_ms, monkeypatch):
+    """The cell shapes stored in the MS (partition_cache, here a stand-in for
+    its lookup: they are stored with python-casacore only) are taken if they
+    were scanned from the table in its state: at the open, the stored
+    fingerprint equals the table's; on a read (which does not look at the
+    table), its token is the open's. Neither takes the shapes of another
+    state with the same rows (decode_pointing_shapes checks only the number
+    of rows), nor those of a row whose fingerprint is no JSON."""
+    ms = pointing_ms["varying_direction"]
+    table = os.path.join(ms, "POINTING")
+    fingerprint = bpt.table_fingerprint(table)
+    token = bpt._fingerprint_token(fingerprint)
+    index = bpt.read_pointing_index(table, DATA_COLUMNS)
+    payload = bpt.encode_pointing_shapes(index.shapes, index.nrows)
+    # (the table before the DIRECTION cells of another shape were written)
+    before = os.path.join(pointing_ms["regular"], "POINTING")
+    before_index = bpt.read_pointing_index(before, DATA_COLUMNS)
+    assert before_index.nrows == index.nrows
+    assert before_index.odd_rows.size == 0 < index.odd_rows.size
+    stored = {"row": (payload, bpt._fingerprint_json(fingerprint))}
+    lookups = []
+
+    def lookup(*args):
+        lookups.append(args)
+        return stored["row"]
+
+    monkeypatch.setattr(bpt.partition_cache, "lookup_pointing_shapes", lookup)
+
+    def taken(open_fingerprint):
+        shapes = bpt._stored_shapes(table, token, open_fingerprint)
+        if shapes is None:
+            return None
+        return {col: col_shapes.to_json() for col, col_shapes in shapes.items()}
+
+    expected = {col: col_shapes.to_json() for col, col_shapes in index.shapes.items()}
+    # (the open: the fingerprint of the table now; a read: none)
+    assert taken(fingerprint) == expected
+    assert taken(None) == expected
+    stored["row"] = (
+        bpt.encode_pointing_shapes(before_index.shapes, before_index.nrows),
+        bpt._fingerprint_json(bpt.table_fingerprint(before)),
+    )
+    assert taken(fingerprint) is None
+    assert taken(None) is None
+    stored["row"] = (payload, "[1, 2")  # (a foreign row: no JSON)
+    assert taken(fingerprint) is None
+    assert taken(None) is None
+    assert bpt.POINTING_INDEX_MEMO.stats["stored shapes"] == 2
+    assert lookups == [(ms, bpt.POINTING_SHAPES_VERSION)] * 6
+
+
 def test_create_pointing_xds_generic_loader(pointing_ms):
     """generic_loader replaces the POINTING reads without interp_time (its
     arguments: the MS, time range, antennas and the data variable of every

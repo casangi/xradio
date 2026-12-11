@@ -3325,16 +3325,22 @@ def test_keys_token_memo_is_emptied_at_its_bound(monkeypatch):
     assert token is not None and memo == {("c.ms", ("state of", "c.ms")): token}
 
 
-def test_a_read_of_a_removed_ms_raises_the_error_of_opening_it(ms_copy):
+@pytest.mark.parametrize("memo", ["index of the open", "rebuilt"])
+def test_a_read_of_a_removed_ms_raises_the_error_of_opening_it(ms_copy, memo):
     """A read of an MS removed since the open that opens MAIN (every read
     with python-casacore; with arcae, once the MAIN kept open for the tree
-    is closed) raises the error of opening its MAIN table."""
+    is closed) raises the error of opening its MAIN table, in an
+    MSv2ReadError that names the block. Also with the index of the rows
+    rebuilt (as in another process), which opens MAIN first."""
     msname = ms_copy("dense")
     lazy, _, _ = lazy_and_reference(msname, 0)
     lazy["VISIBILITY"].isel(time=slice(0, 2)).values  # noqa: B018
     shutil.rmtree(msname)
     backend_arrays.KEPT_MAIN.close_all()
-    with pytest.raises(MSv2ReadError) as raised:
+    if memo == "rebuilt":
+        backend_arrays.clear_index_memo()
+    block = r"for the data variable VISIBILITY of node \(block \[0:2, "
+    with pytest.raises(MSv2ReadError, match=block) as raised:
         lazy["VISIBILITY"].isel(time=slice(0, 2)).values  # noqa: B018
     with pytest.raises(Exception) as opening:
         tables.table(msname, readonly=True, ack=False)

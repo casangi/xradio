@@ -1600,6 +1600,37 @@ def test_a_read_gives_up_waiting_for_a_kept_main_open_that_does_not_end(
         assert again is stand_ins.opens[1] and used == "tree a"
 
 
+def test_a_fork_child_neither_uses_nor_closes_the_parents_kept_mains(stand_in_mains):
+    """In a fork child (reset_after_fork, which runs there; here called on a
+    _KeptMainTables of the test), the kept MAINs of the parent are neither
+    used nor closed: a read of their tree takes a new lock, also when a
+    thread of the parent held the old one at the fork, and opens a kept MAIN
+    of its own, the only one that close_all closes."""
+    stand_ins = stand_in_mains
+    kept = backend_arrays._KeptMainTables(backend_arrays.KEPT_MAIN_MAX_TABLES)
+    with kept.table("a.ms", "tree a") as (parents, used):
+        assert parents is stand_ins.opens[0] and used == "tree a"
+    results = []
+
+    def read():
+        with kept.table("a.ms", "tree a") as found:
+            results.append(found)
+
+    held = kept._lock
+    held.acquire()  # (by a thread of the parent at the fork)
+    try:
+        kept.reset_after_fork()
+        assert _ends_soon(read)
+        assert stand_ins.calls == ["a.ms", "a.ms"]
+        assert results == [(stand_ins.opens[1], "tree a")] and len(kept) == 1
+        # (the parent's entries are held, so that their tables are never closed)
+        assert [entry.table for entry in kept._inherited] == [parents]
+        kept.close_all()
+        assert stand_ins.opens[1].closes == 1 and parents.closes == 0
+    finally:
+        held.release()
+
+
 def test_spare_fds(backend_ms, monkeypatch):
     """_spare_fds: whether as many file descriptors as MAIN takes for
     KEPT_MAIN (its storage manager files and lock file per instance) would

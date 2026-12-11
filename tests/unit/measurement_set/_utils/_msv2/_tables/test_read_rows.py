@@ -1303,6 +1303,38 @@ def test_read_rows_to_grid_one_run_without_in_place_reads(rows_tb):
 
 
 @pytest.mark.parametrize("col", ["TSM_DATA", "TSM_FLAG"])
+def test_read_run_cells(rows_tb, monkeypatch, col):
+    """Without in-place reads (arcae) read_run_cells reads the range of the
+    cells of a run of rows, of the column's dtype, with one getcolslice call
+    if it holds at most GETCOL_MAX_BYTES, else with calls of at most
+    GETCOL_MAX_BYTES of the cells read (of the range alone, with sliced
+    reads); of a whole table, with calls of all its rows but the last, then
+    the last (never the whole column)."""
+    tb, ref = rows_tb
+    chan, pol = slice(1, 4), slice(0, NPOL)
+
+    def read(row0, nrow):
+        spy = GetcolSpy(tb)
+        values = rr.read_run_cells(spy, col, row0, nrow, chan, pol)
+        np.testing.assert_array_equal(
+            values, ref[col][row0 : row0 + nrow, chan, pol], strict=True
+        )
+        return spy, [(int(r[0]), r.size) for r in spy.rows_read]
+
+    # a whole table, which fits: all its rows but the last, then the last
+    assert read(0, NROWS)[1] == [(0, NROWS - 1), (NROWS - 1, 1)]
+    # (7 rows of the range: 3 channels of every polarization)
+    monkeypatch.setattr(rr, "GETCOL_MAX_BYTES", 7 * 3 * NPOL * ref[col].itemsize)
+    # a run that fits: one getcolslice call
+    assert read(30, 7)[1] == [(30, 7)]
+    # a longer run: calls of 7 rows of the range (sliced reads), else of 3 rows
+    # of whole cells (of twice the bytes)
+    spy, calls = read(30, 50)
+    step = 7 if rr.has_sliced_reads(spy) else 3
+    assert calls == [(30 + r, min(step, 50 - r)) for r in range(0, 50, step)]
+
+
+@pytest.mark.parametrize("col", ["TSM_DATA", "TSM_FLAG"])
 @pytest.mark.parametrize(
     "case", ["one_run", "whole_table", "fragmented", "runs_and_direct_segments"]
 )

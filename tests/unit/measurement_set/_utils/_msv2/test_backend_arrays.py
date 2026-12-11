@@ -1525,7 +1525,7 @@ def test_the_open_warms_its_kept_main_outside_the_lock(stand_in_mains):
             assert _ends_soon(lambda: _read_in_thread("b.ms", "tree b", other).join())
             assert other == [(table_b, "tree b")]
             assert _ends_soon(lambda: _read_in_thread("a.ms", "tree a", results).join())
-            (table,) = [t for t in stand_ins.opens if t.path == "a.ms"]
+            (table,) = (t for t in stand_ins.opens if t.path == "a.ms")
             assert results == [(table, "tree a")]
             assert _ends_soon(kept.close_all) and len(kept) == 0
             assert table.closes == 0

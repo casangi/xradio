@@ -1134,6 +1134,35 @@ def test_tree_memo_bounds(backend_ms, builds, monkeypatch):
     assert copy.deepcopy(tree) is not tree
 
 
+def test_tree_memo_reset_after_fork(backend_ms):
+    """In a fork child, the tree memo is empty and has a lock of its own
+    (reset_after_fork, called here in a thread while the test holds the old
+    lock, as another thread of the parent may at the fork): neither the
+    reset nor a use of the memo after it waits for the old lock."""
+    tree = xr.open_datatree(backend_ms("dense"), engine=ENGINE)
+    memo = backend_open._TreeMemo(
+        backend_open.TREE_MEMO_MAX_ENTRIES, backend_open.TREE_MEMO_MAX_NODES
+    )
+    key, state = ("dense",), ("state",)
+    memo.put(key, state, tree)
+    assert len(memo) == 1
+    found = []
+
+    def child():
+        memo.reset_after_fork()
+        found.append(len(memo))
+        found.append(memo.get(key, state))
+        memo.put(key, state, tree)
+
+    with memo._lock:
+        thread = threading.Thread(target=child, daemon=True)
+        thread.start()
+        thread.join(5)
+        assert not thread.is_alive()  # (else it waits for the old lock)
+    assert found == [0, None] and len(memo) == 1
+    xr.testing.assert_identical(memo.get(key, state), tree)
+
+
 def test_tree_memo_copies_as_deepcopy(backend_ms, builds):
     """The copy of a kept tree is the one copy.deepcopy makes of the tree:
     the same nodes in the same order, the values that nodes share shared
@@ -1283,6 +1312,18 @@ def test_memory_cache_must_be_a_bool(backend_ms):
         xr.open_datatree(backend_ms("dense"), engine=ENGINE, memory_cache="yes")
 
 
+def _exit_code(pid):
+    """The exit code of a fork child (killed if it runs for 60 s: deadlocked)."""
+    deadline = time.monotonic() + 60
+    while not (done := os.waitpid(pid, os.WNOHANG))[0]:
+        if time.monotonic() > deadline:  # (deadlocked: killed)
+            os.kill(pid, 9)
+            done = os.waitpid(pid, 0)
+            break
+        time.sleep(0.05)
+    return os.waitstatus_to_exitcode(done[1])
+
+
 @pytest.mark.skipif(not hasattr(os, "fork"), reason="needs os.fork")
 @pytest.mark.filterwarnings("ignore:This process .* is multi-threaded")
 def test_memo_is_reset_in_a_fork_child(backend_ms):
@@ -1296,12 +1337,22 @@ def test_memo_is_reset_in_a_fork_child(backend_ms):
         if pid == 0:  # child
             ok = len(PARTITIONS_MEMO) == 0 and PARTITIONS_MEMO._lock.acquire(timeout=5)
             os._exit(0 if ok else 1)
-    deadline = time.monotonic() + 60
-    while not (done := os.waitpid(pid, os.WNOHANG))[0]:
-        if time.monotonic() > deadline:  # (deadlocked: killed)
-            os.kill(pid, 9)
-            done = os.waitpid(pid, 0)
-            break
-        time.sleep(0.05)
-    assert os.waitstatus_to_exitcode(done[1]) == 0
+    assert _exit_code(pid) == 0
     assert len(PARTITIONS_MEMO) == 1
+
+
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="needs os.fork")
+@pytest.mark.filterwarnings("ignore:This process .* is multi-threaded")
+def test_tree_memo_is_reset_in_a_fork_child(backend_ms):
+    memo = backend_open.TREE_MEMO
+    backend_open.open_msv2_tree(
+        os.path.abspath(backend_ms("dense")), partition_cache="read"
+    )
+    assert len(memo) == 1
+    with memo._lock:
+        pid = os.fork()
+        if pid == 0:  # child
+            ok = len(memo) == 0 and memo._lock.acquire(timeout=5)
+            os._exit(0 if ok else 1)
+    assert _exit_code(pid) == 0
+    assert len(memo) == 1

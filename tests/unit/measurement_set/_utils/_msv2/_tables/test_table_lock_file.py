@@ -489,7 +489,8 @@ def test_fingerprint_memoises_the_data_managers(ms_copy, monkeypatch):
 def test_tables_state(ms_copy):
     """tables_state changes with a flushed write of any of the tables and
     with a change of one of their files; a missing table is None in it, a
-    table without a readable lock file makes it None."""
+    table without a readable lock file (one without synchronization data,
+    or none) makes it None, and ms_tables_state of its MS."""
     msname = ms_copy("dense")
     field = os.path.join(msname, "FIELD")
     paths = (msname, field, os.path.join(msname, "NO_SUCH_TABLE"))
@@ -503,6 +504,10 @@ def test_tables_state(ms_copy):
     stat = os.stat(data_file)
     os.utime(data_file, ns=(stat.st_atime_ns, stat.st_mtime_ns + 10**9))
     assert tables_state(paths)[0] != written[0]
+    assert table_lock_file.ms_tables_state(msname) is not None
+    open(os.path.join(field, "table.lock"), "wb").close()  # (no synchronization data)
+    assert tables_state(paths) is None
+    assert table_lock_file.ms_tables_state(msname) is None
     os.remove(os.path.join(field, "table.lock"))
     assert tables_state(paths) is None
 

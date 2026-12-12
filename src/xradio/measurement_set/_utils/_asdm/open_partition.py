@@ -46,6 +46,7 @@ def open_partition(
     with_pointing: bool = False,
     pointing_for_only_spectral_resolution_types: list[str] = None,
     ephemeris_interpolate: bool = True,
+    time_source: str = "bdf",
 ) -> xr.DataTree:
     """Open an ASDM partition and assemble its MSv4 DataTree.
 
@@ -79,7 +80,7 @@ def open_partition(
 
     # correlated_xds with already populated coordinates, data variables and info_dicts
     correlated_xds, num_antenna, spw_id, is_single_dish = create_correlated_xds(
-        asdm, partition_descr
+        asdm, partition_descr, time_source
     )
 
     # antenna_xds
@@ -164,6 +165,7 @@ def open_partition(
 def create_correlated_xds(
     asdm: pyasdm.ASDM,
     partition_descr: dict[str, np.ndarray],
+    time_source: str = "bdf",
 ) -> tuple[xr.DataTree, int, int, bool]:
     """
     Create an MSv4 dataset for a partition of correlated ASDM data.

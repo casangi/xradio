@@ -92,6 +92,7 @@ def test_open_datatree_mocked_open_asdm():
             None,
             None,
             True,
+            "bdf",
         )
 
 

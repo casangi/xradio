@@ -17,6 +17,7 @@ def open_asdm(
     with_pointing: bool = False,
     pointing_for_only_spectral_resolution_types: list[str] = None,
     ephemeris_interpolate: bool = True,
+    time_source: str = "bdf",
 ) -> xr.DataTree:
     """
     Open an ASDM (ALMA Science Data Model) and present it as an Xarray DataTree.
@@ -62,6 +63,13 @@ def open_asdm(
     ephemeris_interpolate: bool, optional
         Whether to interpolate ephemeris data to the correlated_xds time
         coordinate. True by default.
+    time_source: str, optional
+        Where the ``time`` coordinate comes from. ``"bdf"`` (default) reads the
+        BDF subset headers. ``"metadata"`` reconstructs the nominal integration
+        grid from the ASDM Main table, which avoids opening the BDFs and is
+        intended as a quick-open alternative. It does not apply to radiometer
+        partitions (WVR), which still read their times from the BDFs; exclude
+        them with ``include_processor_types`` if a fully quick open is wanted.
 
     Returns
     -------
@@ -79,6 +87,11 @@ def open_asdm(
         If the time or frequency axis of a partition neither increases nor
         decreases.
     """
+
+    if time_source not in ("bdf", "metadata"):
+        raise ValueError(
+            f"Unsupported time_source {time_source!r}. Use 'bdf' or 'metadata'."
+        )
 
     if partition_scheme is None:
         partition_scheme = ["fieldId"]
@@ -134,6 +147,7 @@ def open_asdm(
                 with_pointing,
                 pointing_for_only_spectral_resolution_types,
                 ephemeris_interpolate,
+                time_source=time_source,
             )
         except RuntimeError as exc:
             trace = traceback.format_exc()

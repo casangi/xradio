@@ -40,6 +40,7 @@ class ASDMBackendEntryPoint(BackendEntrypoint):
         with_pointing: bool = None,
         pointing_for_only_spectral_resolution_types: list[str] = None,
         ephemeris_interpolate: bool = True,
+        time_source: str = "bdf",
     ) -> xr.DataTree:
         open_asdm = self._try_lazy_import_open_asdm()
         if drop_variables is not None:
@@ -53,6 +54,7 @@ class ASDMBackendEntryPoint(BackendEntrypoint):
             with_pointing,
             pointing_for_only_spectral_resolution_types,
             ephemeris_interpolate,
+            time_source,
         )
 
     def open_groups_as_dict(

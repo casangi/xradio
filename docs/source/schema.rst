@@ -13,12 +13,15 @@ Checking
 .. automodule:: xradio.schema.check
   :members:
 
+.. _extension datasets:
+
 Extension Datasets
 ------------------
 
 Applications can store their own datasets alongside xradio datasets, for
 example calibration solutions next to the measurement sets of a processing
-set. Such datasets set their ``type`` attribute to an *extension type* of the
+set (xradio's own calibration types are described in the
+:doc:`Calibration Schema <calibration/schema>`). Such datasets set their ``type`` attribute to an *extension type* of the
 form::
 
     extension:<type>.<namespace>

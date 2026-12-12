@@ -9,6 +9,19 @@ SCHEMA_MAP = {
     "VisibilityXds": ("xradio.measurement_set.schema", "VisibilityXds"),
     "SpectrumXds": ("xradio.measurement_set.schema", "SpectrumXds"),
     "ImageXds": ("xradio.image.schema", "ImageXds"),
+    "PhenomenologicalGainXds": (
+        "xradio.calibration_set.schema",
+        "PhenomenologicalGainXds",
+    ),
+    "AntennaGainXds": ("xradio.calibration_set.schema", "AntennaGainXds"),
+    "TroposphericGainXds": ("xradio.calibration_set.schema", "TroposphericGainXds"),
+    "OpacityXds": ("xradio.calibration_set.schema", "OpacityXds"),
+    "BandpassXds": ("xradio.calibration_set.schema", "BandpassXds"),
+    "LeakageXds": ("xradio.calibration_set.schema", "LeakageXds"),
+    "DelayXds": ("xradio.calibration_set.schema", "DelayXds"),
+    "AntennaPositionsXds": ("xradio.calibration_set.schema", "AntennaPositionsXds"),
+    "FringeFitXds": ("xradio.calibration_set.schema", "FringeFitXds"),
+    "IonosphereXds": ("xradio.calibration_set.schema", "IonosphereXds"),
 }
 
 # Enough arguments?

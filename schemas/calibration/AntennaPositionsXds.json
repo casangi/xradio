@@ -1,0 +1,649 @@
+{
+  "$class": "DatasetSchema",
+  "schema_name": "xradio.calibration_set.schema.AntennaPositionsXds",
+  "dimensions": [
+    [
+      "time",
+      "antenna_name",
+      "cartesian_pos_label"
+    ]
+  ],
+  "coordinates": [
+    {
+      "$class": "ArraySchemaRef",
+      "schema_name": null,
+      "dimensions": [
+        [
+          "time"
+        ]
+      ],
+      "dtypes": [
+        "<U0"
+      ],
+      "coordinates": [],
+      "attributes": [],
+      "class_docstring": null,
+      "data_docstring": null,
+      "name": "field_name",
+      "optional": true,
+      "docstring": "Field name of each solution, if each solution derives from the data\nof one field. "
+    },
+    {
+      "$class": "ArraySchemaRef",
+      "schema_name": "xradio.calibration_set.schema.ScanArray",
+      "dimensions": [
+        [
+          "time"
+        ]
+      ],
+      "dtypes": [
+        "<U0"
+      ],
+      "coordinates": [],
+      "attributes": [
+        {
+          "$class": "AttrSchemaRef",
+          "type": "list[str]",
+          "name": "scan_intents",
+          "docstring": "An intent string identifies one intention of the scan, such as to calibrate or observe a\ntarget. See :ref:`scan intents` for possible intent/subintent values. When converting from MSv2,\nthe list of intents is derived from the OBS_MODE column of MSv2 state table (every comma\nseparated value is taken as an intent).\nA common convention used in the MSv2 OBS_MODE column is to specify multiple intents separated\nby commas, each of them giving a main intent and a subintent separated by a '#' character. This\nis represented in this attribute as a list of \"intent#subintent\" strings. These are a few\nexample lists:\n[\"CALIBRATE_DELAY#ON_SOURCE\" , \"CALIBRATE_PHASE#ON_SOURCE\", \"CALIBRATE_WVR#ON_SOURCE\"],\n[\"CALIBRATE_FLUX#ON_SOURCE\" , \"CALIBRATE_WVR#ON_SOURCE\"],\n[\"CALIBRATE_POINTING#ON_SOURCE\", \"CALIBRATE_WVR#ON_SOURCE\", \"CALIBRATE_DELAY#ON_SOURCE\"],\n[\"CALIBRATE_ATMOSPHERE#AMBIENT\", \"CALIBRATE_WVR#AMBIENT\"],\n[\"CALIBRATE_FOCUS#ON_SOURCE\" , \"CALIBRATE_WVR#ON_SOURCE\"],\n[\"OBSERVE_TARGET#ON_SOURCE\"], or [\"OBSERVE_TARGE#UNSPECIFIED\"].\nThe list of possible intent and subintent names (see :ref:`scan intents`) is derived from the\nrespective ASDM enumerations."
+        },
+        {
+          "$class": "AttrSchemaRef",
+          "type": "str",
+          "optional": true,
+          "name": "long_name",
+          "default": "Scan name",
+          "docstring": "Long-form name to use for axis. Should be ``\"Scan name\"``."
+        }
+      ],
+      "class_docstring": "Scan name coordinate of the calibration datasets: the scan of the data\nof each solution.",
+      "data_docstring": "Scan name for each time sample.",
+      "name": "scan_name",
+      "optional": true,
+      "docstring": "Scan name of each solution, if each solution derives from the data of\none scan. "
+    },
+    {
+      "$class": "ArraySchemaRef",
+      "schema_name": "xradio.calibration_set.schema.TimeCoordArray",
+      "dimensions": [
+        [
+          "time"
+        ]
+      ],
+      "dtypes": [
+        "<f8"
+      ],
+      "coordinates": [],
+      "attributes": [
+        {
+          "$class": "AttrSchemaRef",
+          "type": "str",
+          "literal": [
+            "time"
+          ],
+          "name": "type",
+          "default": "time",
+          "docstring": "Coordinate type. Should be ``\"time\"``. "
+        },
+        {
+          "$class": "AttrSchemaRef",
+          "type": "str",
+          "literal": [
+            "s"
+          ],
+          "name": "units",
+          "default": "s",
+          "docstring": "Units to associate with axis"
+        },
+        {
+          "$class": "AttrSchemaRef",
+          "type": "str",
+          "literal": [
+            "tai",
+            "tcb",
+            "tcg",
+            "tdb",
+            "tt",
+            "ut1",
+            "utc"
+          ],
+          "name": "scale",
+          "default": "utc",
+          "docstring": "Astropy time scales, see :py:class:`~xradio.schema.measures.TimeArray` "
+        },
+        {
+          "$class": "AttrSchemaRef",
+          "type": "str",
+          "literal": [
+            "unix",
+            "mjd",
+            "cxcsec",
+            "gps"
+          ],
+          "name": "format",
+          "default": "unix",
+          "docstring": "Astropy format, see :py:class:`~xradio.schema.measures.TimeArray`"
+        },
+        {
+          "$class": "AttrSchemaRef",
+          "type": "dataarray",
+          "array_schema": {
+            "$class": "ArraySchema",
+            "schema_name": "xradio.schema.measures.QuantityInSecondsArray",
+            "dimensions": [
+              []
+            ],
+            "dtypes": [
+              "<f8"
+            ],
+            "coordinates": [],
+            "attributes": [
+              {
+                "$class": "AttrSchemaRef",
+                "type": "str",
+                "literal": [
+                  "s"
+                ],
+                "name": "units",
+                "docstring": null
+              },
+              {
+                "$class": "AttrSchemaRef",
+                "type": "str",
+                "literal": [
+                  "quantity"
+                ],
+                "name": "type",
+                "default": "quantity",
+                "docstring": null
+              }
+            ],
+            "class_docstring": "Quantity with units of seconds",
+            "data_docstring": null
+          },
+          "name": "integration_time",
+          "docstring": "The nominal solution interval. Units of seconds. "
+        }
+      ],
+      "class_docstring": "Time coordinate of the calibration datasets: the midpoint of the time\ninterval of each solution. See also\n:py:class:`~xradio.schema.measures.TimeArray`.",
+      "data_docstring": "Time, expressed in seconds since the epoch (see ``scale`` &\n``format``), see also see :py:class:`~xradio.schema.measures.TimeArray`.",
+      "name": "time",
+      "optional": false
+    },
+    {
+      "$class": "ArraySchemaRef",
+      "schema_name": "xradio.calibration_set.schema.AntennaNameArray",
+      "dimensions": [
+        [
+          "antenna_name"
+        ]
+      ],
+      "dtypes": [
+        "<U0"
+      ],
+      "coordinates": [],
+      "attributes": [
+        {
+          "$class": "AttrSchemaRef",
+          "type": "str",
+          "optional": true,
+          "name": "long_name",
+          "default": "Antenna name",
+          "docstring": null
+        }
+      ],
+      "class_docstring": "Antenna name coordinate of the calibration datasets: the names of the\ncalibrated antennas, as in the ``antenna_xds`` of the calibrated\nmeasurement sets.",
+      "data_docstring": "Unique name for each antenna(_station).",
+      "name": "antenna_name",
+      "optional": false
+    },
+    {
+      "$class": "ArraySchemaRef",
+      "schema_name": null,
+      "dimensions": [
+        [
+          "cartesian_pos_label"
+        ]
+      ],
+      "dtypes": [
+        "<U0"
+      ],
+      "coordinates": [],
+      "attributes": [],
+      "class_docstring": null,
+      "data_docstring": null,
+      "name": "cartesian_pos_label",
+      "optional": false,
+      "default": [
+        "x",
+        "y",
+        "z"
+      ],
+      "docstring": "Labels of the components of the offsets, typically ``(\"x\", \"y\", \"z\")``. "
+    }
+  ],
+  "data_vars": [
+    {
+      "$class": "ArraySchemaRef",
+      "schema_name": "xradio.calibration_set.schema.TimeSamplingArray",
+      "dimensions": [
+        [
+          "time"
+        ],
+        [
+          "time",
+          "antenna_name"
+        ]
+      ],
+      "dtypes": [
+        "<f8"
+      ],
+      "coordinates": [
+        {
+          "$class": "ArraySchemaRef",
+          "schema_name": "xradio.calibration_set.schema.TimeCoordArray",
+          "dimensions": [
+            [
+              "time"
+            ]
+          ],
+          "dtypes": [
+            "<f8"
+          ],
+          "coordinates": [],
+          "attributes": [
+            {
+              "$class": "AttrSchemaRef",
+              "type": "str",
+              "literal": [
+                "time"
+              ],
+              "name": "type",
+              "default": "time",
+              "docstring": "Coordinate type. Should be ``\"time\"``. "
+            },
+            {
+              "$class": "AttrSchemaRef",
+              "type": "str",
+              "literal": [
+                "s"
+              ],
+              "name": "units",
+              "default": "s",
+              "docstring": "Units to associate with axis"
+            },
+            {
+              "$class": "AttrSchemaRef",
+              "type": "str",
+              "literal": [
+                "tai",
+                "tcb",
+                "tcg",
+                "tdb",
+                "tt",
+                "ut1",
+                "utc"
+              ],
+              "name": "scale",
+              "default": "utc",
+              "docstring": "Astropy time scales, see :py:class:`~xradio.schema.measures.TimeArray` "
+            },
+            {
+              "$class": "AttrSchemaRef",
+              "type": "str",
+              "literal": [
+                "unix",
+                "mjd",
+                "cxcsec",
+                "gps"
+              ],
+              "name": "format",
+              "default": "unix",
+              "docstring": "Astropy format, see :py:class:`~xradio.schema.measures.TimeArray`"
+            },
+            {
+              "$class": "AttrSchemaRef",
+              "type": "dataarray",
+              "array_schema": {
+                "$class": "ArraySchema",
+                "schema_name": "xradio.schema.measures.QuantityInSecondsArray",
+                "dimensions": [
+                  []
+                ],
+                "dtypes": [
+                  "<f8"
+                ],
+                "coordinates": [],
+                "attributes": [
+                  {
+                    "$class": "AttrSchemaRef",
+                    "type": "str",
+                    "literal": [
+                      "s"
+                    ],
+                    "name": "units",
+                    "docstring": null
+                  },
+                  {
+                    "$class": "AttrSchemaRef",
+                    "type": "str",
+                    "literal": [
+                      "quantity"
+                    ],
+                    "name": "type",
+                    "default": "quantity",
+                    "docstring": null
+                  }
+                ],
+                "class_docstring": "Quantity with units of seconds",
+                "data_docstring": null
+              },
+              "name": "integration_time",
+              "docstring": "The nominal solution interval. Units of seconds. "
+            }
+          ],
+          "class_docstring": "Time coordinate of the calibration datasets: the midpoint of the time\ninterval of each solution. See also\n:py:class:`~xradio.schema.measures.TimeArray`.",
+          "data_docstring": "Time, expressed in seconds since the epoch (see ``scale`` &\n``format``), see also see :py:class:`~xradio.schema.measures.TimeArray`.",
+          "name": "time",
+          "optional": false
+        },
+        {
+          "$class": "ArraySchemaRef",
+          "schema_name": "xradio.calibration_set.schema.AntennaNameArray",
+          "dimensions": [
+            [
+              "antenna_name"
+            ]
+          ],
+          "dtypes": [
+            "<U0"
+          ],
+          "coordinates": [],
+          "attributes": [
+            {
+              "$class": "AttrSchemaRef",
+              "type": "str",
+              "optional": true,
+              "name": "long_name",
+              "default": "Antenna name",
+              "docstring": null
+            }
+          ],
+          "class_docstring": "Antenna name coordinate of the calibration datasets: the names of the\ncalibrated antennas, as in the ``antenna_xds`` of the calibrated\nmeasurement sets.",
+          "data_docstring": "Unique name for each antenna(_station).",
+          "name": "antenna_name",
+          "optional": true
+        }
+      ],
+      "attributes": [
+        {
+          "$class": "AttrSchemaRef",
+          "type": "str",
+          "literal": [
+            "tai",
+            "tcb",
+            "tcg",
+            "tdb",
+            "tt",
+            "ut1",
+            "utc"
+          ],
+          "name": "scale",
+          "default": "utc",
+          "docstring": "Astropy time scales, see :py:class:`astropy.time.Time` "
+        },
+        {
+          "$class": "AttrSchemaRef",
+          "type": "str",
+          "literal": [
+            "unix",
+            "mjd",
+            "cxcsec",
+            "gps"
+          ],
+          "name": "format",
+          "default": "unix",
+          "docstring": "Astropy format, see :py:class:`astropy.time.Time`. Default seconds from 1970-01-01 00:00:00 UTC "
+        },
+        {
+          "$class": "AttrSchemaRef",
+          "type": "str",
+          "optional": true,
+          "name": "long_name",
+          "default": "Time sampling data",
+          "docstring": null
+        },
+        {
+          "$class": "AttrSchemaRef",
+          "type": "str",
+          "literal": [
+            "s"
+          ],
+          "name": "units",
+          "default": "s",
+          "docstring": null
+        }
+      ],
+      "class_docstring": "Time sampling of the solutions, such as the ``TIME_CENTROID`` of the\ndata from which each solution was derived, which includes the effects of\nmissing data unlike the ``time`` coordinate.",
+      "data_docstring": "Time centroid of the data of each solution (of each antenna). ",
+      "name": "TIME_CENTROID",
+      "optional": true,
+      "docstring": "The time centroid of the data of each solution, which includes the\neffects of missing data unlike the ``time`` coordinate. "
+    },
+    {
+      "$class": "ArraySchemaRef",
+      "schema_name": "xradio.schema.measures.QuantityInMetersArray",
+      "dimensions": [
+        [
+          "time",
+          "antenna_name",
+          "cartesian_pos_label"
+        ]
+      ],
+      "dtypes": [
+        "<f8"
+      ],
+      "coordinates": [],
+      "attributes": [
+        {
+          "$class": "AttrSchemaRef",
+          "type": "str",
+          "literal": [
+            "m"
+          ],
+          "name": "units",
+          "docstring": null
+        },
+        {
+          "$class": "AttrSchemaRef",
+          "type": "str",
+          "literal": [
+            "quantity"
+          ],
+          "name": "type",
+          "default": "quantity",
+          "docstring": null
+        }
+      ],
+      "class_docstring": "Quantity with units of meters",
+      "data_docstring": null,
+      "name": "ANTENNA_POSITION_OFFSET",
+      "optional": false,
+      "docstring": "Offset to add to the geocentric position of each antenna\n(``ANTENNA_POSITION`` of the ``antenna_xds``). "
+    },
+    {
+      "$class": "ArraySchemaRef",
+      "schema_name": "xradio.calibration_set.schema.SolutionFlagArray",
+      "dimensions": [
+        [
+          "time",
+          "antenna_name"
+        ]
+      ],
+      "dtypes": [
+        "|b1"
+      ],
+      "coordinates": [],
+      "attributes": [
+        {
+          "$class": "AttrSchemaRef",
+          "type": "str",
+          "optional": true,
+          "name": "long_name",
+          "default": "Solution flag",
+          "docstring": null
+        }
+      ],
+      "class_docstring": "Solution flags: ``True`` marks a solution bad, every component of\nevery calibrated quantity of the dataset at that point (for that\nreceptor).",
+      "data_docstring": "Solution flag. ",
+      "name": "FLAG",
+      "optional": false,
+      "docstring": "Solution flags. "
+    },
+    {
+      "$class": "ArraySchemaRef",
+      "schema_name": "xradio.schema.measures.QuantityInMetersArray",
+      "dimensions": [
+        [
+          "time",
+          "antenna_name",
+          "cartesian_pos_label"
+        ]
+      ],
+      "dtypes": [
+        "<f8"
+      ],
+      "coordinates": [],
+      "attributes": [
+        {
+          "$class": "AttrSchemaRef",
+          "type": "str",
+          "literal": [
+            "m"
+          ],
+          "name": "units",
+          "docstring": null
+        },
+        {
+          "$class": "AttrSchemaRef",
+          "type": "str",
+          "literal": [
+            "quantity"
+          ],
+          "name": "type",
+          "default": "quantity",
+          "docstring": null
+        }
+      ],
+      "class_docstring": "Quantity with units of meters",
+      "data_docstring": null,
+      "name": "ANTENNA_POSITION_OFFSET_ERROR",
+      "optional": true,
+      "docstring": "Standard error of ``ANTENNA_POSITION_OFFSET``. "
+    },
+    {
+      "$class": "ArraySchemaRef",
+      "schema_name": "xradio.calibration_set.schema.QuantityDimensionlessArray",
+      "dimensions": [
+        [
+          "time",
+          "antenna_name"
+        ]
+      ],
+      "dtypes": [
+        "<f8"
+      ],
+      "coordinates": [],
+      "attributes": [
+        {
+          "$class": "AttrSchemaRef",
+          "type": "str",
+          "literal": [
+            "dimensionless"
+          ],
+          "name": "units",
+          "docstring": null
+        },
+        {
+          "$class": "AttrSchemaRef",
+          "type": "str",
+          "literal": [
+            "quantity"
+          ],
+          "name": "type",
+          "default": "quantity",
+          "docstring": null
+        }
+      ],
+      "class_docstring": "Quantity without units, such as a delay rate, an optical depth, a\nsignal-to-noise ratio or the standard error of a complex gain",
+      "data_docstring": null,
+      "name": "SNR",
+      "optional": true,
+      "docstring": "Signal-to-noise ratio of each solution. "
+    }
+  ],
+  "attributes": [
+    {
+      "$class": "AttrSchemaRef",
+      "type": "str",
+      "name": "schema_version",
+      "docstring": "Semantic version (MAJOR.MINOR.PATCH) of the schema that the dataset\nconforms to."
+    },
+    {
+      "$class": "AttrSchemaRef",
+      "type": "dict",
+      "dict_schema": {
+        "$class": "DictSchema",
+        "schema_name": "xradio.calibration_set.schema.CreatorDict",
+        "attributes": [
+          {
+            "$class": "AttrSchemaRef",
+            "type": "str",
+            "name": "software_name",
+            "docstring": "Software that created the Measurement Set (XRadio, etc.). "
+          },
+          {
+            "$class": "AttrSchemaRef",
+            "type": "str",
+            "name": "version",
+            "docstring": "Version of the software. "
+          }
+        ],
+        "class_docstring": "Software that created the calibration dataset."
+      },
+      "name": "creator",
+      "docstring": "Creator information (software, version). "
+    },
+    {
+      "$class": "AttrSchemaRef",
+      "type": "str",
+      "name": "creation_date",
+      "docstring": "Date the calibration dataset was created. Format: YYYY-MM-DDTHH:mm:ss.SSS (ISO 8601). "
+    },
+    {
+      "$class": "AttrSchemaRef",
+      "type": "str",
+      "optional": true,
+      "name": "description",
+      "docstring": "Description of the calibration solutions. "
+    },
+    {
+      "$class": "AttrSchemaRef",
+      "type": "str",
+      "optional": true,
+      "name": "reference_antenna",
+      "docstring": "Name of the reference antenna, if the solve used one. "
+    },
+    {
+      "$class": "AttrSchemaRef",
+      "type": "str",
+      "literal": [
+        "antenna_positions_calibration"
+      ],
+      "name": "type",
+      "default": "antenna_positions_calibration",
+      "docstring": "Type of dataset. Should be ``\"antenna_positions_calibration\"``. "
+    }
+  ],
+  "class_docstring": "Antenna position corrections: an offset of the position of each\nantenna, which depends on neither frequency nor polarization, so it has\nneither a ``frequency`` nor a ``receptor_label`` dimension. Unlike the\nother calibration types, it has no ``direction`` dimension: a position\ndoes not depend on direction."
+}

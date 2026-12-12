@@ -1,0 +1,1764 @@
+{
+  "$class": "DatasetSchema",
+  "schema_name": "xradio.calibration_set.schema.AntennaGainXds",
+  "dimensions": [
+    [
+      "time",
+      "antenna_name",
+      "frequency",
+      "receptor_label"
+    ]
+  ],
+  "optional_dimensions": [
+    "direction",
+    "sky_dir_label"
+  ],
+  "coordinates": [
+    {
+      "$class": "ArraySchemaRef",
+      "schema_name": null,
+      "dimensions": [
+        [
+          "time"
+        ]
+      ],
+      "dtypes": [
+        "<U0"
+      ],
+      "coordinates": [],
+      "attributes": [],
+      "class_docstring": null,
+      "data_docstring": null,
+      "name": "field_name",
+      "optional": true,
+      "docstring": "Field name of each solution, if each solution derives from the data\nof one field. "
+    },
+    {
+      "$class": "ArraySchemaRef",
+      "schema_name": "xradio.calibration_set.schema.ScanArray",
+      "dimensions": [
+        [
+          "time"
+        ]
+      ],
+      "dtypes": [
+        "<U0"
+      ],
+      "coordinates": [],
+      "attributes": [
+        {
+          "$class": "AttrSchemaRef",
+          "type": "list[str]",
+          "name": "scan_intents",
+          "docstring": "An intent string identifies one intention of the scan, such as to calibrate or observe a\ntarget. See :ref:`scan intents` for possible intent/subintent values. When converting from MSv2,\nthe list of intents is derived from the OBS_MODE column of MSv2 state table (every comma\nseparated value is taken as an intent).\nA common convention used in the MSv2 OBS_MODE column is to specify multiple intents separated\nby commas, each of them giving a main intent and a subintent separated by a '#' character. This\nis represented in this attribute as a list of \"intent#subintent\" strings. These are a few\nexample lists:\n[\"CALIBRATE_DELAY#ON_SOURCE\" , \"CALIBRATE_PHASE#ON_SOURCE\", \"CALIBRATE_WVR#ON_SOURCE\"],\n[\"CALIBRATE_FLUX#ON_SOURCE\" , \"CALIBRATE_WVR#ON_SOURCE\"],\n[\"CALIBRATE_POINTING#ON_SOURCE\", \"CALIBRATE_WVR#ON_SOURCE\", \"CALIBRATE_DELAY#ON_SOURCE\"],\n[\"CALIBRATE_ATMOSPHERE#AMBIENT\", \"CALIBRATE_WVR#AMBIENT\"],\n[\"CALIBRATE_FOCUS#ON_SOURCE\" , \"CALIBRATE_WVR#ON_SOURCE\"],\n[\"OBSERVE_TARGET#ON_SOURCE\"], or [\"OBSERVE_TARGE#UNSPECIFIED\"].\nThe list of possible intent and subintent names (see :ref:`scan intents`) is derived from the\nrespective ASDM enumerations."
+        },
+        {
+          "$class": "AttrSchemaRef",
+          "type": "str",
+          "optional": true,
+          "name": "long_name",
+          "default": "Scan name",
+          "docstring": "Long-form name to use for axis. Should be ``\"Scan name\"``."
+        }
+      ],
+      "class_docstring": "Scan name coordinate of the calibration datasets: the scan of the data\nof each solution.",
+      "data_docstring": "Scan name for each time sample.",
+      "name": "scan_name",
+      "optional": true,
+      "docstring": "Scan name of each solution, if each solution derives from the data of\none scan. "
+    },
+    {
+      "$class": "ArraySchemaRef",
+      "schema_name": "xradio.calibration_set.schema.DirectionCoordArray",
+      "dimensions": [
+        [
+          "direction"
+        ]
+      ],
+      "dtypes": [
+        "<i8",
+        "<i4"
+      ],
+      "coordinates": [],
+      "attributes": [
+        {
+          "$class": "AttrSchemaRef",
+          "type": "str",
+          "optional": true,
+          "name": "long_name",
+          "default": "Direction index",
+          "docstring": null
+        }
+      ],
+      "class_docstring": "Direction coordinate of the calibration datasets with\ndirection-dependent solutions: an index of the directions (facets) within\none field of view. The optional ``CENTER_DIRECTION`` data variable gives\nthe sky coordinates of each direction.",
+      "data_docstring": "Direction index. ",
+      "name": "direction",
+      "optional": true,
+      "docstring": "Direction index, if the solutions depend on direction. "
+    },
+    {
+      "$class": "ArraySchemaRef",
+      "schema_name": null,
+      "dimensions": [
+        [
+          "sky_dir_label"
+        ]
+      ],
+      "dtypes": [
+        "<U0"
+      ],
+      "coordinates": [],
+      "attributes": [],
+      "class_docstring": null,
+      "data_docstring": null,
+      "name": "sky_dir_label",
+      "optional": true,
+      "docstring": "Coordinate labels of sky directions (typically shape 2 and 'ra', 'dec'). "
+    },
+    {
+      "$class": "ArraySchemaRef",
+      "schema_name": "xradio.calibration_set.schema.TimeCoordArray",
+      "dimensions": [
+        [
+          "time"
+        ]
+      ],
+      "dtypes": [
+        "<f8"
+      ],
+      "coordinates": [],
+      "attributes": [
+        {
+          "$class": "AttrSchemaRef",
+          "type": "str",
+          "literal": [
+            "time"
+          ],
+          "name": "type",
+          "default": "time",
+          "docstring": "Coordinate type. Should be ``\"time\"``. "
+        },
+        {
+          "$class": "AttrSchemaRef",
+          "type": "str",
+          "literal": [
+            "s"
+          ],
+          "name": "units",
+          "default": "s",
+          "docstring": "Units to associate with axis"
+        },
+        {
+          "$class": "AttrSchemaRef",
+          "type": "str",
+          "literal": [
+            "tai",
+            "tcb",
+            "tcg",
+            "tdb",
+            "tt",
+            "ut1",
+            "utc"
+          ],
+          "name": "scale",
+          "default": "utc",
+          "docstring": "Astropy time scales, see :py:class:`~xradio.schema.measures.TimeArray` "
+        },
+        {
+          "$class": "AttrSchemaRef",
+          "type": "str",
+          "literal": [
+            "unix",
+            "mjd",
+            "cxcsec",
+            "gps"
+          ],
+          "name": "format",
+          "default": "unix",
+          "docstring": "Astropy format, see :py:class:`~xradio.schema.measures.TimeArray`"
+        },
+        {
+          "$class": "AttrSchemaRef",
+          "type": "dataarray",
+          "array_schema": {
+            "$class": "ArraySchema",
+            "schema_name": "xradio.schema.measures.QuantityInSecondsArray",
+            "dimensions": [
+              []
+            ],
+            "dtypes": [
+              "<f8"
+            ],
+            "coordinates": [],
+            "attributes": [
+              {
+                "$class": "AttrSchemaRef",
+                "type": "str",
+                "literal": [
+                  "s"
+                ],
+                "name": "units",
+                "docstring": null
+              },
+              {
+                "$class": "AttrSchemaRef",
+                "type": "str",
+                "literal": [
+                  "quantity"
+                ],
+                "name": "type",
+                "default": "quantity",
+                "docstring": null
+              }
+            ],
+            "class_docstring": "Quantity with units of seconds",
+            "data_docstring": null
+          },
+          "name": "integration_time",
+          "docstring": "The nominal solution interval. Units of seconds. "
+        }
+      ],
+      "class_docstring": "Time coordinate of the calibration datasets: the midpoint of the time\ninterval of each solution. See also\n:py:class:`~xradio.schema.measures.TimeArray`.",
+      "data_docstring": "Time, expressed in seconds since the epoch (see ``scale`` &\n``format``), see also see :py:class:`~xradio.schema.measures.TimeArray`.",
+      "name": "time",
+      "optional": false
+    },
+    {
+      "$class": "ArraySchemaRef",
+      "schema_name": "xradio.calibration_set.schema.AntennaNameArray",
+      "dimensions": [
+        [
+          "antenna_name"
+        ]
+      ],
+      "dtypes": [
+        "<U0"
+      ],
+      "coordinates": [],
+      "attributes": [
+        {
+          "$class": "AttrSchemaRef",
+          "type": "str",
+          "optional": true,
+          "name": "long_name",
+          "default": "Antenna name",
+          "docstring": null
+        }
+      ],
+      "class_docstring": "Antenna name coordinate of the calibration datasets: the names of the\ncalibrated antennas, as in the ``antenna_xds`` of the calibrated\nmeasurement sets.",
+      "data_docstring": "Unique name for each antenna(_station).",
+      "name": "antenna_name",
+      "optional": false
+    },
+    {
+      "$class": "ArraySchemaRef",
+      "schema_name": "xradio.calibration_set.schema.FrequencyCoordArray",
+      "dimensions": [
+        [
+          "frequency"
+        ]
+      ],
+      "dtypes": [
+        "<f8"
+      ],
+      "coordinates": [],
+      "attributes": [
+        {
+          "$class": "AttrSchemaRef",
+          "type": "str",
+          "literal": [
+            "spectral_coord"
+          ],
+          "name": "type",
+          "default": "spectral_coord",
+          "docstring": "Coordinate type. Should be ``\"spectral_coord\"``. "
+        },
+        {
+          "$class": "AttrSchemaRef",
+          "type": "str",
+          "optional": true,
+          "name": "long_name",
+          "default": "Frequency",
+          "docstring": "Long-form name to use for axis"
+        },
+        {
+          "$class": "AttrSchemaRef",
+          "type": "str",
+          "literal": [
+            "Hz"
+          ],
+          "name": "units",
+          "default": "Hz",
+          "docstring": "Units to associate with axis"
+        },
+        {
+          "$class": "AttrSchemaRef",
+          "type": "str",
+          "literal": [
+            "REST",
+            "BARY",
+            "TOPO",
+            "GALACTO",
+            "LGROUP",
+            "CMB",
+            "gcrs",
+            "icrs",
+            "hcrs",
+            "lsrk",
+            "lsrd",
+            "lsr"
+          ],
+          "name": "observer",
+          "docstring": "Spectral reference frame of the frequencies, as the ``observer`` of the\nfrequency coordinate of the calibrated data (typically ``\"TOPO\"``). "
+        },
+        {
+          "$class": "AttrSchemaRef",
+          "type": "dataarray",
+          "array_schema": {
+            "$class": "ArraySchema",
+            "schema_name": "xradio.schema.measures.QuantityInHertzArray",
+            "dimensions": [
+              []
+            ],
+            "dtypes": [
+              "<f8"
+            ],
+            "coordinates": [],
+            "attributes": [
+              {
+                "$class": "AttrSchemaRef",
+                "type": "str",
+                "literal": [
+                  "Hz"
+                ],
+                "name": "units",
+                "docstring": null
+              },
+              {
+                "$class": "AttrSchemaRef",
+                "type": "str",
+                "literal": [
+                  "quantity"
+                ],
+                "name": "type",
+                "default": "quantity",
+                "docstring": null
+              }
+            ],
+            "class_docstring": "Quantity with units of Hertz",
+            "data_docstring": null
+          },
+          "name": "channel_width",
+          "docstring": "The width of the frequency interval of each solution. "
+        },
+        {
+          "$class": "AttrSchemaRef",
+          "type": "str",
+          "name": "spectral_window_name",
+          "docstring": "Name of the spectral window of the calibrated data, as the\n``spectral_window_name`` of its frequency coordinate. "
+        },
+        {
+          "$class": "AttrSchemaRef",
+          "type": "dataarray",
+          "array_schema": {
+            "$class": "ArraySchema",
+            "schema_name": "xradio.schema.measures.SpectralCoordArray",
+            "dimensions": [
+              []
+            ],
+            "dtypes": [
+              "<f8"
+            ],
+            "coordinates": [],
+            "attributes": [
+              {
+                "$class": "AttrSchemaRef",
+                "type": "str",
+                "literal": [
+                  "Hz"
+                ],
+                "name": "units",
+                "default": "Hz",
+                "docstring": null
+              },
+              {
+                "$class": "AttrSchemaRef",
+                "type": "str",
+                "literal": [
+                  "REST",
+                  "BARY",
+                  "TOPO",
+                  "GALACTO",
+                  "LGROUP",
+                  "CMB",
+                  "gcrs",
+                  "icrs",
+                  "hcrs",
+                  "lsrk",
+                  "lsrd",
+                  "lsr"
+                ],
+                "name": "observer",
+                "default": "icrs",
+                "docstring": "Capitalized reference observers are from casacore. TOPO implies creating astropy earth_location.\nAstropy velocity reference frames are lowercase. Note that Astropy does not use the name 'TOPO' (telescope centric)\nrather it assumes if no velocity frame is given that this is the default.\n\nWhen converting from MSv2 and casacore frequency frames, the following translations from casacore to astropy\nframe names are applied: GEO=>gcrs, LSRK=>lsrk, LSRD=>lsrd. The other casacore frames (REST, BARY, TOPO,\nGALACTO, LGROUP, CMB) are not translated and keep their casacore name. The astropy frames icrs, hcrs and\nlsr are not translated to casacore frames (astropy's lsr uses a different solar motion than casacore's LSRK)."
+              },
+              {
+                "$class": "AttrSchemaRef",
+                "type": "str",
+                "literal": [
+                  "spectral_coord"
+                ],
+                "name": "type",
+                "default": "spectral_coord",
+                "docstring": null
+              }
+            ],
+            "class_docstring": "Measures array for data variables and attributes that are spectral coordinates.",
+            "data_docstring": null
+          },
+          "name": "reference_frequency",
+          "docstring": "The frequency at which a parameterised frequency dependence has the\nvalue of its offset: the phase ramp of a delay, for example, is\n``PHASE + 2 * pi * DELAY * (frequency - reference_frequency)``. "
+        }
+      ],
+      "class_docstring": "Frequency coordinate of the calibration datasets: the center of the\nfrequency interval of each solution, a channel for channel-resolved\nsolutions or the band for one solution per band (a ``frequency``\ndimension of length one), with ``channel_width`` the width of the\ninterval.",
+      "data_docstring": "Center frequencies for each channel. ",
+      "name": "frequency",
+      "optional": false
+    },
+    {
+      "$class": "ArraySchemaRef",
+      "schema_name": "xradio.calibration_set.schema.ReceptorLabelArray",
+      "dimensions": [
+        [
+          "receptor_label"
+        ]
+      ],
+      "dtypes": [
+        "<U0"
+      ],
+      "coordinates": [],
+      "attributes": [
+        {
+          "$class": "AttrSchemaRef",
+          "type": "str",
+          "optional": true,
+          "name": "long_name",
+          "default": "Receptor label",
+          "docstring": null
+        }
+      ],
+      "class_docstring": "Receptor label coordinate of the calibration datasets: the positions\nof the receptors of the feed of each antenna (the rows of a Jones\nmatrix). The labels are those of the ``receptor_label`` coordinate of the\n``antenna_xds`` of the calibrated measurement sets, and the\n``polarization_type`` coordinate gives the polarization of the receptor\nat each position for each antenna. The labels are positions, for example\n``pol_0`` and ``pol_1``, not polarizations, so that they are the same for\nlinear and circular feeds.",
+      "data_docstring": "Receptor positions, as in the ``antenna_xds``. ",
+      "name": "receptor_label",
+      "optional": false
+    },
+    {
+      "$class": "ArraySchemaRef",
+      "schema_name": null,
+      "dimensions": [
+        [
+          "antenna_name",
+          "receptor_label"
+        ]
+      ],
+      "dtypes": [
+        "<U0"
+      ],
+      "coordinates": [],
+      "attributes": [],
+      "class_docstring": null,
+      "data_docstring": null,
+      "name": "polarization_type",
+      "optional": false,
+      "docstring": "Polarization type to which the receptor at each position responds\n(``\"X\"``, ``\"Y\"``, ``\"R\"`` or ``\"L\"``), as in the ``antenna_xds``. "
+    }
+  ],
+  "data_vars": [
+    {
+      "$class": "ArraySchemaRef",
+      "schema_name": "xradio.calibration_set.schema.TimeSamplingArray",
+      "dimensions": [
+        [
+          "time"
+        ],
+        [
+          "time",
+          "antenna_name"
+        ]
+      ],
+      "dtypes": [
+        "<f8"
+      ],
+      "coordinates": [
+        {
+          "$class": "ArraySchemaRef",
+          "schema_name": "xradio.calibration_set.schema.TimeCoordArray",
+          "dimensions": [
+            [
+              "time"
+            ]
+          ],
+          "dtypes": [
+            "<f8"
+          ],
+          "coordinates": [],
+          "attributes": [
+            {
+              "$class": "AttrSchemaRef",
+              "type": "str",
+              "literal": [
+                "time"
+              ],
+              "name": "type",
+              "default": "time",
+              "docstring": "Coordinate type. Should be ``\"time\"``. "
+            },
+            {
+              "$class": "AttrSchemaRef",
+              "type": "str",
+              "literal": [
+                "s"
+              ],
+              "name": "units",
+              "default": "s",
+              "docstring": "Units to associate with axis"
+            },
+            {
+              "$class": "AttrSchemaRef",
+              "type": "str",
+              "literal": [
+                "tai",
+                "tcb",
+                "tcg",
+                "tdb",
+                "tt",
+                "ut1",
+                "utc"
+              ],
+              "name": "scale",
+              "default": "utc",
+              "docstring": "Astropy time scales, see :py:class:`~xradio.schema.measures.TimeArray` "
+            },
+            {
+              "$class": "AttrSchemaRef",
+              "type": "str",
+              "literal": [
+                "unix",
+                "mjd",
+                "cxcsec",
+                "gps"
+              ],
+              "name": "format",
+              "default": "unix",
+              "docstring": "Astropy format, see :py:class:`~xradio.schema.measures.TimeArray`"
+            },
+            {
+              "$class": "AttrSchemaRef",
+              "type": "dataarray",
+              "array_schema": {
+                "$class": "ArraySchema",
+                "schema_name": "xradio.schema.measures.QuantityInSecondsArray",
+                "dimensions": [
+                  []
+                ],
+                "dtypes": [
+                  "<f8"
+                ],
+                "coordinates": [],
+                "attributes": [
+                  {
+                    "$class": "AttrSchemaRef",
+                    "type": "str",
+                    "literal": [
+                      "s"
+                    ],
+                    "name": "units",
+                    "docstring": null
+                  },
+                  {
+                    "$class": "AttrSchemaRef",
+                    "type": "str",
+                    "literal": [
+                      "quantity"
+                    ],
+                    "name": "type",
+                    "default": "quantity",
+                    "docstring": null
+                  }
+                ],
+                "class_docstring": "Quantity with units of seconds",
+                "data_docstring": null
+              },
+              "name": "integration_time",
+              "docstring": "The nominal solution interval. Units of seconds. "
+            }
+          ],
+          "class_docstring": "Time coordinate of the calibration datasets: the midpoint of the time\ninterval of each solution. See also\n:py:class:`~xradio.schema.measures.TimeArray`.",
+          "data_docstring": "Time, expressed in seconds since the epoch (see ``scale`` &\n``format``), see also see :py:class:`~xradio.schema.measures.TimeArray`.",
+          "name": "time",
+          "optional": false
+        },
+        {
+          "$class": "ArraySchemaRef",
+          "schema_name": "xradio.calibration_set.schema.AntennaNameArray",
+          "dimensions": [
+            [
+              "antenna_name"
+            ]
+          ],
+          "dtypes": [
+            "<U0"
+          ],
+          "coordinates": [],
+          "attributes": [
+            {
+              "$class": "AttrSchemaRef",
+              "type": "str",
+              "optional": true,
+              "name": "long_name",
+              "default": "Antenna name",
+              "docstring": null
+            }
+          ],
+          "class_docstring": "Antenna name coordinate of the calibration datasets: the names of the\ncalibrated antennas, as in the ``antenna_xds`` of the calibrated\nmeasurement sets.",
+          "data_docstring": "Unique name for each antenna(_station).",
+          "name": "antenna_name",
+          "optional": true
+        }
+      ],
+      "attributes": [
+        {
+          "$class": "AttrSchemaRef",
+          "type": "str",
+          "literal": [
+            "tai",
+            "tcb",
+            "tcg",
+            "tdb",
+            "tt",
+            "ut1",
+            "utc"
+          ],
+          "name": "scale",
+          "default": "utc",
+          "docstring": "Astropy time scales, see :py:class:`astropy.time.Time` "
+        },
+        {
+          "$class": "AttrSchemaRef",
+          "type": "str",
+          "literal": [
+            "unix",
+            "mjd",
+            "cxcsec",
+            "gps"
+          ],
+          "name": "format",
+          "default": "unix",
+          "docstring": "Astropy format, see :py:class:`astropy.time.Time`. Default seconds from 1970-01-01 00:00:00 UTC "
+        },
+        {
+          "$class": "AttrSchemaRef",
+          "type": "str",
+          "optional": true,
+          "name": "long_name",
+          "default": "Time sampling data",
+          "docstring": null
+        },
+        {
+          "$class": "AttrSchemaRef",
+          "type": "str",
+          "literal": [
+            "s"
+          ],
+          "name": "units",
+          "default": "s",
+          "docstring": null
+        }
+      ],
+      "class_docstring": "Time sampling of the solutions, such as the ``TIME_CENTROID`` of the\ndata from which each solution was derived, which includes the effects of\nmissing data unlike the ``time`` coordinate.",
+      "data_docstring": "Time centroid of the data of each solution (of each antenna). ",
+      "name": "TIME_CENTROID",
+      "optional": true,
+      "docstring": "The time centroid of the data of each solution, which includes the\neffects of missing data unlike the ``time`` coordinate. "
+    },
+    {
+      "$class": "ArraySchemaRef",
+      "schema_name": "xradio.schema.measures.SkyCoordArray",
+      "dimensions": [
+        [
+          "direction",
+          "sky_dir_label"
+        ]
+      ],
+      "dtypes": [
+        "<f8"
+      ],
+      "coordinates": [],
+      "attributes": [
+        {
+          "$class": "AttrSchemaRef",
+          "type": "str",
+          "literal": [
+            "m",
+            "rad"
+          ],
+          "name": "units",
+          "docstring": null
+        },
+        {
+          "$class": "AttrSchemaRef",
+          "type": "str",
+          "literal": [
+            "sky_coord"
+          ],
+          "name": "type",
+          "default": "sky_coord",
+          "docstring": null
+        },
+        {
+          "$class": "AttrSchemaRef",
+          "type": "str",
+          "literal": [
+            "icrs",
+            "fk5",
+            "fk4",
+            "fk4noterms",
+            "galactic",
+            "galactocentric",
+            "supergalactic",
+            "altaz",
+            "hadec",
+            "gcrs",
+            "cirs",
+            "itrs",
+            "hcrs",
+            "teme",
+            "tete",
+            "precessedgeocentric",
+            "geocentricmeanecliptic",
+            "barycentricmeanecliptic",
+            "heliocentricmeanecliptic",
+            "geocentrictrueecliptic",
+            "barycentrictrueecliptic",
+            "heliocentrictrueecliptic",
+            "heliocentriceclipticiau76",
+            "custombarycentricecliptic",
+            "lsr",
+            "lsrk",
+            "lsrd",
+            "galacticlsr"
+          ],
+          "name": "frame",
+          "default": "icrs",
+          "docstring": "Possible values are :py:class:`astropy.coordinates.SkyCoord` frames.\n\nSeveral casacore frames found in MSv2 are translated to ``astropy`` frames as follows:\n\n* ``AZELGEO`` => ``altaz``\n* ``J2000`` => ``fk5``\n* ``ICRS`` => ``icrs``\n\nFrom ``fixvis`` docs: ``clean`` and the ``im`` tool ignore the reference frame claimed\nby the UVW column (it is often mislabelled as ITRF when it is really FK5\nor J2000) and instead assume the (u, v, w)s are in the same frame as the phase\ntracking center. ``calcuvw`` does not yet force the UVW column and field centers\nto use the same reference frame!"
+        }
+      ],
+      "class_docstring": "Measures array for data variables that are sky coordinates, used in\n:py:class:`~xradio.measurement_set.schema.FieldSourceXds`",
+      "data_docstring": null,
+      "name": "CENTER_DIRECTION",
+      "optional": true,
+      "docstring": "Sky coordinates of the center of each direction. "
+    },
+    {
+      "$class": "ArraySchemaRef",
+      "schema_name": "xradio.calibration_set.schema.FrequencyCentroidArray",
+      "dimensions": [
+        [
+          "frequency"
+        ],
+        [
+          "time",
+          "antenna_name",
+          "frequency"
+        ]
+      ],
+      "dtypes": [
+        "<f8"
+      ],
+      "coordinates": [
+        {
+          "$class": "ArraySchemaRef",
+          "schema_name": "xradio.calibration_set.schema.FrequencyCoordArray",
+          "dimensions": [
+            [
+              "frequency"
+            ]
+          ],
+          "dtypes": [
+            "<f8"
+          ],
+          "coordinates": [],
+          "attributes": [
+            {
+              "$class": "AttrSchemaRef",
+              "type": "str",
+              "literal": [
+                "spectral_coord"
+              ],
+              "name": "type",
+              "default": "spectral_coord",
+              "docstring": "Coordinate type. Should be ``\"spectral_coord\"``. "
+            },
+            {
+              "$class": "AttrSchemaRef",
+              "type": "str",
+              "optional": true,
+              "name": "long_name",
+              "default": "Frequency",
+              "docstring": "Long-form name to use for axis"
+            },
+            {
+              "$class": "AttrSchemaRef",
+              "type": "str",
+              "literal": [
+                "Hz"
+              ],
+              "name": "units",
+              "default": "Hz",
+              "docstring": "Units to associate with axis"
+            },
+            {
+              "$class": "AttrSchemaRef",
+              "type": "str",
+              "literal": [
+                "REST",
+                "BARY",
+                "TOPO",
+                "GALACTO",
+                "LGROUP",
+                "CMB",
+                "gcrs",
+                "icrs",
+                "hcrs",
+                "lsrk",
+                "lsrd",
+                "lsr"
+              ],
+              "name": "observer",
+              "docstring": "Spectral reference frame of the frequencies, as the ``observer`` of the\nfrequency coordinate of the calibrated data (typically ``\"TOPO\"``). "
+            },
+            {
+              "$class": "AttrSchemaRef",
+              "type": "dataarray",
+              "array_schema": {
+                "$class": "ArraySchema",
+                "schema_name": "xradio.schema.measures.QuantityInHertzArray",
+                "dimensions": [
+                  []
+                ],
+                "dtypes": [
+                  "<f8"
+                ],
+                "coordinates": [],
+                "attributes": [
+                  {
+                    "$class": "AttrSchemaRef",
+                    "type": "str",
+                    "literal": [
+                      "Hz"
+                    ],
+                    "name": "units",
+                    "docstring": null
+                  },
+                  {
+                    "$class": "AttrSchemaRef",
+                    "type": "str",
+                    "literal": [
+                      "quantity"
+                    ],
+                    "name": "type",
+                    "default": "quantity",
+                    "docstring": null
+                  }
+                ],
+                "class_docstring": "Quantity with units of Hertz",
+                "data_docstring": null
+              },
+              "name": "channel_width",
+              "docstring": "The width of the frequency interval of each solution. "
+            },
+            {
+              "$class": "AttrSchemaRef",
+              "type": "str",
+              "name": "spectral_window_name",
+              "docstring": "Name of the spectral window of the calibrated data, as the\n``spectral_window_name`` of its frequency coordinate. "
+            },
+            {
+              "$class": "AttrSchemaRef",
+              "type": "dataarray",
+              "array_schema": {
+                "$class": "ArraySchema",
+                "schema_name": "xradio.schema.measures.SpectralCoordArray",
+                "dimensions": [
+                  []
+                ],
+                "dtypes": [
+                  "<f8"
+                ],
+                "coordinates": [],
+                "attributes": [
+                  {
+                    "$class": "AttrSchemaRef",
+                    "type": "str",
+                    "literal": [
+                      "Hz"
+                    ],
+                    "name": "units",
+                    "default": "Hz",
+                    "docstring": null
+                  },
+                  {
+                    "$class": "AttrSchemaRef",
+                    "type": "str",
+                    "literal": [
+                      "REST",
+                      "BARY",
+                      "TOPO",
+                      "GALACTO",
+                      "LGROUP",
+                      "CMB",
+                      "gcrs",
+                      "icrs",
+                      "hcrs",
+                      "lsrk",
+                      "lsrd",
+                      "lsr"
+                    ],
+                    "name": "observer",
+                    "default": "icrs",
+                    "docstring": "Capitalized reference observers are from casacore. TOPO implies creating astropy earth_location.\nAstropy velocity reference frames are lowercase. Note that Astropy does not use the name 'TOPO' (telescope centric)\nrather it assumes if no velocity frame is given that this is the default.\n\nWhen converting from MSv2 and casacore frequency frames, the following translations from casacore to astropy\nframe names are applied: GEO=>gcrs, LSRK=>lsrk, LSRD=>lsrd. The other casacore frames (REST, BARY, TOPO,\nGALACTO, LGROUP, CMB) are not translated and keep their casacore name. The astropy frames icrs, hcrs and\nlsr are not translated to casacore frames (astropy's lsr uses a different solar motion than casacore's LSRK)."
+                  },
+                  {
+                    "$class": "AttrSchemaRef",
+                    "type": "str",
+                    "literal": [
+                      "spectral_coord"
+                    ],
+                    "name": "type",
+                    "default": "spectral_coord",
+                    "docstring": null
+                  }
+                ],
+                "class_docstring": "Measures array for data variables and attributes that are spectral coordinates.",
+                "data_docstring": null
+              },
+              "name": "reference_frequency",
+              "docstring": "The frequency at which a parameterised frequency dependence has the\nvalue of its offset: the phase ramp of a delay, for example, is\n``PHASE + 2 * pi * DELAY * (frequency - reference_frequency)``. "
+            }
+          ],
+          "class_docstring": "Frequency coordinate of the calibration datasets: the center of the\nfrequency interval of each solution, a channel for channel-resolved\nsolutions or the band for one solution per band (a ``frequency``\ndimension of length one), with ``channel_width`` the width of the\ninterval.",
+          "data_docstring": "Center frequencies for each channel. ",
+          "name": "frequency",
+          "optional": false
+        },
+        {
+          "$class": "ArraySchemaRef",
+          "schema_name": "xradio.calibration_set.schema.TimeCoordArray",
+          "dimensions": [
+            [
+              "time"
+            ]
+          ],
+          "dtypes": [
+            "<f8"
+          ],
+          "coordinates": [],
+          "attributes": [
+            {
+              "$class": "AttrSchemaRef",
+              "type": "str",
+              "literal": [
+                "time"
+              ],
+              "name": "type",
+              "default": "time",
+              "docstring": "Coordinate type. Should be ``\"time\"``. "
+            },
+            {
+              "$class": "AttrSchemaRef",
+              "type": "str",
+              "literal": [
+                "s"
+              ],
+              "name": "units",
+              "default": "s",
+              "docstring": "Units to associate with axis"
+            },
+            {
+              "$class": "AttrSchemaRef",
+              "type": "str",
+              "literal": [
+                "tai",
+                "tcb",
+                "tcg",
+                "tdb",
+                "tt",
+                "ut1",
+                "utc"
+              ],
+              "name": "scale",
+              "default": "utc",
+              "docstring": "Astropy time scales, see :py:class:`~xradio.schema.measures.TimeArray` "
+            },
+            {
+              "$class": "AttrSchemaRef",
+              "type": "str",
+              "literal": [
+                "unix",
+                "mjd",
+                "cxcsec",
+                "gps"
+              ],
+              "name": "format",
+              "default": "unix",
+              "docstring": "Astropy format, see :py:class:`~xradio.schema.measures.TimeArray`"
+            },
+            {
+              "$class": "AttrSchemaRef",
+              "type": "dataarray",
+              "array_schema": {
+                "$class": "ArraySchema",
+                "schema_name": "xradio.schema.measures.QuantityInSecondsArray",
+                "dimensions": [
+                  []
+                ],
+                "dtypes": [
+                  "<f8"
+                ],
+                "coordinates": [],
+                "attributes": [
+                  {
+                    "$class": "AttrSchemaRef",
+                    "type": "str",
+                    "literal": [
+                      "s"
+                    ],
+                    "name": "units",
+                    "docstring": null
+                  },
+                  {
+                    "$class": "AttrSchemaRef",
+                    "type": "str",
+                    "literal": [
+                      "quantity"
+                    ],
+                    "name": "type",
+                    "default": "quantity",
+                    "docstring": null
+                  }
+                ],
+                "class_docstring": "Quantity with units of seconds",
+                "data_docstring": null
+              },
+              "name": "integration_time",
+              "docstring": "The nominal solution interval. Units of seconds. "
+            }
+          ],
+          "class_docstring": "Time coordinate of the calibration datasets: the midpoint of the time\ninterval of each solution. See also\n:py:class:`~xradio.schema.measures.TimeArray`.",
+          "data_docstring": "Time, expressed in seconds since the epoch (see ``scale`` &\n``format``), see also see :py:class:`~xradio.schema.measures.TimeArray`.",
+          "name": "time",
+          "optional": true
+        },
+        {
+          "$class": "ArraySchemaRef",
+          "schema_name": "xradio.calibration_set.schema.AntennaNameArray",
+          "dimensions": [
+            [
+              "antenna_name"
+            ]
+          ],
+          "dtypes": [
+            "<U0"
+          ],
+          "coordinates": [],
+          "attributes": [
+            {
+              "$class": "AttrSchemaRef",
+              "type": "str",
+              "optional": true,
+              "name": "long_name",
+              "default": "Antenna name",
+              "docstring": null
+            }
+          ],
+          "class_docstring": "Antenna name coordinate of the calibration datasets: the names of the\ncalibrated antennas, as in the ``antenna_xds`` of the calibrated\nmeasurement sets.",
+          "data_docstring": "Unique name for each antenna(_station).",
+          "name": "antenna_name",
+          "optional": true
+        }
+      ],
+      "attributes": [
+        {
+          "$class": "AttrSchemaRef",
+          "type": "str",
+          "optional": true,
+          "name": "long_name",
+          "default": "Frequency sampling data",
+          "docstring": null
+        },
+        {
+          "$class": "AttrSchemaRef",
+          "type": "str",
+          "literal": [
+            "Hz"
+          ],
+          "name": "units",
+          "default": "Hz",
+          "docstring": null
+        },
+        {
+          "$class": "AttrSchemaRef",
+          "type": "str",
+          "literal": [
+            "REST",
+            "BARY",
+            "TOPO",
+            "GALACTO",
+            "LGROUP",
+            "CMB",
+            "gcrs",
+            "icrs",
+            "hcrs",
+            "lsrk",
+            "lsrd",
+            "lsr"
+          ],
+          "name": "observer",
+          "default": "icrs",
+          "docstring": "Astropy velocity reference frames (see :external:ref:`astropy-spectralcoord`).\nNote that Astropy does not use the name\n'topo' (telescope centric) velocity frame, rather it assumes if no velocity\nframe is given that this is the default."
+        }
+      ],
+      "class_docstring": "Frequency centroid of the data from which each solution was derived,\nwhich includes the effects of missing data unlike the ``frequency``\ncoordinate.",
+      "data_docstring": "Frequency centroid of the data of each solution (of each antenna). ",
+      "name": "FREQUENCY_CENTROID",
+      "optional": true,
+      "docstring": "The frequency centroid of the data of each solution, which includes\nthe effects of missing data unlike the ``frequency`` coordinate. "
+    },
+    {
+      "$class": "ArraySchemaRef",
+      "schema_name": "xradio.calibration_set.schema.EffectiveChannelWidthArray",
+      "dimensions": [
+        [
+          "frequency"
+        ],
+        [
+          "time",
+          "antenna_name",
+          "frequency"
+        ]
+      ],
+      "dtypes": [
+        "<f8"
+      ],
+      "coordinates": [
+        {
+          "$class": "ArraySchemaRef",
+          "schema_name": "xradio.calibration_set.schema.FrequencyCoordArray",
+          "dimensions": [
+            [
+              "frequency"
+            ]
+          ],
+          "dtypes": [
+            "<f8"
+          ],
+          "coordinates": [],
+          "attributes": [
+            {
+              "$class": "AttrSchemaRef",
+              "type": "str",
+              "literal": [
+                "spectral_coord"
+              ],
+              "name": "type",
+              "default": "spectral_coord",
+              "docstring": "Coordinate type. Should be ``\"spectral_coord\"``. "
+            },
+            {
+              "$class": "AttrSchemaRef",
+              "type": "str",
+              "optional": true,
+              "name": "long_name",
+              "default": "Frequency",
+              "docstring": "Long-form name to use for axis"
+            },
+            {
+              "$class": "AttrSchemaRef",
+              "type": "str",
+              "literal": [
+                "Hz"
+              ],
+              "name": "units",
+              "default": "Hz",
+              "docstring": "Units to associate with axis"
+            },
+            {
+              "$class": "AttrSchemaRef",
+              "type": "str",
+              "literal": [
+                "REST",
+                "BARY",
+                "TOPO",
+                "GALACTO",
+                "LGROUP",
+                "CMB",
+                "gcrs",
+                "icrs",
+                "hcrs",
+                "lsrk",
+                "lsrd",
+                "lsr"
+              ],
+              "name": "observer",
+              "docstring": "Spectral reference frame of the frequencies, as the ``observer`` of the\nfrequency coordinate of the calibrated data (typically ``\"TOPO\"``). "
+            },
+            {
+              "$class": "AttrSchemaRef",
+              "type": "dataarray",
+              "array_schema": {
+                "$class": "ArraySchema",
+                "schema_name": "xradio.schema.measures.QuantityInHertzArray",
+                "dimensions": [
+                  []
+                ],
+                "dtypes": [
+                  "<f8"
+                ],
+                "coordinates": [],
+                "attributes": [
+                  {
+                    "$class": "AttrSchemaRef",
+                    "type": "str",
+                    "literal": [
+                      "Hz"
+                    ],
+                    "name": "units",
+                    "docstring": null
+                  },
+                  {
+                    "$class": "AttrSchemaRef",
+                    "type": "str",
+                    "literal": [
+                      "quantity"
+                    ],
+                    "name": "type",
+                    "default": "quantity",
+                    "docstring": null
+                  }
+                ],
+                "class_docstring": "Quantity with units of Hertz",
+                "data_docstring": null
+              },
+              "name": "channel_width",
+              "docstring": "The width of the frequency interval of each solution. "
+            },
+            {
+              "$class": "AttrSchemaRef",
+              "type": "str",
+              "name": "spectral_window_name",
+              "docstring": "Name of the spectral window of the calibrated data, as the\n``spectral_window_name`` of its frequency coordinate. "
+            },
+            {
+              "$class": "AttrSchemaRef",
+              "type": "dataarray",
+              "array_schema": {
+                "$class": "ArraySchema",
+                "schema_name": "xradio.schema.measures.SpectralCoordArray",
+                "dimensions": [
+                  []
+                ],
+                "dtypes": [
+                  "<f8"
+                ],
+                "coordinates": [],
+                "attributes": [
+                  {
+                    "$class": "AttrSchemaRef",
+                    "type": "str",
+                    "literal": [
+                      "Hz"
+                    ],
+                    "name": "units",
+                    "default": "Hz",
+                    "docstring": null
+                  },
+                  {
+                    "$class": "AttrSchemaRef",
+                    "type": "str",
+                    "literal": [
+                      "REST",
+                      "BARY",
+                      "TOPO",
+                      "GALACTO",
+                      "LGROUP",
+                      "CMB",
+                      "gcrs",
+                      "icrs",
+                      "hcrs",
+                      "lsrk",
+                      "lsrd",
+                      "lsr"
+                    ],
+                    "name": "observer",
+                    "default": "icrs",
+                    "docstring": "Capitalized reference observers are from casacore. TOPO implies creating astropy earth_location.\nAstropy velocity reference frames are lowercase. Note that Astropy does not use the name 'TOPO' (telescope centric)\nrather it assumes if no velocity frame is given that this is the default.\n\nWhen converting from MSv2 and casacore frequency frames, the following translations from casacore to astropy\nframe names are applied: GEO=>gcrs, LSRK=>lsrk, LSRD=>lsrd. The other casacore frames (REST, BARY, TOPO,\nGALACTO, LGROUP, CMB) are not translated and keep their casacore name. The astropy frames icrs, hcrs and\nlsr are not translated to casacore frames (astropy's lsr uses a different solar motion than casacore's LSRK)."
+                  },
+                  {
+                    "$class": "AttrSchemaRef",
+                    "type": "str",
+                    "literal": [
+                      "spectral_coord"
+                    ],
+                    "name": "type",
+                    "default": "spectral_coord",
+                    "docstring": null
+                  }
+                ],
+                "class_docstring": "Measures array for data variables and attributes that are spectral coordinates.",
+                "data_docstring": null
+              },
+              "name": "reference_frequency",
+              "docstring": "The frequency at which a parameterised frequency dependence has the\nvalue of its offset: the phase ramp of a delay, for example, is\n``PHASE + 2 * pi * DELAY * (frequency - reference_frequency)``. "
+            }
+          ],
+          "class_docstring": "Frequency coordinate of the calibration datasets: the center of the\nfrequency interval of each solution, a channel for channel-resolved\nsolutions or the band for one solution per band (a ``frequency``\ndimension of length one), with ``channel_width`` the width of the\ninterval.",
+          "data_docstring": "Center frequencies for each channel. ",
+          "name": "frequency",
+          "optional": false
+        },
+        {
+          "$class": "ArraySchemaRef",
+          "schema_name": "xradio.calibration_set.schema.TimeCoordArray",
+          "dimensions": [
+            [
+              "time"
+            ]
+          ],
+          "dtypes": [
+            "<f8"
+          ],
+          "coordinates": [],
+          "attributes": [
+            {
+              "$class": "AttrSchemaRef",
+              "type": "str",
+              "literal": [
+                "time"
+              ],
+              "name": "type",
+              "default": "time",
+              "docstring": "Coordinate type. Should be ``\"time\"``. "
+            },
+            {
+              "$class": "AttrSchemaRef",
+              "type": "str",
+              "literal": [
+                "s"
+              ],
+              "name": "units",
+              "default": "s",
+              "docstring": "Units to associate with axis"
+            },
+            {
+              "$class": "AttrSchemaRef",
+              "type": "str",
+              "literal": [
+                "tai",
+                "tcb",
+                "tcg",
+                "tdb",
+                "tt",
+                "ut1",
+                "utc"
+              ],
+              "name": "scale",
+              "default": "utc",
+              "docstring": "Astropy time scales, see :py:class:`~xradio.schema.measures.TimeArray` "
+            },
+            {
+              "$class": "AttrSchemaRef",
+              "type": "str",
+              "literal": [
+                "unix",
+                "mjd",
+                "cxcsec",
+                "gps"
+              ],
+              "name": "format",
+              "default": "unix",
+              "docstring": "Astropy format, see :py:class:`~xradio.schema.measures.TimeArray`"
+            },
+            {
+              "$class": "AttrSchemaRef",
+              "type": "dataarray",
+              "array_schema": {
+                "$class": "ArraySchema",
+                "schema_name": "xradio.schema.measures.QuantityInSecondsArray",
+                "dimensions": [
+                  []
+                ],
+                "dtypes": [
+                  "<f8"
+                ],
+                "coordinates": [],
+                "attributes": [
+                  {
+                    "$class": "AttrSchemaRef",
+                    "type": "str",
+                    "literal": [
+                      "s"
+                    ],
+                    "name": "units",
+                    "docstring": null
+                  },
+                  {
+                    "$class": "AttrSchemaRef",
+                    "type": "str",
+                    "literal": [
+                      "quantity"
+                    ],
+                    "name": "type",
+                    "default": "quantity",
+                    "docstring": null
+                  }
+                ],
+                "class_docstring": "Quantity with units of seconds",
+                "data_docstring": null
+              },
+              "name": "integration_time",
+              "docstring": "The nominal solution interval. Units of seconds. "
+            }
+          ],
+          "class_docstring": "Time coordinate of the calibration datasets: the midpoint of the time\ninterval of each solution. See also\n:py:class:`~xradio.schema.measures.TimeArray`.",
+          "data_docstring": "Time, expressed in seconds since the epoch (see ``scale`` &\n``format``), see also see :py:class:`~xradio.schema.measures.TimeArray`.",
+          "name": "time",
+          "optional": true
+        },
+        {
+          "$class": "ArraySchemaRef",
+          "schema_name": "xradio.calibration_set.schema.AntennaNameArray",
+          "dimensions": [
+            [
+              "antenna_name"
+            ]
+          ],
+          "dtypes": [
+            "<U0"
+          ],
+          "coordinates": [],
+          "attributes": [
+            {
+              "$class": "AttrSchemaRef",
+              "type": "str",
+              "optional": true,
+              "name": "long_name",
+              "default": "Antenna name",
+              "docstring": null
+            }
+          ],
+          "class_docstring": "Antenna name coordinate of the calibration datasets: the names of the\ncalibrated antennas, as in the ``antenna_xds`` of the calibrated\nmeasurement sets.",
+          "data_docstring": "Unique name for each antenna(_station).",
+          "name": "antenna_name",
+          "optional": true
+        }
+      ],
+      "attributes": [
+        {
+          "$class": "AttrSchemaRef",
+          "type": "str",
+          "optional": true,
+          "name": "long_name",
+          "default": "Frequency sampling data",
+          "docstring": null
+        },
+        {
+          "$class": "AttrSchemaRef",
+          "type": "str",
+          "literal": [
+            "Hz"
+          ],
+          "name": "units",
+          "default": "Hz",
+          "docstring": null
+        },
+        {
+          "$class": "AttrSchemaRef",
+          "type": "str",
+          "literal": [
+            "REST",
+            "BARY",
+            "TOPO",
+            "GALACTO",
+            "LGROUP",
+            "CMB",
+            "gcrs",
+            "icrs",
+            "hcrs",
+            "lsrk",
+            "lsrd",
+            "lsr"
+          ],
+          "name": "observer",
+          "default": "icrs",
+          "docstring": "Astropy velocity reference frames (see :external:ref:`astropy-spectralcoord`).\nNote that Astropy does not use the name\n'topo' (telescope centric) velocity frame, rather it assumes if no velocity\nframe is given that this is the default."
+        }
+      ],
+      "class_docstring": "Effective width of the frequency interval of each solution, which\nincludes the effects of missing data unlike ``channel_width``.",
+      "data_docstring": "Effective frequency width of the data of each solution (of each\nantenna). ",
+      "name": "EFFECTIVE_CHANNEL_WIDTH",
+      "optional": true,
+      "docstring": "The width of the frequency interval of each solution, which includes\nthe effects of missing data unlike ``channel_width``. "
+    },
+    {
+      "$class": "ArraySchemaRef",
+      "schema_name": "xradio.calibration_set.schema.GainArray",
+      "dimensions": [
+        [
+          "time",
+          "antenna_name",
+          "frequency",
+          "receptor_label"
+        ],
+        [
+          "direction",
+          "time",
+          "antenna_name",
+          "frequency",
+          "receptor_label"
+        ]
+      ],
+      "dtypes": [
+        "<c8",
+        "<c16"
+      ],
+      "coordinates": [],
+      "attributes": [
+        {
+          "$class": "AttrSchemaRef",
+          "type": "str",
+          "literal": [
+            "dimensionless"
+          ],
+          "name": "units",
+          "default": "dimensionless",
+          "docstring": "Units of the gains. Should be ``\"dimensionless\"``. "
+        }
+      ],
+      "class_docstring": "Complex gains: elements of the Jones matrices of the antennas. Which\nelements a dataset holds is given by its ``jones_structure`` attribute.",
+      "data_docstring": "Complex gain. ",
+      "name": "GAIN",
+      "optional": false,
+      "docstring": "Complex gain of each receptor. "
+    },
+    {
+      "$class": "ArraySchemaRef",
+      "schema_name": "xradio.calibration_set.schema.SolutionFlagArray",
+      "dimensions": [
+        [
+          "time",
+          "antenna_name",
+          "frequency",
+          "receptor_label"
+        ],
+        [
+          "direction",
+          "time",
+          "antenna_name",
+          "frequency",
+          "receptor_label"
+        ]
+      ],
+      "dtypes": [
+        "|b1"
+      ],
+      "coordinates": [],
+      "attributes": [
+        {
+          "$class": "AttrSchemaRef",
+          "type": "str",
+          "optional": true,
+          "name": "long_name",
+          "default": "Solution flag",
+          "docstring": null
+        }
+      ],
+      "class_docstring": "Solution flags: ``True`` marks a solution bad, every component of\nevery calibrated quantity of the dataset at that point (for that\nreceptor).",
+      "data_docstring": "Solution flag. ",
+      "name": "FLAG",
+      "optional": false,
+      "docstring": "Solution flags of each receptor. "
+    },
+    {
+      "$class": "ArraySchemaRef",
+      "schema_name": "xradio.calibration_set.schema.QuantityDimensionlessArray",
+      "dimensions": [
+        [
+          "time",
+          "antenna_name",
+          "frequency",
+          "receptor_label"
+        ],
+        [
+          "direction",
+          "time",
+          "antenna_name",
+          "frequency",
+          "receptor_label"
+        ]
+      ],
+      "dtypes": [
+        "<f8"
+      ],
+      "coordinates": [],
+      "attributes": [
+        {
+          "$class": "AttrSchemaRef",
+          "type": "str",
+          "literal": [
+            "dimensionless"
+          ],
+          "name": "units",
+          "docstring": null
+        },
+        {
+          "$class": "AttrSchemaRef",
+          "type": "str",
+          "literal": [
+            "quantity"
+          ],
+          "name": "type",
+          "default": "quantity",
+          "docstring": null
+        }
+      ],
+      "class_docstring": "Quantity without units, such as a delay rate, an optical depth, a\nsignal-to-noise ratio or the standard error of a complex gain",
+      "data_docstring": null,
+      "name": "GAIN_ERROR",
+      "optional": true,
+      "docstring": "Standard error of ``GAIN``, the same for its real and imaginary\nparts. "
+    },
+    {
+      "$class": "ArraySchemaRef",
+      "schema_name": "xradio.calibration_set.schema.QuantityDimensionlessArray",
+      "dimensions": [
+        [
+          "time",
+          "antenna_name",
+          "frequency",
+          "receptor_label"
+        ],
+        [
+          "direction",
+          "time",
+          "antenna_name",
+          "frequency",
+          "receptor_label"
+        ]
+      ],
+      "dtypes": [
+        "<f8"
+      ],
+      "coordinates": [],
+      "attributes": [
+        {
+          "$class": "AttrSchemaRef",
+          "type": "str",
+          "literal": [
+            "dimensionless"
+          ],
+          "name": "units",
+          "docstring": null
+        },
+        {
+          "$class": "AttrSchemaRef",
+          "type": "str",
+          "literal": [
+            "quantity"
+          ],
+          "name": "type",
+          "default": "quantity",
+          "docstring": null
+        }
+      ],
+      "class_docstring": "Quantity without units, such as a delay rate, an optical depth, a\nsignal-to-noise ratio or the standard error of a complex gain",
+      "data_docstring": null,
+      "name": "SNR",
+      "optional": true,
+      "docstring": "Signal-to-noise ratio of each solution. "
+    }
+  ],
+  "attributes": [
+    {
+      "$class": "AttrSchemaRef",
+      "type": "str",
+      "name": "schema_version",
+      "docstring": "Semantic version (MAJOR.MINOR.PATCH) of the schema that the dataset\nconforms to."
+    },
+    {
+      "$class": "AttrSchemaRef",
+      "type": "dict",
+      "dict_schema": {
+        "$class": "DictSchema",
+        "schema_name": "xradio.calibration_set.schema.CreatorDict",
+        "attributes": [
+          {
+            "$class": "AttrSchemaRef",
+            "type": "str",
+            "name": "software_name",
+            "docstring": "Software that created the Measurement Set (XRadio, etc.). "
+          },
+          {
+            "$class": "AttrSchemaRef",
+            "type": "str",
+            "name": "version",
+            "docstring": "Version of the software. "
+          }
+        ],
+        "class_docstring": "Software that created the calibration dataset."
+      },
+      "name": "creator",
+      "docstring": "Creator information (software, version). "
+    },
+    {
+      "$class": "AttrSchemaRef",
+      "type": "str",
+      "name": "creation_date",
+      "docstring": "Date the calibration dataset was created. Format: YYYY-MM-DDTHH:mm:ss.SSS (ISO 8601). "
+    },
+    {
+      "$class": "AttrSchemaRef",
+      "type": "str",
+      "optional": true,
+      "name": "description",
+      "docstring": "Description of the calibration solutions. "
+    },
+    {
+      "$class": "AttrSchemaRef",
+      "type": "str",
+      "optional": true,
+      "name": "reference_antenna",
+      "docstring": "Name of the reference antenna, if the solve used one. "
+    },
+    {
+      "$class": "AttrSchemaRef",
+      "type": "str",
+      "literal": [
+        "antenna_gain_calibration"
+      ],
+      "name": "type",
+      "default": "antenna_gain_calibration",
+      "docstring": "Type of dataset. Should be ``\"antenna_gain_calibration\"``. "
+    },
+    {
+      "$class": "AttrSchemaRef",
+      "type": "str",
+      "literal": [
+        "diagonal"
+      ],
+      "name": "jones_structure",
+      "default": "diagonal",
+      "docstring": "``GAIN`` holds the diagonal of the Jones matrix. "
+    }
+  ],
+  "class_docstring": "Electronic gain (conventionally ``G``): one complex gain per receptor,\nthe diagonal of the Jones matrix, usually one solution per band (a\n``frequency`` dimension of length one)."
+}

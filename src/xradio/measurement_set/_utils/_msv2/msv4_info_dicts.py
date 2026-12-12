@@ -20,6 +20,7 @@ def create_info_dicts(
     field_and_source_xds: xr.Dataset,
     partition_info_misc_fields: dict,
     tb_tool: tables.table,
+    observation_id: int | None = None,
 ) -> dict[str, dict]:
     """
     For an MSv4, produces several info dicts (partition_info, processor_info,
@@ -41,6 +42,9 @@ def create_info_dicts(
        obs_mode, taql_where
     tb_tool: tables.table
        table (query) on the main table with an MSv4 query
+    observation_id: int | None
+       the OBSERVATION_ID of the rows of tb_tool, if already read (read from
+       tb_tool otherwise)
 
     Returns:
     --------
@@ -50,9 +54,10 @@ def create_info_dicts(
 
     info_dicts = {}
 
-    observation_id = check_if_consistent(
-        tb_tool.getcol("OBSERVATION_ID"), "OBSERVATION_ID"
-    )
+    if observation_id is None:
+        observation_id = check_if_consistent(
+            tb_tool.getcol("OBSERVATION_ID"), "OBSERVATION_ID"
+        )
     info_dicts["observation_info"] = create_observation_info(in_file, observation_id)
     # info_dicts["observation_info"]["intents"] = partition_info_misc_fields[
     #     "intents"
@@ -89,7 +94,7 @@ def create_observation_info(
         in_file,
         "OBSERVATION",
         rename_ids=subt_rename_ids["OBSERVATION"],
-        taql_where=f" where ROWID() = {observation_id}",
+        rows=observation_id,
     )
 
     observation_info = {
@@ -342,7 +347,7 @@ def create_processor_info(in_file: str, processor_id: int) -> dict[str, str]:
         in_file,
         "PROCESSOR",
         rename_ids=subt_rename_ids["PROCESSOR"],
-        taql_where=f" where ROWID() = {processor_id}",
+        rows=processor_id,
     )
 
     # Many telescopes (ASKAP, MeerKAT, SKA-Mid, VLBI, VLBA, ngEHT) seem to

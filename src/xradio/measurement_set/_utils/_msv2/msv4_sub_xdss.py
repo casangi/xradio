@@ -3,6 +3,7 @@ import time
 from collections.abc import Callable, Sequence
 
 import numpy as np
+import pandas as pd
 import xarray as xr
 from numpy.typing import ArrayLike, NDArray
 
@@ -12,12 +13,12 @@ from xradio._utils.logging import xradio_logger
 from xradio._utils.schema import (
     column_description_casacore_to_msv4_measure,
     convert_generic_xds_to_xradio_schema,
+    generic_xds_to_xradio_variables,
 )
 from xradio.measurement_set._utils._msv2._tables.read import (
     load_generic_table,
     make_taql_where_between_min_max,
     table_exists,
-    table_has_column,
 )
 from xradio.measurement_set._utils._msv2._tables.read_pointing import (
     load_cached_pointing_generic_xds,
@@ -26,39 +27,6 @@ from xradio.measurement_set._utils._msv2.subtables import subt_rename_ids
 from xradio.measurement_set._utils._utils.interpolate import (
     rename_and_interpolate_to_time,
 )
-
-
-def make_taql_where_weather(
-    in_file: str, ant_xds_station_name_ids: xr.DataArray
-) -> str:
-    """
-    The use of taql_where with WEATHER is complicated because of ALMA and its
-    (ab)use of NS_WX_STATION_ID vs. ANTENNA_ID (all -1) (see read.py). We
-    cannot simply use a 'WHERE ANTENNA_ID=...'. This function produces a TaQL
-    where string that uses ANTENNA_ID/NS_WX_STATION_ID depending on waht is
-    found in the WEATHER subtable.
-
-    Parameters
-    ----------
-    in_file : str
-        Input MS name.
-    ant_xds_station_name_ids : xr.DataArray
-        station name data array from antenna_xds, with name/id information
-
-    Returns
-    -------
-    taql_where: str
-        WHERE substring safe to use in taql_where when loading WEATHER subtable
-    """
-    weather_path = os.path.join(in_file, "WEATHER")
-    if table_exists(weather_path) and table_has_column(
-        weather_path, "NS_WX_STATION_ID"
-    ):
-        taql_where = f"WHERE (NS_WX_STATION_ID IN [{','.join(map(str, ant_xds_station_name_ids.antenna_id.values))}])"
-    else:
-        taql_where = f"WHERE (ANTENNA_ID IN [{','.join(map(str, ant_xds_station_name_ids.antenna_id.values))}])"
-
-    return taql_where
 
 
 def prepare_generic_weather_xds_and_station_name(
@@ -117,13 +85,14 @@ def prepare_generic_weather_xds_and_station_name(
             )
 
     else:
-        taql_where = make_taql_where_weather(in_file, ant_position_with_ids)
+        # (in a WEATHER of importasdm, ANTENNA_ID selects NS_WX_STATION_ID: see
+        # load_generic_table)
         generic_weather_xds = load_generic_table(
             in_file,
             "WEATHER",
             timecols=["TIME"],
             rename_ids=subt_rename_ids["WEATHER"],
-            taql_where=taql_where,
+            select={"ANTENNA_ID": ant_position_with_ids.antenna_id.values},
         )
 
         if not generic_weather_xds.data_vars:
@@ -140,16 +109,22 @@ def prepare_generic_weather_xds_and_station_name(
 
 
 def finalize_station_position(
-    weather_xds: xr.Dataset, ant_position_with_ids, has_asdm_station_position: bool
-) -> xr.Dataset:
+    data_vars: dict[str, xr.Variable],
+    coords: dict[str, xr.Variable],
+    ant_position_with_ids,
+    has_asdm_station_position: bool,
+) -> xr.Variable:
     """
     For a STATION_POSITION data var being added to a weather_xds, make sure coordinates and dimensions
     are conforming to the schema.
 
     Parameters
     ----------
-    weather_xds : xr.Dataset
-        weather_xds where we still need to ensure the right coordinates and attributes
+    data_vars : dict[str, xr.Variable]
+        Data variables of the weather_xds (with the STATION_POSITION converted from
+        NS_WX_STATION_POSITION if has_asdm_station_position)
+    coords : dict[str, xr.Variable]
+        Coordinates of the weather_xds
     ant_position_with_ids : xr.DataArray
         antenna_position data var from the antenna_xds (expected to still include the initial ANTENNA_ID
         coordinate as well as other coordinates from the antenna_xds)
@@ -159,30 +134,28 @@ def finalize_station_position(
 
     Returns
     -------
-    weather_xds: xarray.Dataset
-        Weather Xarray Dataset with all coordinates and attributes in STATION_POSITION
+    xr.Variable
+        STATION_POSITION, with all its dimensions and attributes
     """
     if has_asdm_station_position:
         # STATION_POSITION has been created but needs prooper dimensions and attrs
-        # Drop the time dim
-        weather_xds["STATION_POSITION"] = weather_xds["STATION_POSITION"].sel(
-            time_weather=0, drop=True, method="nearest"
+        # Drop the time dim (taking the time nearest 0, as
+        # sel(time_weather=0, method="nearest") would)
+        time_weather = pd.Index(coords["time_weather"].values)
+        station_position = data_vars["STATION_POSITION"].isel(
+            time_weather=time_weather.get_indexer([0], method="nearest")[0]
         )
         # borrow location frame attributes from antenna position
-        weather_xds["STATION_POSITION"].attrs = ant_position_with_ids.attrs
+        station_position.attrs = ant_position_with_ids.attrs
     else:
         # borrow from ant_position_with_ids but without carrying over other coords
-        weather_xds = weather_xds.assign(
-            {
-                "STATION_POSITION": (
-                    ["station_name", "cartesian_pos_label"],
-                    ant_position_with_ids.values,
-                    ant_position_with_ids.attrs,
-                )
-            }
+        station_position = xr.Variable(
+            ["station_name", "cartesian_pos_label"],
+            ant_position_with_ids.values,
+            ant_position_with_ids.attrs,
         )
 
-    return weather_xds
+    return station_position
 
 
 def create_weather_xds(in_file: str, ant_position_with_ids: xr.DataArray):
@@ -222,13 +195,6 @@ def create_weather_xds(in_file: str, ant_position_with_ids: xr.DataArray):
     if not generic_weather_xds:
         return None
 
-    weather_xds = xr.Dataset(attrs={"type": "weather"})
-    coords = {
-        "station_name": station_name,
-        "cartesian_pos_label": ["x", "y", "z"],
-    }
-    weather_xds = weather_xds.assign_coords(coords)
-
     dims_station_time = ["station_name", "time_weather"]
     dims_station_time_position = dims_station_time + ["cartesian_pos_label"]
     to_new_data_variables = {
@@ -255,11 +221,20 @@ def create_weather_xds(in_file: str, ant_position_with_ids: xr.DataArray):
         "TIME": ["time_weather", ["time_weather"]],
     }
 
-    weather_xds = convert_generic_xds_to_xradio_schema(
-        generic_weather_xds, weather_xds, to_new_data_variables, to_new_coords
+    data_vars, coords = generic_xds_to_xradio_variables(
+        generic_weather_xds, to_new_data_variables, to_new_coords
     )
-    weather_xds = finalize_station_position(
-        weather_xds, ant_position_with_ids, has_asdm_station_position
+    data_vars["STATION_POSITION"] = finalize_station_position(
+        data_vars, coords, ant_position_with_ids, has_asdm_station_position
+    )
+
+    # (made at once; station_name and cartesian_pos_label, coordinates as they
+    # are named as their dimensions, first for the order of the dimensions)
+    weather_xds = xr.Dataset(
+        {"station_name": station_name, "cartesian_pos_label": ["x", "y", "z"]}
+        | data_vars,
+        coords,
+        attrs={"type": "weather"},
     )
 
     # TODO: option to interpolate to main time
@@ -416,21 +391,14 @@ def create_pointing_xds(
         taql_time_range = make_taql_where_between_min_max(
             time_min_max, in_file, "POINTING", "TIME"
         )
-
-        if taql_time_range is None:
-            taql_where = f"WHERE (ANTENNA_ID IN [{','.join(map(str, ant_xds_name_ids.antenna_id.values))}])"
-        else:
-            taql_where = (
-                taql_time_range
-                + f" AND (ANTENNA_ID IN [{','.join(map(str, ant_xds_name_ids.antenna_id.values))}])"
-            )
         # Read POINTING table into a Xarray Dataset.
         generic_pointing_xds = load_generic_table(
             in_file,
             "POINTING",
             timecols=["TIME"],
             rename_ids=subt_rename_ids["POINTING"],
-            taql_where=taql_where,
+            taql_where=taql_time_range,
+            select={"ANTENNA_ID": ant_xds_name_ids.antenna_id.values},
         )
 
     if not generic_pointing_xds.data_vars:
@@ -591,10 +559,10 @@ def create_system_calibration_xds(
             "SYSCAL",
             timecols=["TIME"],
             rename_ids=subt_rename_ids["SYSCAL"],
-            taql_where=(
-                f" where (SPECTRAL_WINDOW_ID = {spectral_window_id})"
-                f" AND (ANTENNA_ID IN [{','.join(map(str, ant_xds.antenna_id.values))}])"
-            ),
+            select={
+                "SPECTRAL_WINDOW_ID": spectral_window_id,
+                "ANTENNA_ID": ant_xds.antenna_id.values,
+            },
         )
     except ValueError as _exc:
         return None
@@ -741,7 +709,7 @@ def create_phased_array_xds(
             # Some MSes carry COORDINATE_SYSTEM as a copy of COORDINATE_AXES
             # due to a past ambiguity on the PHASED_ARRAY schema
             ignore=["COORDINATE_SYSTEM"],
-            taql_where=f"where (ANTENNA_ID IN [{','.join(map(str, antenna_ids))}])",
+            select={"ANTENNA_ID": antenna_ids},
         )
     except ValueError as exc:
         xradio_logger().debug(

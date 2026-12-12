@@ -1,6 +1,10 @@
+import collections
+import copy
+import functools
+import math
 import os
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from pathlib import Path
 from typing import Any
 
@@ -9,6 +13,8 @@ import dask.array as da
 import numpy as np
 import pandas as pd
 import xarray as xr
+from numpy.typing import ArrayLike
+from xarray.indexes import PandasIndex
 
 from xradio._utils._casacore.backend import tables
 from xradio._utils._casacore.tables import CASATOOLS_LOCK, casatools_serialized
@@ -37,6 +43,13 @@ from xradio.measurement_set._utils._msv2._tables.table_query import (
 CASACORE_TO_PD_TIME_CORRECTION = 3_506_716_800.0
 # Elements per read call of the vectorized sub-table loads (python-casacore #130)
 SUBTABLE_READ_MAX_ELEMS = DEFAULT_MAX_ELEMS
+# With a sub-table cache, a sub-table of at most this many rows, cells in the
+# columns read row by row and bytes of values is read whole once and the rows
+# of load_generic_table() selections are taken from it (see
+# _load_selected_rows).
+SUBTABLE_SELECT_MAX_ROWS = 4096
+SUBTABLE_SELECT_MAX_ROW_CELLS = 512
+SUBTABLE_SELECT_MAX_BYTES = 16 * 2**20
 SECS_IN_DAY = 86400
 MJD_DIF_UNIX = 40587
 
@@ -46,17 +59,6 @@ def table_exists(path: str) -> bool:
     Whether a casacore table exists on disk (in the casacore.tables.tableexists sense)
     """
     return tables.tableexists(path)
-
-
-def table_has_column(path: str, column_name: str) -> bool:
-    """
-    Whether a column is present in a casacore table
-    """
-    with open_table_ro(path) as tb_tool:
-        if column_name in tb_tool.colnames():
-            return True
-        else:
-            return False
 
 
 def convert_casacore_time(
@@ -381,7 +383,9 @@ def project_min_max_sorted(
     return (projected_min, projected_max)
 
 
-def extract_table_attributes(infile: str) -> dict[str, dict]:
+def extract_table_attributes(
+    infile: str, table: tables.table | None = None
+) -> dict[str, dict]:
     """
     Return a dictionary of table attributes created from MS keywords and column descriptions
 
@@ -389,12 +393,35 @@ def extract_table_attributes(infile: str) -> dict[str, dict]:
     ----------
     infile : str
         table file path
+    table : tables.table | None, optional
+        The table of ``infile``, opened by the caller: read instead of a table
+        opened here.
 
     Returns
     -------
     Dict[str, Dict]
         table attributes as a dictionary
     """
+
+    def read() -> dict[str, dict]:
+        if table is None:
+            return _extract_table_attributes(infile)
+        return _table_attributes(table, infile)
+
+    subtable_cache = active_subtable_cache()
+    if subtable_cache is not None:
+        # Partitions ask for the same tables (MAIN, POINTING): read once per
+        # conversion (the MS does not change meanwhile), a copy for every caller
+        attrs = subtable_cache.get_or_build(
+            ("extract_table_attributes", str(Path(infile).expanduser())), read
+        )
+        if attrs is not None:  # (None: not kept)
+            return copy.deepcopy(attrs)
+    return read()
+
+
+def _extract_table_attributes(infile: str) -> dict[str, dict]:
+    """extract_table_attributes() without the sub-table cache."""
     with open_table_ro(infile) as tb_tool:
         return _table_attributes(tb_tool, infile)
 
@@ -485,6 +512,225 @@ def add_units_measures(
     return mvars
 
 
+def _factorized_keys(
+    xds: xr.Dataset, key_dims: list[str]
+) -> tuple[list[np.ndarray], list[np.ndarray]] | None:
+    """
+    The codes of the rows of a sub-table in the sorted values of each of its
+    key columns, and those values (as set_index() factorizes them), or None
+    if the dataset has no rows, has indexes or has a dimension named as a
+    key, or a key is not a numeric column of rows in native byte order
+    without NaN.
+    """
+    if (
+        xds.sizes.get("row", 0) == 0
+        or xds.xindexes
+        or any(name in xds.sizes for name in key_dims)
+    ):
+        return None
+    codes, levels = [], []
+    for name in key_dims:
+        key = xds.variables.get(name)
+        if (
+            key is None
+            or key.dims != ("row",)
+            or key.dtype.kind not in "iuf"
+            or not key.dtype.isnative  # (pandas cannot factorize it)
+        ):
+            return None
+        key_codes, key_levels = pd.factorize(key.values, sort=True)
+        if key_codes.min() < 0:  # NaN
+            return None
+        codes.append(key_codes)
+        levels.append(key_levels)
+    return codes, levels
+
+
+def _key_index_variables(
+    xds: xr.Dataset, key_dims: list[str], levels: list[np.ndarray]
+) -> dict[str, xr.Variable]:
+    """
+    The variables of the key dimensions of an unstacked sub-table, indexed as
+    set_index() and unstack() index them: by the values as Python scalars (so
+    of 64 bits), with coordinates of the dtype of the column.
+    """
+    variables = {}
+    for name, key_levels in zip(key_dims, levels, strict=True):
+        index = PandasIndex(
+            pd.Index(key_levels.tolist()), name, coord_dtype=xds.variables[name].dtype
+        )
+        variables.update(index.create_variables({name: xds.variables[name]}))
+    return variables
+
+
+def _unstack_full_product(xds: xr.Dataset, key_dims: list[str]) -> xr.Dataset | None:
+    """
+    The dataset of redimension_ms_subtable() for a sub-table whose rows hold
+    every combination of the values of its key columns once, in any order (as
+    most sub-tables do): there is then nothing to drop or to fill, and sorting
+    the rows by key and reshaping the columns gives that dataset for a fraction
+    of the cost of set_index(), drop_duplicates() and unstack(). Its arrays are
+    C-contiguous (unstack() makes the key axes innermost for rows out of key
+    order).
+
+    Parameters
+    ----------
+    xds : xr.Dataset
+        dataset of the sub-table, with dimension row
+    key_dims : list[str]
+        key columns of the sub-table
+
+    Returns
+    -------
+    xr.Dataset | None
+        xds with its rows unstacked into key_dims, or None if they are not
+        such a product of keys that _factorized_keys() factorizes (or a
+        column is not a numpy array of rows)
+    """
+    keys = _factorized_keys(xds, key_dims)
+    if keys is None:
+        return None
+    codes, levels = keys
+    n_rows = xds.sizes["row"]
+    shape = tuple(len(key_levels) for key_levels in levels)
+    if math.prod(shape) != n_rows:
+        return None
+    flat_codes = np.ravel_multi_index(codes, shape)
+    if np.bincount(flat_codes, minlength=n_rows).max() > 1:
+        return None
+    order = np.argsort(flat_codes)
+
+    unstacked = _key_index_variables(xds, key_dims, levels)
+    for name, var in xds.variables.items():
+        if name in unstacked:
+            continue
+        if "row" not in var.dims:
+            unstacked[name] = var.copy(deep=False)
+        elif var.dims[0] == "row" and type(var.data) is np.ndarray:
+            data = var.data[order].reshape(shape + var.shape[1:])
+            unstacked[name] = xr.Variable(
+                tuple(key_dims) + var.dims[1:], data, var.attrs, var.encoding
+            )
+        else:
+            return None
+    rxds = xr.Dataset(unstacked, attrs=xds.attrs).set_coords(list(xds.coords))
+    rxds.encoding = xds.encoding
+    return rxds
+
+
+@functools.cache
+def _unstack_fill(dtype: np.dtype) -> tuple[np.dtype, Any]:
+    """
+    The dtype and value with which unstack() fills an array of dtype where
+    combinations of keys have no row: those of the cell that shift() adds,
+    since both promote dtype with xarray's rule for missing values (integers
+    to floats; bool, strings and bytes to object), which is not public API.
+    For an object dtype, a Python object, which np.full_like() puts in every
+    cell, as unstack() does (it converts a numpy scalar for each cell).
+    Memoised per dtype.
+    """
+    added = xr.Variable("x", np.zeros(1, dtype)).shift(x=1)
+    fill_value = added.values[0]
+    if added.dtype == object and isinstance(fill_value, np.generic):
+        fill_value = fill_value.item()
+    return added.dtype, fill_value
+
+
+def _unstack_sparse_product(xds: xr.Dataset, key_dims: list[str]) -> xr.Dataset | None:
+    """
+    The dataset of redimension_ms_subtable() for a sub-table of numeric keys
+    whose rows miss or repeat combinations of the values of its keys (as
+    WEATHER tables where some antennas have no row at some times), made as
+    set_index(), drop_duplicates(), unstack() and the retyping of
+    redimension_ms_subtable() make it, without their MultiIndex: the first
+    row of every combination placed in arrays of the dtypes, fill values and
+    memory layouts that unstack() gives (since xarray 2026.12, which reshapes
+    rows that hold every combination once in key order where earlier
+    versions fill and transpose them), the data variables cast back to their
+    dtypes.
+
+    Parameters
+    ----------
+    xds : xr.Dataset
+        dataset of the sub-table, with dimension row
+    key_dims : list[str]
+        key columns of the sub-table
+
+    Returns
+    -------
+    xr.Dataset | None
+        xds with its rows unstacked into key_dims, or None where it does not
+        apply: keys that _factorized_keys() does not factorize, more
+        combinations of the keys or bytes of a filled variable than an array
+        can hold, cells to fill in a data variable of a void dtype (astype()
+        cannot cast them back to it), or a variable that is not a numpy array
+    """
+    keys = _factorized_keys(xds, key_dims)
+    if keys is None:
+        return None
+    codes, levels = keys
+    shape = tuple(len(key_levels) for key_levels in levels)
+    n_combinations = math.prod(shape)
+    if n_combinations > np.iinfo(np.intp).max:
+        return None
+    # drop_duplicates(): the first row of every combination, in row order
+    flat_codes = np.ravel_multi_index(codes, shape)
+    unique_codes, first_rows = np.unique(flat_codes, return_index=True)
+    rows = np.sort(first_rows)
+    # (unstack() reshapes rows that hold every combination once, in key order,
+    # since xarray 2026.12)
+    full_ordered = len(rows) == n_combinations and np.array_equal(
+        flat_codes[rows], unique_codes
+    )
+    codes = [key_codes[rows] for key_codes in codes]
+
+    unstacked = _key_index_variables(xds, key_dims, levels)
+    data_vars = set(xds.data_vars)
+    for name, var in xds.variables.items():
+        if name in unstacked:
+            continue
+        if type(var.data) is not np.ndarray:
+            return None
+        if "row" not in var.dims:
+            unstacked[name] = var.copy(deep=False)
+            continue
+        # (the rows kept, indexed as isel() indexes them)
+        kept = var.data[
+            tuple(rows if dim == "row" else slice(None) for dim in var.dims)
+        ]
+        # unstack(): the row axis last, made the key axes (of an array filled
+        # where a combination has no row, unless the rows are reshaped)
+        values = np.moveaxis(kept, var.dims.index("row"), -1)
+        new_shape = values.shape[:-1] + shape
+        if full_ordered:
+            data = values.reshape(new_shape)
+        else:
+            if math.prod(new_shape) > kept.size:
+                dtype, fill_value = _unstack_fill(var.dtype)
+                if math.prod(new_shape) * dtype.itemsize > np.iinfo(np.intp).max:
+                    return None  # (more bytes than an array can hold)
+                if name in data_vars and var.dtype.kind == "V":
+                    return None  # (astype() cannot cast the fill back to it)
+                data = np.full_like(kept, fill_value, dtype=dtype, shape=new_shape)
+            else:
+                data = np.empty_like(kept, shape=new_shape)
+            data[(..., *codes)] = values
+        # transpose(*key_dims, ...): the key axes first (a view)
+        n_other = values.ndim - 1
+        data = data.transpose(*range(n_other, data.ndim), *range(n_other))
+        dims = tuple(key_dims) + tuple(dim for dim in var.dims if dim != "row")
+        if name in data_vars and data.dtype != var.dtype:
+            # (the retyping of redimension_ms_subtable: with astype(), which
+            # keeps the attributes but not the encoding)
+            with np.errstate(invalid="ignore"):
+                unstacked[name] = xr.Variable(dims, data.astype(var.dtype), var.attrs)
+        else:
+            unstacked[name] = xr.Variable(dims, data, var.attrs, var.encoding)
+    rxds = xr.Dataset(unstacked, attrs=xds.attrs).set_coords(list(xds.coords))
+    rxds.encoding = xds.encoding
+    return rxds
+
+
 def redimension_ms_subtable(xds: xr.Dataset, subt_name: str) -> xr.Dataset:
     """
     Expand a MeasurementSet subtable xds from single dimension (row)
@@ -527,6 +773,18 @@ def redimension_ms_subtable(xds: xr.Dataset, subt_name: str) -> xr.Dataset:
     }
     key_dims = subt_key_cols[subt_name]
 
+    # The faster unstacks return None where they do not apply. An error they
+    # raise is a bug and is not caught, but for a lack of memory: the general
+    # path below needs at least as much (and warns if it fails).
+    try:
+        unstacked = _unstack_full_product(xds, key_dims)
+        if unstacked is None:
+            unstacked = _unstack_sparse_product(xds, key_dims)
+    except MemoryError:
+        unstacked = None
+    if unstacked is not None:
+        return unstacked
+
     rxds = xds.copy()
     try:
         # drop_duplicates() needed (https://github.com/casangi/xradio/issues/185). Examples:
@@ -542,11 +800,15 @@ def redimension_ms_subtable(xds: xr.Dataset, subt_name: str) -> xr.Dataset:
         )
         # unstack changes type to float when it needs to introduce NaNs, so
         # we need to reset to the original type.
-        for var in rxds.data_vars:
-            if rxds[var].dtype != xds[var].dtype:
-                # beware of gaps/empty==nan values when redimensioning
-                with np.errstate(invalid="ignore"):
-                    rxds[var] = rxds[var].astype(xds[var].dtype)
+        # (beware of gaps/empty==nan values when redimensioning)
+        with np.errstate(invalid="ignore"):
+            retyped = {
+                var: rxds[var].variable.astype(xds[var].dtype)
+                for var in rxds.data_vars
+                if rxds[var].dtype != xds[var].dtype
+            }
+        if retyped:
+            rxds.update(retyped)
     except Exception as exc:
         xradio_logger().warning(
             f"Cannot expand rows in table {subt_name} to {key_dims}, possibly duplicate values in those coordinates. "
@@ -607,6 +869,8 @@ def load_generic_table(
     ignore: list[str] | None = None,
     rename_ids: dict[str, str] = None,
     taql_where: str = None,
+    rows: ArrayLike | None = None,
+    select: dict[str, ArrayLike] | None = None,
 ) -> xr.Dataset:
     """
     load generic casacore (sub)table into memory resident xds (xarray wrapped
@@ -628,18 +892,31 @@ def load_generic_table(
     rename_ids : Dict[str, str] (Default value = None)
         dict with dimension renaming mapping
     taql_where : str (Default value = None)
-         TaQL string to optionally constain the rows/columns to read
-         (Default value = None)
+        TaQL where clause to optionally constrain the rows to read, such as a
+        time range (make_taql_where_between_min_max()). The conditions of
+        ``rows`` and ``select`` are appended to it with AND (an OR in it must
+        be in parentheses).
+    rows : ArrayLike | None (Default value = None)
+        Numbers of the rows to read (an int or ints), all rows if None.
+    select : dict[str, ArrayLike] | None (Default value = None)
+        Integer columns and their values (an int or ints): a row is read if
+        the value of every column is one of its values. ANTENNA_ID selects the
+        ANTENNA_ID of the dataset, which an importasdm WEATHER table has in
+        NS_WX_STATION_ID (see _antenna_id_column). No values (of ``rows``
+        too) raise a RuntimeError but for an empty table, as TaQL has no
+        empty list.
 
     Returns
     -------
     xr.Dataset
-        table loaded as XArray dataset
+        table loaded as XArray dataset (the rows that ``taql_where``, ``rows``
+        and ``select`` all select, in table order)
     """
     if timecols is None:
         timecols = []
     if ignore is None:
         ignore = []
+    terms = _selection_terms(rows, select)
 
     subtable_cache = active_subtable_cache()
     if subtable_cache is not None and is_memoized_table(tname):
@@ -651,14 +928,72 @@ def load_generic_table(
             tuple(ignore),
             tuple(sorted(rename_ids.items())) if rename_ids else None,
             taql_where,
+            terms,
         )
         return subtable_cache.memo_dataset(
             key,
             lambda: _load_generic_table(
-                inpath, tname, timecols, ignore, rename_ids, taql_where
+                inpath, tname, timecols, ignore, rename_ids, taql_where, terms
             ),
         )
-    return _load_generic_table(inpath, tname, timecols, ignore, rename_ids, taql_where)
+    return _load_generic_table(
+        inpath, tname, timecols, ignore, rename_ids, taql_where, terms
+    )
+
+
+# The terms of a selection of load_generic_table(): (column, values), a row
+# selected if the value of every column is one of its values ("ROWID()": the
+# row number, as in TaQL)
+SelectionTerms = tuple[tuple[str, tuple[int, ...]], ...]
+
+
+def _selection_terms(
+    rows: ArrayLike | None, select: dict[str, ArrayLike] | None
+) -> SelectionTerms:
+    """The terms of the ``rows`` and ``select`` of load_generic_table()."""
+    columns = [] if rows is None else [("ROWID()", rows)]
+    columns += list((select or {}).items())
+    terms = []
+    for col, values in columns:
+        values = np.ravel(values)
+        if values.size and values.dtype.kind not in "iu":
+            raise TypeError(f"Values to select of {col} are not integers: {values}")
+        terms.append((col, tuple(values.tolist())))
+    return tuple(terms)
+
+
+def _antenna_id_column(infile: str, colnames: Collection[str]) -> str:
+    """
+    The column of the ANTENNA_ID of the dataset of table ``infile`` (of
+    columns ``colnames``), which selections of ANTENNA_ID select on: in
+    WEATHER, importasdm writes ANTENNA_ID -1 and the weather station of each
+    row in NS_WX_STATION_ID, which then stands for ANTENNA_ID.
+    """
+    if infile.endswith("WEATHER") and "NS_WX_STATION_ID" in colnames:
+        return "NS_WX_STATION_ID"
+    return "ANTENNA_ID"
+
+
+def _taql_where(
+    taql_where: str | None, terms: SelectionTerms, antenna_id_col: str
+) -> str:
+    """
+    The TaQL where of a selection of load_generic_table(): ``taql_where`` and
+    the terms joined with AND (ANTENNA_ID as ``antenna_id_col``). A term
+    without values raises a RuntimeError, as TaQL has no empty list.
+    """
+    conditions = []
+    for col, values in terms:
+        if not values:
+            raise RuntimeError(f"No values to select for {col}")
+        if col == "ANTENNA_ID":
+            col = antenna_id_col
+        conditions.append(f"({col} IN [{','.join(map(str, values))}])")
+    if not conditions:
+        return taql_where or ""
+    if taql_where:
+        return " AND ".join([taql_where, *conditions])
+    return "where " + " AND ".join(conditions)
 
 
 def _load_generic_table(
@@ -668,14 +1003,23 @@ def _load_generic_table(
     ignore: list[str],
     rename_ids: dict[str, str] | None,
     taql_where: str | None,
+    terms: SelectionTerms,
 ) -> xr.Dataset:
-    """load_generic_table() without the memo (timecols and ignore are lists)."""
+    """load_generic_table() without the memo (timecols and ignore are lists,
+    the selection of ``rows`` and ``select`` as ``terms``)."""
     infile = Path(inpath, tname)
     infile = str(infile.expanduser())
     if not os.path.isdir(infile):
         raise ValueError(
             f"invalid input filename to load_generic_table: {infile} table {tname}"
         )
+
+    if not taql_where:
+        xds = _load_selected_rows(
+            inpath, tname, infile, timecols, ignore, rename_ids, terms
+        )
+        if xds is not None:
+            return xds
 
     with open_table_ro(infile) as gtable:
         cc_attrs = _table_attributes(gtable, infile)
@@ -699,12 +1043,17 @@ def _load_generic_table(
 
         # relatively often broken columns that we do not need
         exclude_pattern = ", !~p/SOURCE_MODEL/"
-        taql_gtable = f"select *{exclude_pattern} from $gtable {taql_where or ''}"
+        where = _taql_where(
+            taql_where,
+            terms,
+            _antenna_id_column(infile, cc_attrs["column_descriptions"]),
+        )
+        taql_gtable = f"select *{exclude_pattern} from $gtable {where}"
 
         with open_query(gtable, taql_gtable) as tb_tool:
             if tb_tool.nrows() == 0:
                 xradio_logger().debug(
-                    f"table query is empty: {inpath} {tname}, with where {taql_where}"
+                    f"table query is empty: {inpath} {tname}, with where {where}"
                 )
                 return xr.Dataset(attrs=attrs)
 
@@ -713,6 +1062,20 @@ def _load_generic_table(
                 infile, tb_tool, timecols, ignore
             )
 
+    return _generic_table_xds(tname, mcoords, mvars, colnames, attrs, rename_ids)
+
+
+def _generic_table_xds(
+    tname: str,
+    mcoords: dict[str, xr.DataArray],
+    mvars: dict[str, xr.DataArray],
+    colnames: list[str],
+    attrs: dict[str, Any],
+    rename_ids: dict[str, str] | None,
+) -> xr.Dataset:
+    """The dataset of _load_generic_table() from the coordinates and variables
+    loaded from the columns ``colnames`` of table ``tname``."""
+    cc_attrs = attrs["other"]["msv2"]["ctds_attrs"]
     mvars = add_units_measures(mvars, cc_attrs)
     mcoords = add_units_measures(mcoords, cc_attrs)
 
@@ -752,6 +1115,329 @@ def _load_generic_table(
     xds = xds.assign_attrs(attrs)
 
     return xds
+
+
+class SubtableRows:
+    """
+    A sub-table read whole, as load_generic_cols_vectorized() reads a selection,
+    to select rows from it (see _load_selected_rows).
+
+    ``columns`` has, by loadable column: its values stacked, the values of a
+    scalar string column (a list: their stack has the itemsize of the longest
+    selected value), or None for a column read with tables.row() (its cells in
+    ``trows``). An empty table has only ``cc_attrs`` (and ``nrows``).
+    """
+
+    def __init__(
+        self,
+        cc_attrs: dict[str, Any],
+        nrows: int,
+        colnames: list[str] | None = None,
+        col_types: dict[str, str] | None = None,
+        columns: dict[str, np.ndarray | list | None] | None = None,
+        trows: list[dict] | None = None,
+    ) -> None:
+        self.cc_attrs = cc_attrs
+        self.nrows = nrows
+        self.colnames = colnames
+        self.col_types = col_types
+        self.columns = columns
+        self.trows = trows
+        # memory held (approximately: strings, cells of trows)
+        self.nbytes = sum(map(_column_nbytes, (columns or {}).values())) + sum(
+            getattr(cell, "nbytes", 8) for row in trows or [] for cell in row.values()
+        )
+
+
+def _column_nbytes(data: np.ndarray | list | None) -> int:
+    """Memory held by a column of SubtableRows (4 bytes per string character)."""
+    if data is None:
+        return 0
+    if isinstance(data, np.ndarray):
+        return data.nbytes
+    return 4 * sum(map(len, data))
+
+
+def read_subtable_rows(infile: str, ignore: list[str]) -> SubtableRows | None:
+    """
+    A sub-table read whole for the row selections of load_generic_table().
+
+    Parameters
+    ----------
+    infile : str
+        path of the table
+    ignore : list[str]
+        columns not loaded
+
+    Returns
+    -------
+    SubtableRows | None
+        None (the selections are read with TaQL) for a table of more rows,
+        cells read row by row or bytes than SUBTABLE_SELECT_MAX_ROWS /
+        _MAX_ROW_CELLS / _MAX_BYTES (known before any value is read, see
+        _subtable_row_cols, but for some bytes), a table that looks like a
+        MeasurementSet, a POINTING table with rows (load_generic_table() may
+        read it by column), a table with a record column but SOURCE_MODEL
+        (its TaQL selections fail) and a table that cannot be read whole.
+    """
+    try:
+        with open_table_ro(infile) as gtable:
+            cc_attrs = _table_attributes(gtable, infile)
+            if is_nested_ms({"other": {"msv2": {"ctds_attrs": cc_attrs}}}):
+                return None
+            nrows = gtable.nrows()
+            if nrows == 0:
+                return SubtableRows(cc_attrs, nrows)
+            if nrows > SUBTABLE_SELECT_MAX_ROWS or infile.endswith("POINTING"):
+                return None
+            # the columns of the TaQL selections of _load_generic_table(), which
+            # fail on a record column
+            colnames = [col for col in gtable.colnames() if col != "SOURCE_MODEL"]
+            col_descs = cc_attrs["column_descriptions"]
+            if any(col_descs[col]["valueType"] == "record" for col in colnames):
+                return None
+            col_types = {
+                col: col_descs[col]["valueType"]
+                for col in colnames
+                if col not in ignore
+            }
+            storage_managers = {
+                col: dm_info["TYPE"]
+                for dm_info in gtable.getdminfo().values()
+                for col in dm_info["COLUMNS"]
+            }
+            row_cols = _subtable_row_cols(
+                gtable, col_types, col_descs, storage_managers, nrows
+            )
+            if row_cols is None:
+                return None
+            columns = {}
+            for col, col_type in col_types.items():
+                if col in row_cols:
+                    columns[col] = None
+                else:
+                    columns[col] = _subtable_column(gtable, col, col_type)
+                    if columns[col] is None:
+                        row_cols.append(col)
+                        if nrows * len(row_cols) > SUBTABLE_SELECT_MAX_ROW_CELLS:
+                            return None
+            trows = gtable.row(row_cols)[:] if row_cols else None
+    except Exception:
+        # read with TaQL (which meets the errors of the rows it selects)
+        return None
+    table_rows = SubtableRows(cc_attrs, nrows, colnames, col_types, columns, trows)
+    return table_rows if table_rows.nbytes <= SUBTABLE_SELECT_MAX_BYTES else None
+
+
+def _subtable_row_cols(
+    tb_tool: tables.table,
+    col_types: dict[str, str],
+    col_descs: dict[str, dict],
+    storage_managers: dict[str, str],
+    nrows: int,
+) -> list[str] | None:
+    """
+    The loadable columns of a table that read_subtable_rows() reads row by row
+    (tables.row()), or None for a table of more cells read so or bytes than
+    SUBTABLE_SELECT_MAX_ROW_CELLS / _MAX_BYTES, known without reading values:
+    from the column descriptions ``col_descs``, then (if the table is within
+    the limits) from the shapes of the cells of the arrays of variable shape.
+
+    Cells are read row by row where _subtable_column() does not read them
+    whole: arrays of strings, of other storage managers than StandardStMan
+    and IncrementalStMan, of cells of different shapes or undefined cells,
+    and scalars of other value types. The bytes counted here leave out those
+    of strings, of undefined cells and of other storage managers: those are
+    counted once read.
+    """
+    row_cols, var_shape_cols, nbytes = [], [], 0
+
+    def over_limits() -> bool:
+        return (
+            nrows * len(row_cols) > SUBTABLE_SELECT_MAX_ROW_CELLS
+            or nbytes > SUBTABLE_SELECT_MAX_BYTES
+        )
+
+    for col, col_type in col_types.items():
+        dtype = _TABLEROW_SCALAR_STACK_DTYPES.get(col_type)
+        desc = col_descs[col]
+        if tb_tool.isscalarcol(col):
+            if dtype is not None:
+                nbytes += nrows * dtype.itemsize
+            elif col_type != "string":
+                row_cols.append(col)
+        elif (
+            dtype is None
+            or storage_managers.get(col) not in _GETCOL_ARRAY_STORAGE_MANAGERS
+        ):
+            row_cols.append(col)
+        elif desc.get("option", 0) & 4 and len(desc.get("shape", [])):  # FixedShape
+            itemsize = CASACORE_TO_NUMPY_DTYPE.get(col_type, dtype).itemsize
+            nbytes += nrows * math.prod(desc["shape"]) * itemsize
+        else:
+            var_shape_cols.append(col)
+    if over_limits():
+        return None
+    for col in var_shape_cols:
+        try:
+            shapes = collections.Counter(tb_tool.getcolshapestring(col))
+        except Exception:
+            # an undefined cell
+            row_cols.append(col)
+        else:
+            col_type = col_types[col]
+            itemsize = CASACORE_TO_NUMPY_DTYPE.get(
+                col_type, _TABLEROW_SCALAR_STACK_DTYPES[col_type]
+            ).itemsize
+            nbytes += itemsize * sum(
+                n * math.prod(parse_shape_string(shape)) for shape, n in shapes.items()
+            )
+            if len(shapes) > 1:
+                row_cols.append(col)
+        if over_limits():
+            return None
+    return row_cols
+
+
+def _subtable_column(
+    tb_tool: tables.table, col: str, col_type: str
+) -> np.ndarray | list | None:
+    """
+    A column of read_subtable_rows() that _subtable_row_cols() does not leave
+    to tables.row(), read as getcol_as_tablerow_stack() reads it (the values
+    of a scalar string column as a list), but with one getcol() of the whole
+    column: its cells are defined (scalars, or arrays of a StandardStMan /
+    IncrementalStMan of one shape, see read_rows._read_run) and hold at most
+    SUBTABLE_SELECT_MAX_BYTES (python-casacore #130). None if it is read row
+    by row.
+    """
+    is_scalar = tb_tool.isscalarcol(col)
+    if is_scalar and col_type == "string":
+        return list(tb_tool.getcol(col))
+    try:
+        values = tb_tool.getcol(col)
+    except MemoryError:
+        raise
+    except Exception:
+        # left to tables.row(), as by getcol_as_tablerow_stack()
+        return None
+    if not isinstance(values, np.ndarray):
+        return None
+    if is_scalar:
+        return values.astype(_TABLEROW_SCALAR_STACK_DTYPES[col_type])
+    return values if values.ndim >= 2 else None
+
+
+def _load_selected_rows(
+    inpath: str,
+    tname: str,
+    infile: str,
+    timecols: list[str],
+    ignore: list[str],
+    rename_ids: dict[str, str] | None,
+    terms: SelectionTerms,
+) -> xr.Dataset | None:
+    """
+    _load_generic_table() with an active sub-table cache: the rows of the
+    selection ``terms`` taken from the table read whole once per cache (see
+    read_subtable_rows). The dataset is the one the TaQL selection gives: the
+    columns read row by row are stacked and padded from the selected cells,
+    the string columns stacked from the selected values.
+
+    Returns
+    -------
+    xr.Dataset | None
+        None if the rows are to be read with TaQL (no cache, a term without
+        values (see _taql_where), a table that is not read whole, a selection
+        of a column not read whole as integers, ANTENNA_ID in a column not
+        read whole as integers).
+    """
+    subtable_cache = active_subtable_cache()
+    if subtable_cache is None or not all(values for _, values in terms):
+        return None
+    table_rows = subtable_cache.get_or_build(
+        ("subtable_rows", infile, tuple(ignore)),
+        lambda: read_subtable_rows(infile, ignore),
+        amortized=True,
+    )
+    if table_rows is None:
+        return None
+
+    antenna_ids = None
+    if table_rows.nrows == 0:
+        rows = None
+    else:
+        antenna_id_col = _antenna_id_column(infile, table_rows.colnames)
+        rows = _where_rows(table_rows, terms, antenna_id_col)
+        if rows is None:
+            return None
+        if antenna_id_col != "ANTENNA_ID":
+            antenna_ids = table_rows.columns.get(antenna_id_col)
+            if table_rows.col_types.get(antenna_id_col) != "int" or not isinstance(
+                antenna_ids, np.ndarray
+            ):
+                return None
+    subtable_cache.count("rows_selected")
+    attrs = {"other": {"msv2": {"ctds_attrs": copy.deepcopy(table_rows.cc_attrs)}}}
+    if rows is None:
+        xradio_logger().debug(f"table is empty: {inpath} {tname}")
+        return xr.Dataset(attrs=attrs)
+    if len(rows) == 0:
+        xradio_logger().debug(
+            f"table query is empty: {inpath} {tname}, with selection {terms}"
+        )
+        return xr.Dataset(attrs=attrs)
+
+    trows = table_rows.trows and [table_rows.trows[row] for row in rows]
+    mcoords, mvars = {}, {}
+    for col, data in table_rows.columns.items():
+        if data is None:
+            data = stack_tablerow_column(infile, col, table_rows.col_types[col], trows)
+        elif isinstance(data, list):
+            data = np.stack([data[row] for row in rows])
+        else:
+            data = data[rows]
+        if data is None or len(data) == 0:
+            continue
+        if col == "ANTENNA_ID" and antenna_ids is not None:
+            # as getcol() reads them
+            data = antenna_ids[rows].astype(CASACORE_TO_NUMPY_DTYPE["int"])
+
+        array_type, array_data = raw_col_data_to_coords_vars(
+            infile, None, col, data, timecols
+        )
+        if array_type == "coord":
+            mcoords[col] = array_data
+        elif array_type == "data_var":
+            mvars[col] = array_data
+
+    return _generic_table_xds(
+        tname, mcoords, mvars, table_rows.colnames, attrs, rename_ids
+    )
+
+
+def _where_rows(
+    table_rows: SubtableRows, terms: SelectionTerms, antenna_id_col: str
+) -> np.ndarray | None:
+    """The rows (ascending) of ``table_rows`` that match every term of a
+    selection, ANTENNA_ID read from ``antenna_id_col``, or None if a column
+    is not one of integers."""
+    mask = np.ones(table_rows.nrows, dtype=bool)
+    for col, values in terms:
+        if col == "ROWID()":
+            col_values = np.arange(table_rows.nrows)
+        else:
+            if col == "ANTENNA_ID":
+                col = antenna_id_col
+            col_values = table_rows.columns.get(col)
+            if not (
+                isinstance(col_values, np.ndarray)
+                and col_values.ndim == 1
+                and col_values.dtype.kind in "iu"
+            ):
+                return None
+        mask &= np.isin(col_values, values)
+    return np.flatnonzero(mask)
 
 
 def load_cols_into_coords_data_vars(
@@ -956,6 +1642,17 @@ _TABLEROW_SCALAR_STACK_DTYPES = {
 _GETCOL_ARRAY_STORAGE_MANAGERS = ("StandardStMan", "IncrementalStMan")
 
 
+def getcol_string_values(
+    tb_tool: tables.table, col: str, rows: np.ndarray
+) -> list[str]:
+    """The values of ``rows`` (sorted) of a scalar string column, as getcol()
+    returns them, read with calls of at most SUBTABLE_READ_MAX_ELEMS values."""
+    values = []
+    for part in getcol_chunks(tb_tool, col, rows, (), SUBTABLE_READ_MAX_ELEMS):
+        values.extend(part)
+    return values
+
+
 def getcol_as_tablerow_stack(
     tb_tool: tables.table, col: str, col_type: str, storage_manager: str | None
 ) -> np.ndarray | None:
@@ -1000,10 +1697,7 @@ def getcol_as_tablerow_stack(
         rows = np.arange(tb_tool.nrows())
         if tb_tool.isscalarcol(col):
             if col_type == "string":
-                values = []
-                for part in getcol_chunks(tb_tool, col, rows, (), max_elems):
-                    values.extend(part)
-                return np.stack(values)
+                return np.stack(getcol_string_values(tb_tool, col, rows))
             dtype = _TABLEROW_SCALAR_STACK_DTYPES.get(col_type)
             if dtype is None:
                 return None
@@ -1215,8 +1909,10 @@ def raw_col_data_to_coords_vars(
     ----------
     inpath: str
         input table path
-    tb_tool: tables.table :
-        table toold being used to load data
+    tb_tool: tables.table | None :
+        table tool being used to load data (None: rows selected in memory,
+        whose ANTENNA_ID ``data`` are already read from the column of
+        _antenna_id_column())
     col: str :
         column
     data: np.ndarray :
@@ -1265,13 +1961,10 @@ def raw_col_data_to_coords_vars(
                     raise
     # should also probably add INTERVAL not only TIME
     if col.endswith("_ID") or (inpath.endswith(subts_with_time_key) and col == "TIME"):
-        # weather table: importasdm produces very wrong "-1" ANTENNA_ID
-        if (
-            inpath.endswith("WEATHER")
-            and col == "ANTENNA_ID"
-            and "NS_WX_STATION_ID" in tb_tool.colnames()
-        ):
-            data = tb_tool.getcol("NS_WX_STATION_ID")
+        if col == "ANTENNA_ID" and tb_tool is not None:
+            antenna_id_col = _antenna_id_column(inpath, tb_tool.colnames())
+            if antenna_id_col != col:
+                data = tb_tool.getcol(antenna_id_col)
 
         array_type = "coord"
         array_data = xr.DataArray(
@@ -1462,18 +2155,28 @@ def _partition_cell_shape_and_dtype(
 ) -> tuple[tuple[int, ...], np.dtype]:
     """
     Cell shape and output dtype of a column, taken from the first row of the
-    partition (shape string of the first row, dtype of the first cell as the
-    casacore bindings return it: scalar cells come back as Python scalars, so
-    for example an int column gives int64). Raises if that cell is undefined.
+    partition (shape string of the first row, ``MainTableRows.first_cell_shape``,
+    dtype of the first cell as the casacore bindings return it: scalar cells
+    come back as Python scalars, so for example an int column gives int64).
+    Raises if that cell is undefined.
     """
     table = main_rows.table
     first_row = int(main_rows.rows[0])
-    if table.isscalarcol(col):
+    scalar = table.isscalarcol(col)
+    if scalar:
         extra_dimensions = ()
     else:
-        extra_dimensions = parse_shape_string(
-            table.getcolshapestring(col, first_row, 1)[0]
-        )
+        # (raises if the cell is undefined)
+        extra_dimensions = parse_shape_string(main_rows.first_cell_shape(col))
+    # The dtype of the cell as the bindings return it, without reading it (a
+    # cell of a tiled column reads a whole tile): arrays of the column dtype,
+    # Python scalars (np.array() of them: bool, int64, float64, complex128)
+    value_type = table.getcoldesc(col).get("valueType")
+    if value_type in CASACORE_TO_NUMPY_DTYPE:
+        if not scalar:
+            return extra_dimensions, CASACORE_TO_NUMPY_DTYPE[value_type]
+        if value_type in _TABLEROW_SCALAR_STACK_DTYPES:
+            return extra_dimensions, _TABLEROW_SCALAR_STACK_DTYPES[value_type]
     col_dtype = np.array(table.getcell(col, first_row)).dtype
     return extra_dimensions, col_dtype
 

@@ -9,6 +9,7 @@ import numpy as np
 import xarray as xr
 import zarr
 
+from xradio._utils.env import env_int
 from xradio._utils.logging import xradio_logger
 from xradio.image._util._fits.xds_from_fits import _fits_image_to_xds
 from xradio.image._util._write_plan import (
@@ -36,13 +37,7 @@ def _resolve_ninstances(backend_opts: dict | None) -> int:
     """Resolve ninstances from backend_opts or XRADIO_ARCAE_NINSTANCES env var."""
     if backend_opts and "ninstances" in backend_opts:
         return max(1, int(backend_opts["ninstances"]))
-    env_val = os.environ.get("XRADIO_ARCAE_NINSTANCES")
-    if env_val is not None:
-        try:
-            return max(1, int(env_val))
-        except ValueError:
-            pass
-    return 1
+    return env_int("XRADIO_ARCAE_NINSTANCES", default=1, minimum=1)
 
 
 def _casa_image_reader_unavailable(exc: ImportError):

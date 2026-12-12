@@ -1,3 +1,5 @@
+import os
+
 import numpy as np
 import pytest
 import xarray as xr
@@ -116,6 +118,49 @@ def test_create_field_and_source_xds_misbehaved(ms_minimal_misbehaved):
     )
 
 
+@pytest.mark.parametrize(
+    "field_id, expected_field_names, expected_source_names",
+    [
+        (
+            np.array([1, 0, 1]),
+            np.array(["NGC3031_1", "NGC3031_0", "NGC3031_1"]),
+            ["test_source_name_0", "Unknown_5"],
+        ),
+        (np.array(1), np.array("NGC3031_1"), ["Unknown"]),
+    ],
+)
+def test_create_field_and_source_xds_field_names(
+    ms_minimal_misbehaved, field_id, expected_field_names, expected_source_names
+):
+    """
+    The field_names are those of the field_id, in their order (also repeated,
+    and as a 0-d array for a scalar field_id); the field_name and source_name
+    coordinates are those of the unique field_id (the source of the last field
+    is missing from the SOURCE table).
+    """
+    field_and_source_xds, _, _, field_names = create_field_and_source_xds(
+        ms_minimal_misbehaved.fname,
+        field_id,
+        0,
+        np.arange(field_id.size),
+        False,
+        (0, 1e10),
+        True,
+    )
+
+    assert type(field_names) is np.ndarray
+    assert field_names.shape == field_id.shape
+    assert field_names.dtype == field_and_source_xds["field_name"].dtype
+    np.testing.assert_array_equal(field_names, expected_field_names)
+    np.testing.assert_array_equal(
+        field_and_source_xds["field_name"], np.unique(expected_field_names)
+    )
+    np.testing.assert_array_equal(
+        field_and_source_xds["source_name"], expected_source_names
+    )
+    check_dataset(field_and_source_xds, FieldSourceXds)
+
+
 def test_create_field_and_source_xds_without_opt(ms_minimal_without_opt):
     field_and_source_xds, source_id, num_lines, field_names = (
         create_field_and_source_xds(
@@ -136,6 +181,33 @@ def test_create_field_and_source_xds_without_opt(ms_minimal_without_opt):
     assert field_and_source_xds.attrs["type"] == get_expected_field_xds_type(
         ms_minimal_without_opt.descr
     )
+
+
+def test_extract_source_info_without_sources(ms_minimal_required, monkeypatch):
+    """
+    Fields without a source (SOURCE_ID -1 in FIELD, as in LOFAR and VLBI
+    MSs): no source variables, the source_name "Unknown" for every field and
+    no lines, without a read of the SOURCE table (which this MS has).
+    """
+    from xradio.measurement_set._utils._msv2 import (
+        create_field_and_source_xds as field_and_source,
+    )
+
+    def fail(*args, **kwargs):
+        raise AssertionError("SOURCE read")
+
+    assert os.path.isdir(os.path.join(ms_minimal_required.fname, "SOURCE"))
+    monkeypatch.setattr(field_and_source, "load_generic_table", fail)
+    data_vars, coords, num_lines = field_and_source.extract_source_info(
+        ms_minimal_required.fname, np.array([-1, -1]), 0, False
+    )
+
+    assert data_vars == {}
+    assert list(coords) == ["source_name"]
+    dims, source_name = coords["source_name"]
+    assert dims == "field_name"
+    np.testing.assert_array_equal(source_name, ["Unknown", "Unknown"])
+    assert num_lines == 0
 
 
 def test_pad_missing_sources():

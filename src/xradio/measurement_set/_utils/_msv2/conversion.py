@@ -1,3 +1,4 @@
+import copy
 import dataclasses
 import datetime
 import functools
@@ -10,13 +11,15 @@ import traceback
 import warnings
 from collections import deque
 from collections.abc import Callable, Generator
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 
 import dask.array as da
 import numpy as np
+import pandas as pd
 import xarray as xr
 import zarr.codecs
 
+from xradio._utils._casacore.backend import tables
 from xradio._utils.dict_helpers import make_quantity, make_spectral_coord_reference_dict
 from xradio._utils.list_and_array import (
     check_if_consistent,
@@ -25,6 +28,7 @@ from xradio._utils.list_and_array import (
 )
 from xradio._utils.logging import xradio_logger
 from xradio._utils.schema import column_description_casacore_to_msv4_measure
+from xradio._utils.xarray_helpers import datatree_from_datasets
 from xradio.measurement_set._utils._msv2 import stream_write
 from xradio.measurement_set._utils._msv2._tables.read import (
     convert_casacore_time,
@@ -46,6 +50,7 @@ from xradio.measurement_set._utils._msv2._tables.read_rows import (
 from xradio.measurement_set._utils._msv2._tables.subtable_cache import (
     SubtableCache,
     activate_subtable_cache,
+    active_subtable_cache,
     resolve_subtable_cache,
 )
 from xradio.measurement_set._utils._msv2._tables.table_query import open_table_ro
@@ -103,11 +108,12 @@ def open_partition_main_table(
     in_file: str,
     partition_info: dict,
     main_row_runs: PartitionMainRows | None = None,
+    main_table: tables.table | None = None,
 ) -> Generator[MainTableRows, None, None]:
     """
     Opens the MAIN rows of a partition for reading (no TaQL selection of the
-    MAIN table): the base MAIN table, opened here and closed on exit, and the
-    partition's row numbers.
+    MAIN table): the base MAIN table, opened here and closed on exit (or
+    ``main_table``, left open), and the partition's row numbers.
 
     Parameters
     ----------
@@ -118,13 +124,18 @@ def open_partition_main_table(
     main_row_runs : PartitionMainRows | None, optional
         The partition's MAIN rows from create_partitions_with_main_rows, used
         if they belong to ``partition_info`` (see partition_main_rows).
+    main_table : tables.table | None, optional
+        The MAIN table of ``in_file``, opened by the caller (e.g. once for
+        the partitions of an open): read instead of a table opened here.
 
     Yields
     ------
     MainTableRows
         The partition rows.
     """
-    with open_table_ro(in_file) as main_tb:
+    with (
+        nullcontext(main_table) if main_table is not None else open_table_ro(in_file)
+    ) as main_tb:
         main_rows = MainTableRows(
             main_tb, partition_main_rows(main_tb, partition_info, main_row_runs)
         )
@@ -469,9 +480,9 @@ def default_main_chunksize(
     if data_var_names is None:
         data_var_names = list(xds.data_vars)
     variables = [
-        xds[name].variable
+        xds.variables[name]
         for name in data_var_names
-        if name in xds.data_vars and "time" in xds[name].dims
+        if name in xds.data_vars and "time" in xds.variables[name].dims
     ]
     if not variables:
         return {}
@@ -574,15 +585,13 @@ def first_row_has_2d_cells(tb_tool: MainTableRows) -> bool:
     bool
         True if such a cell is defined.
     """
-    table, row = tb_tool.table, None
+    table = tb_tool.table
     for col in tb_tool.colnames():
         if tb_tool.isscalarcol(col) or not tb_tool.iscelldefined(col, 0):
             continue
         if table.coldatatype(col) in ("string", "record"):
             continue  # (cells read as lists or dicts, not 2-D arrays)
-        if row is None:
-            row = int(tb_tool.rows[0])
-        shape = table.getcolshapestring(col, row, 1)[0]
+        shape = tb_tool.first_cell_shape(col)
         if len(shape.strip("[]").split(",")) == 2:
             return True
     return False
@@ -614,6 +623,18 @@ def calc_indx_for_row_split(
         If the partition has no rows, or no column has a 2-D cell in its
         first row (first_row_has_2d_cells).
     """
+    *indices, utimes, _ = _row_split(tb_tool)
+    return (*indices, convert_casacore_time(utimes, False))
+
+
+def _row_split(
+    tb_tool: MainTableRows,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, float]:
+    """
+    calc_indx_for_row_split, with the unique times as read (casacore epoch)
+    and their tolerance (utimes_tol_from_times) in place of the unique times
+    from the Unix epoch.
+    """
     if not first_row_has_2d_cells(tb_tool):
         raise IndexError(
             f"No column of {tb_tool.name()} has a 2-D cell in the first row of "
@@ -637,17 +658,10 @@ def calc_indx_for_row_split(
     baseline_ant1_id = baselines[:, 0]
     baseline_ant2_id = baselines[:, 1]
 
-    return (
-        tidxs,
-        bidxs,
-        baseline_ant1_id,
-        baseline_ant2_id,
-        convert_casacore_time(utimes, False),
-    )
+    return tidxs, bidxs, baseline_ant1_id, baseline_ant2_id, utimes, tol
 
 
 def create_coordinates(
-    xds: xr.Dataset,
     in_file: str,
     ddi: int,
     utime: np.ndarray,
@@ -656,15 +670,14 @@ def create_coordinates(
     baseline_ant2_id: np.ndarray,
     scan_id: np.ndarray,
     scan_intents: list[str],
-) -> tuple[xr.Dataset, int]:
+    main_column_descriptions: dict[str, dict],
+) -> tuple[dict, int]:
     """
-    Creates coordinates of a VisibilityXds/SpectrumXds and assigns them to the input
-    correlated dataset.
+    Creates the coordinates of a VisibilityXds/SpectrumXds, with all their MSv4
+    schema attributes.
 
     Parameters
     ----------
-    xds :
-        dataset to add the coords to
     in_file :
         path to input MSv2
     ddi :
@@ -683,124 +696,116 @@ def create_coordinates(
     scan_intents :
         list of SCAN_INTENT values from MSv2, for the scan_intents attribute of the
         scan_name coord
+    main_column_descriptions :
+        The column descriptions of the MAIN table (extract_table_attributes)
 
     Returns
     -------
-    tuple[xr.Dataset, int]
+    tuple[dict, int]
         A tuple of:
-        - The input dataset with coordinates added and populated with all MSv4 schema
-          attributes.
+        - The coordinates by name, in their order (``xr.Dataset(coords=...)``
+          makes the main xds with them at once).
         - The MSv2 spectral_window_id of this DDI/MSv4, which is no longer added to
           the frequency coord but is required to create other secondary xdss (antenna,
           gain_curve, phase_calibration, system_calibration, field_and_source).
     """
-    coords = {
-        "time": utime,
-        "baseline_antenna1_id": ("baseline_id", baseline_ant1_id),
-        "baseline_antenna2_id": ("baseline_id", baseline_ant2_id),
-        "baseline_id": np.arange(len(baseline_ant1_id)),
-        "scan_name": ("time", scan_id.astype(str)),
-        "uvw_label": ["u", "v", "w"],
-    }
-
-    ddi_xds = load_generic_table(in_file, "DATA_DESCRIPTION").sel(row=ddi)
-    pol_setup_id = ddi_xds.POLARIZATION_ID.values
-    spectral_window_id = int(ddi_xds.SPECTRAL_WINDOW_ID.values)
+    # (the rows of the sub-tables taken by position, from the values: the row
+    # dimensions have no index)
+    ddi_vars = load_generic_table(in_file, "DATA_DESCRIPTION").variables
+    pol_setup_id = ddi_vars["POLARIZATION_ID"].values[ddi]
+    spectral_window_id = int(ddi_vars["SPECTRAL_WINDOW_ID"].values[ddi])
 
     spectral_window_xds = load_generic_table(
         in_file,
         "SPECTRAL_WINDOW",
         rename_ids=subt_rename_ids["SPECTRAL_WINDOW"],
-    ).sel(spectral_window_id=spectral_window_id)
-    coords["frequency"] = spectral_window_xds["CHAN_FREQ"].data[
-        ~(np.isnan(spectral_window_xds["CHAN_FREQ"].data))
-    ]
+    )
+    spw_vars = spectral_window_xds.variables
+    chan_freq = spw_vars["CHAN_FREQ"].values[spectral_window_id]
+    chan_width = spw_vars["CHAN_WIDTH"].values[spectral_window_id]
+    meas_freq_ref = spw_vars["MEAS_FREQ_REF"].values[spectral_window_id]
 
-    pol_xds = load_generic_table(
+    pol_vars = load_generic_table(
         in_file,
         "POLARIZATION",
         rename_ids=subt_rename_ids["POLARIZATION"],
-    )
-    num_corr = int(pol_xds["NUM_CORR"][pol_setup_id].values)
-    coords["polarization"] = np.vectorize(CASACORE_STOKES_TYPES.get)(
-        pol_xds["CORR_TYPE"][pol_setup_id, :num_corr].values
-    )
-
-    xds = xds.assign_coords(coords)
-
-    ##### Add scan intents attribute to scan_name coord #####
-    xds.scan_name.attrs["scan_intents"] = scan_intents
+    ).variables
+    num_corr = int(pol_vars["NUM_CORR"].values[pol_setup_id])
 
     ###### Create Frequency Coordinate ######
     freq_column_description = spectral_window_xds.attrs["other"]["msv2"]["ctds_attrs"][
         "column_descriptions"
     ]
 
-    msv4_measure = column_description_casacore_to_msv4_measure(
+    frequency_attrs = column_description_casacore_to_msv4_measure(
         freq_column_description["CHAN_FREQ"],
-        ref_code=spectral_window_xds["MEAS_FREQ_REF"].data,
+        ref_code=meas_freq_ref,
     )
-    xds.frequency.attrs.update(msv4_measure)
 
-    spw_name = spectral_window_xds.NAME.values.item()
+    spw_name = spw_vars["NAME"].values.item(spectral_window_id)
     if (spw_name is None) or (spw_name == "none") or (spw_name == ""):
         spw_name = "spw_" + str(spectral_window_id)
     else:
-        # spw_name = spectral_window_xds.NAME.values.item()
+        # spw_name = spw_vars["NAME"].values.item(spectral_window_id)
         spw_name = spw_name + "_" + str(spectral_window_id)
 
-    xds.frequency.attrs["spectral_window_name"] = spw_name
-    xds.frequency.attrs["spectral_window_intents"] = ["UNSPECIFIED"]
+    frequency_attrs["spectral_window_name"] = spw_name
+    frequency_attrs["spectral_window_intents"] = ["UNSPECIFIED"]
     msv4_measure = column_description_casacore_to_msv4_measure(
         freq_column_description["REF_FREQUENCY"],
-        ref_code=spectral_window_xds["MEAS_FREQ_REF"].data,
+        ref_code=meas_freq_ref,
     )
-    xds.frequency.attrs["reference_frequency"] = make_spectral_coord_reference_dict(
-        float(spectral_window_xds.REF_FREQUENCY.values),
+    frequency_attrs["reference_frequency"] = make_spectral_coord_reference_dict(
+        float(spw_vars["REF_FREQUENCY"].values[spectral_window_id]),
         msv4_measure["units"],
         msv4_measure["observer"],
     )
 
     # Add if doppler table is present
-    # xds.frequency.attrs["doppler_velocity"] =
-    # xds.frequency.attrs["doppler_type"] =
+    # frequency_attrs["doppler_velocity"] =
+    # frequency_attrs["doppler_type"] =
 
-    unique_chan_width = unique_1d(
-        spectral_window_xds["CHAN_WIDTH"].data[
-            np.logical_not(np.isnan(spectral_window_xds["CHAN_WIDTH"].data))
-        ]
-    )
+    unique_chan_width = unique_1d(chan_width[np.logical_not(np.isnan(chan_width))])
     # assert len(unique_chan_width) == 1, "Channel width varies for spectral_window."
-    # xds.frequency.attrs["channel_width"] = spectral_window_xds.chan_width.data[
+    # frequency_attrs["channel_width"] = spectral_window_xds.chan_width.data[
     #    ~(np.isnan(spectral_window_xds.chan_width.data))
     # ]  # unique_chan_width[0]
     msv4_measure = column_description_casacore_to_msv4_measure(
         freq_column_description["CHAN_WIDTH"],
-        ref_code=spectral_window_xds["MEAS_FREQ_REF"].data,
+        ref_code=meas_freq_ref,
     )
-    xds.frequency.attrs["channel_width"] = make_quantity(
+    frequency_attrs["channel_width"] = make_quantity(
         np.abs(unique_chan_width[0]), msv4_measure["units"] if msv4_measure else "Hz"
     )
 
     ###### Create Time Coordinate ######
-    main_table_attrs = extract_table_attributes(in_file)
-    main_column_descriptions = main_table_attrs["column_descriptions"]
-    msv4_measure = column_description_casacore_to_msv4_measure(
+    time_attrs = column_description_casacore_to_msv4_measure(
         main_column_descriptions["TIME"]
     )
-    xds.time.attrs.update(msv4_measure)
 
     msv4_measure = column_description_casacore_to_msv4_measure(
         main_column_descriptions["INTERVAL"]
     )
-    xds.time.attrs["integration_time"] = make_quantity(
+    time_attrs["integration_time"] = make_quantity(
         interval, msv4_measure["units"] if msv4_measure else "s"
     )
 
-    return xds, spectral_window_id
+    coords = {
+        "time": ("time", utime, time_attrs),
+        "baseline_antenna1_id": ("baseline_id", baseline_ant1_id),
+        "baseline_antenna2_id": ("baseline_id", baseline_ant2_id),
+        "baseline_id": np.arange(len(baseline_ant1_id)),
+        "scan_name": ("time", scan_id.astype(str), {"scan_intents": scan_intents}),
+        "uvw_label": ["u", "v", "w"],
+        "frequency": ("frequency", chan_freq[~(np.isnan(chan_freq))], frequency_attrs),
+        "polarization": np.vectorize(CASACORE_STOKES_TYPES.get)(
+            pol_vars["CORR_TYPE"].values[pol_setup_id, :num_corr]
+        ),
+    }
+    return coords, spectral_window_id
 
 
-def find_min_max_times(tb_tool: MainTableRows) -> tuple:
+def find_min_max_times(utimes: np.ndarray, tol: float) -> tuple:
     """
     Find the min/max times in an MSv4, for constraining pointing.
 
@@ -811,15 +816,17 @@ def find_min_max_times(tb_tool: MainTableRows) -> tuple:
 
     Parameters
     ----------
-    tb_tool : MainTableRows
-        The rows of the partition of this MSv4
+    utimes : np.ndarray
+        The unique TIME values of the rows of the partition of this MSv4 (raw
+        time values from the MSv2 table)
+    tol : float
+        Their tolerance (utimes_tol_from_times())
 
     Returns
     -------
     tuple
         min/max times (raw time values from the Msv2 table)
     """
-    utimes, tol = utimes_tol_from_times(tb_tool.getcol("TIME"))
     time_min = utimes.min() - tol
     time_max = utimes.max() + tol
     return (time_min, time_max)
@@ -851,7 +858,7 @@ def data_variables_parallel_mode(
 
 
 def create_data_variables(
-    in_file: str,
+    main_column_descriptions: dict[str, dict],
     xds: xr.Dataset,
     main_rows: MainTableRows,
     time_baseline_shape: tuple[int, int],
@@ -879,8 +886,8 @@ def create_data_variables(
 
     Parameters
     ----------
-    in_file : str
-        Input MSv2 path.
+    main_column_descriptions : dict[str, dict]
+        The column descriptions of the MAIN table (extract_table_attributes).
     xds : xr.Dataset
         Main xds, with its coordinates already set.
     main_rows : MainTableRows
@@ -932,9 +939,6 @@ def create_data_variables(
         if target_cols.issuperset({col, spectrum_col}):
             target_cols.remove(col)
 
-    main_table_attrs = extract_table_attributes(in_file)
-    main_column_descriptions = main_table_attrs["column_descriptions"]
-
     # Use a double-ended queue in case WEIGHT_SPECTRUM (SIGMA_SPECTRUM) conversion
     # fails, and we need to add WEIGHT (SIGMA) to list of columns to convert
     # during iteration.
@@ -949,6 +953,10 @@ def create_data_variables(
             f"{parallel_mode!r} with a time chunk size)"
         )
 
+    # Added to xds after the loop, in one merge (one per variable is quadratic
+    # in their number), with the size check of every assignment made here
+    data_vars = {}
+    sizes = dict(xds.sizes)
     while target_cols:
         col = target_cols.popleft()
         datavar_name = data_variable_names[col]
@@ -988,11 +996,18 @@ def create_data_variables(
                     frequency_constant=col in ("WEIGHT", "SIGMA"),
                 )
 
-            xds[datavar_name] = xr.DataArray(
+            data_var = xr.Variable(
+                col_dims[col],
                 col_data,
-                dims=col_dims[col],
                 attrs=create_attribute_metadata(col, main_column_descriptions),
             )
+            if any(sizes.get(dim, n) != n for dim, n in data_var.sizes.items()):
+                raise ValueError(
+                    f"Column {col}: sizes {dict(data_var.sizes)} conflict with "
+                    f"those of the main xds {sizes}"
+                )
+            sizes.update(data_var.sizes)
+            data_vars[datavar_name] = data_var
             if deferred is not None:
                 deferred[datavar_name] = spec
             xradio_logger().debug(f"Time to read column {col} : {time.time() - start}")
@@ -1008,6 +1023,8 @@ def create_data_variables(
                     f"will attempt to use {fallback} instead"
                 )
                 target_cols.append(fallback)
+    if data_vars:
+        xds.update(data_vars)
 
     # The grid plan and time-chunk rows (8-24 bytes per row) are not needed
     # after the reads: do not keep them alive through to_zarr. The lazy
@@ -1758,6 +1775,13 @@ def msv4_name(in_file: str, ms_v4_id: int | str) -> str:
     return pathlib.Path(in_file).name.replace(".ms", "") + "_" + str(ms_v4_id)
 
 
+@functools.cache
+def _xradio_version() -> str:
+    """The version of xradio for the creator of an MSv4 (read from the
+    metadata of the installed distribution, about 1 ms: once per process)."""
+    return importlib.metadata.version("xradio")
+
+
 @dataclasses.dataclass
 class BuiltPartition:
     """
@@ -1767,9 +1791,10 @@ class BuiltPartition:
 
     Attributes
     ----------
-    ms_xdt : xr.DataTree
-        The MSv4: main xds (with the placeholders of ``deferred``) and its
-        sub-datasets, as the converter writes it.
+    datasets : dict[str, xr.Dataset]
+        The datasets of the nodes of the MSv4 by path, as
+        datatree_from_datasets takes them: the main xds ("/", with the
+        placeholders of ``deferred``) and its sub-datasets.
     deferred : dict[str, DeferredVariable] | None
         The data variables of the main xds that are placeholders, by name, or
         None if they were read (see ``defer_main_columns``).
@@ -1788,7 +1813,7 @@ class BuiltPartition:
         ANTENNA1 and ANTENNA2 of every baseline (calc_indx_for_row_split).
     """
 
-    ms_xdt: xr.DataTree
+    datasets: dict[str, xr.Dataset]
     deferred: dict[str, DeferredVariable] | None
     main_rows: MainTableRows
     tidxs: np.ndarray
@@ -1798,6 +1823,28 @@ class BuiltPartition:
     utime: np.ndarray
     baseline_ant1: np.ndarray
     baseline_ant2: np.ndarray
+
+    @functools.cached_property
+    def ms_xdt(self) -> xr.DataTree:
+        """The MSv4 (the tree of ``datasets``), as the converter writes it."""
+        return datatree_from_datasets(self.datasets)
+
+
+def _memoized_build(
+    key: tuple, build: Callable[[], tuple[xr.Dataset, xr.Dataset | None]]
+) -> tuple[xr.Dataset, xr.Dataset | None]:
+    """
+    ``build()``, built once under ``key`` (everything it is built from, with the
+    MS) for the partitions that share the active sub-table cache
+    (``SubtableCache.get_or_build``, amortized: not for a partition alone).
+    Each takes a deep copy, in which the values its datasets share stay shared.
+    """
+    subtable_cache = active_subtable_cache()
+    if subtable_cache is not None:
+        built = subtable_cache.get_or_build(key, build, amortized=True)
+        if built is not None:
+            return copy.deepcopy(built)
+    return build()
 
 
 @contextmanager
@@ -1823,6 +1870,8 @@ def build_partition(
     defer_main_columns: bool = False,
     pointing_generic_loader: Callable | None = None,
     sort_frequency: bool = False,
+    main_table: tables.table | None = None,
+    main_columns: dict[str, np.ndarray] | None = None,
 ) -> Generator[BuiltPartition | None, None, None]:
     """
     Builds the MSv4 of one partition of an MSv2 (main xds, attributes and all
@@ -1830,7 +1879,8 @@ def build_partition(
     None for a partition without rows. Shared by the converter
     (_convert_and_write_partition, which writes it) and the MSv2 xarray
     backend. The MAIN table is closed when the context exits, also when an
-    exception is raised in it (the exception propagates unchanged).
+    exception is raised in it (the exception propagates unchanged); a
+    ``main_table`` of the caller is left open.
 
     Parameters
     ----------
@@ -1848,6 +1898,12 @@ def build_partition(
         True: the channels of a non-monotonic frequency axis are sorted.
         False (default): such an axis raises NonMonotonicAxisError. Repeated
         frequencies raise it either way.
+    main_table : tables.table | None, optional
+        The MAIN table, opened by the caller (see open_partition_main_table).
+    main_columns : dict[str, np.ndarray] | None, optional
+        Filled with the key columns of the partition's MAIN rows that the
+        build reads (OBSERVATION_ID, SCAN_NUMBER, FIELD_ID), by name, for the
+        caller not to read them again; None (default): not kept.
     in_file, partition_info, main_chunksize, with_pointing, pointing_chunksize,
     pointing_interpolate, ephemeris_interpolate, phase_cal_interpolate,
     sys_cal_interpolate, compressor, add_reshaping_indices, parallel_mode,
@@ -1861,8 +1917,6 @@ def build_partition(
         None if the partition has no MAIN rows.
     """
 
-    ms_xdt = xr.DataTree()  # MSv4 as a Data Tree
-
     taql_where = create_taql_query_where(partition_info)
     ddi = partition_info["DATA_DESC_ID"][0]
     scan_intents = str(partition_info["OBS_MODE"][0]).split(",")
@@ -1870,7 +1924,9 @@ def build_partition(
     start = time.time()
     with (
         activate_subtable_cache(resolve_subtable_cache(subtable_cache)),
-        open_partition_main_table(in_file, partition_info, main_row_runs) as tb_tool,
+        open_partition_main_table(
+            in_file, partition_info, main_row_runs, main_table
+        ) as tb_tool,
     ):
         if tb_tool.nrows() == 0:
             yield None
@@ -1882,20 +1938,30 @@ def build_partition(
             bidxs,
             baseline_ant1_id,
             baseline_ant2_id,
-            utime,
-        ) = calc_indx_for_row_split(tb_tool)
+            utimes,  # (as read, for the time range below)
+            time_tol,
+        ) = _row_split(tb_tool)
+        utime = convert_casacore_time(utimes, False)
         time_baseline_shape = (len(utime), len(baseline_ant1_id))
         xradio_logger().debug("Calc indx for row split " + str(time.time() - start))
 
+        def getcol_key(name: str) -> np.ndarray:
+            values = tb_tool.getcol(name)
+            if main_columns is not None:
+                main_columns[name] = values
+            return values
+
         observation_id = check_if_consistent(
-            tb_tool.getcol("OBSERVATION_ID"), "OBSERVATION_ID"
+            getcol_key("OBSERVATION_ID"), "OBSERVATION_ID"
         )
 
         def get_observation_info(in_file, observation_id, scan_intents):
+            # (the load of create_observation_info: memoized, read once)
             generic_observation_xds = load_generic_table(
                 in_file,
                 "OBSERVATION",
-                taql_where=f" where (ROWID() IN [{str(observation_id)}])",
+                rename_ids=subt_rename_ids["OBSERVATION"],
+                rows=observation_id,
             )
 
             if scan_intents == "None":
@@ -1908,17 +1974,6 @@ def build_partition(
         )
 
         start = time.time()
-        xds = xr.Dataset(
-            attrs={
-                "schema_version": MSV4_SCHEMA_VERSION,
-                "creator": {
-                    "software_name": "xradio",
-                    "version": importlib.metadata.version("xradio"),
-                },
-                "creation_date": datetime.datetime.now(datetime.UTC).isoformat(),
-                "type": "visibility",
-            }
-        )
 
         # interval = check_if_consistent(tb_tool.getcol("INTERVAL"), "INTERVAL")
         interval = tb_tool.getcol("INTERVAL")
@@ -1933,11 +1988,15 @@ def build_partition(
             interval = interval_unique[0]
 
         scan_id = np.full(time_baseline_shape, -42, dtype=int)
-        scan_id[tidxs, bidxs] = tb_tool.getcol("SCAN_NUMBER")
+        scan_id[tidxs, bidxs] = getcol_key("SCAN_NUMBER")
         scan_id = np.max(scan_id, axis=1)
 
-        xds, spectral_window_id = create_coordinates(
-            xds,
+        # (a copy of the cached descriptions, for the coordinates and the data
+        # variables)
+        main_column_descriptions = extract_table_attributes(in_file, tb_tool.table)[
+            "column_descriptions"
+        ]
+        coords, spectral_window_id = create_coordinates(
             in_file,
             ddi,
             utime,
@@ -1946,6 +2005,21 @@ def build_partition(
             baseline_ant2_id,
             scan_id,
             scan_intents,
+            main_column_descriptions,
+        )
+        # (made with its coordinates at once: assign_coords copies and merges
+        # the dataset again)
+        xds = xr.Dataset(
+            coords=coords,
+            attrs={
+                "schema_version": MSV4_SCHEMA_VERSION,
+                "creator": {
+                    "software_name": "xradio",
+                    "version": _xradio_version(),
+                },
+                "creation_date": datetime.datetime.now(datetime.UTC).isoformat(),
+                "type": "visibility",
+            },
         )
         xradio_logger().debug("Time create coordinates " + str(time.time() - start))
 
@@ -1958,7 +2032,7 @@ def build_partition(
             else None
         )
         create_data_variables(
-            in_file,
+            main_column_descriptions,
             xds,
             tb_tool,
             time_baseline_shape,
@@ -2008,9 +2082,9 @@ def build_partition(
         xradio_logger().debug("Time create data variables " + str(time.time() - start))
 
         # To constrain the time range to load (in pointing, ephemerides, phase_cal data_vars)
-        time_min_max = find_min_max_times(tb_tool)
+        time_min_max = find_min_max_times(utimes, time_tol)
 
-        # Create ant_xds
+        # Create ant_xds and weather_xds
         start = time.time()
         feed_id = unique_1d(
             np.concatenate(
@@ -2020,21 +2094,41 @@ def build_partition(
                 ]
             )
         )
-        antenna_id = unique_1d(
-            np.concatenate(
-                [xds["baseline_antenna1_id"].data, xds["baseline_antenna2_id"].data]
-            )
-        )
+        antenna_id = unique_1d(np.concatenate([baseline_ant1_id, baseline_ant2_id]))
 
-        ant_xds = create_antenna_xds(
-            in_file,
-            spectral_window_id,
-            antenna_id,
-            feed_id,
-            telescope_name,
-            xds.polarization,
+        def build_antenna_and_weather_xds():
+            ant_xds = create_antenna_xds(
+                in_file,
+                spectral_window_id,
+                antenna_id,
+                feed_id,
+                telescope_name,
+                xds.polarization,
+            )
+            ant_position_xds_with_ids = ant_xds["ANTENNA_POSITION"].set_xindex(
+                "antenna_id"
+            )
+            return ant_xds, create_weather_xds(in_file, ant_position_xds_with_ids)
+
+        # (partitions of the same antennas, feeds, spectral window and
+        # polarizations build the same antenna_xds and weather_xds)
+        ant_xds, weather_xds = _memoized_build(
+            (
+                "antenna_and_weather_xds",
+                in_file,
+                spectral_window_id,
+                antenna_id.dtype.str,
+                tuple(antenna_id.tolist()),
+                feed_id.dtype.str,
+                tuple(feed_id.tolist()),
+                str(telescope_name),
+                tuple(xds.polarization.values.tolist()),
+            ),
+            build_antenna_and_weather_xds,
         )
-        xradio_logger().debug("Time antenna xds  " + str(time.time() - start))
+        xradio_logger().debug(
+            "Time antenna and weather xds " + str(time.time() - start)
+        )
 
         start = time.time()
         gain_curve_xds = create_gain_curve_xds(in_file, spectral_window_id, ant_xds)
@@ -2084,16 +2178,10 @@ def build_partition(
         xds = antenna_ids_to_names(
             xds, ant_xds, is_single_dish, with_antenna_partitioning
         )
-        # but before, keep the name-id arrays, we need them for the pointing and weather xds
+        # but before, keep the name-id arrays, we need them for the pointing xds
         ant_xds_name_ids = ant_xds["antenna_name"].set_xindex("antenna_id")
-        ant_position_xds_with_ids = ant_xds["ANTENNA_POSITION"].set_xindex("antenna_id")
         # No longer needed after converting to name.
         ant_xds = ant_xds.drop_vars("antenna_id")
-
-        # Create weather_xds
-        start = time.time()
-        weather_xds = create_weather_xds(in_file, ant_position_xds_with_ids)
-        xradio_logger().debug("Time weather " + str(time.time() - start))
 
         # Create pointing_xds
         pointing_xds = xr.Dataset()
@@ -2122,17 +2210,21 @@ def build_partition(
         start = time.time()
 
         # Time and frequency should always be increasing
-        steps = np.diff(xds.frequency.values)
+        # (the values of the variables: no DataArray made)
+        steps = np.diff(xds.variables["frequency"].values)
         if sort_frequency and np.any(steps > 0) and np.any(steps < 0):
-            order = np.argsort(xds.frequency.values, kind="stable")
+            order = np.argsort(xds.variables["frequency"].values, kind="stable")
             xds = xds.isel(frequency=order)
             for name, spec in (deferred or {}).items():  # sorted in every batch
-                if "frequency" in xds[name].dims and not spec.frequency_constant:
+                if (
+                    "frequency" in xds.variables[name].dims
+                    and not spec.frequency_constant
+                ):
                     spec.transform = functools.partial(
                         sort_channels, order=order, transform=spec.transform
                     )
         reverse_frequency = is_decreasing(
-            xds.frequency.values,
+            xds.variables["frequency"].values,
             f"Repeated frequencies in spectral window {spectral_window_id} of "
             f"{in_file}: keep each frequency once with CASA (split or mstransform "
             "with channel ranges)."
@@ -2144,9 +2236,11 @@ def build_partition(
             "ranges in frequency order).",
         )
         if reverse_frequency:
-            xds = xds.sel(frequency=slice(None, None, -1))  # and every streamed batch
+            # (by position: the same as by label, without the index lookup)
+            xds = xds.isel(frequency=slice(None, None, -1))  # and every streamed batch
 
-        if len(xds.time) > 1 and xds.time[1] - xds.time[0] < 0:
+        times = xds.variables["time"].values
+        if len(times) > 1 and times[1] - times[0] < 0:
             if deferred is not None:
                 # The times are sorted (np.unique), so this is not reached;
                 # the batches are not reversed along time.
@@ -2170,9 +2264,9 @@ def build_partition(
         field_id = np.full(
             time_baseline_shape, -42, dtype=int
         )  # -42 used for missing baselines
-        field_id[tidxs, bidxs] = tb_tool.getcol("FIELD_ID")
+        field_id[tidxs, bidxs] = getcol_key("FIELD_ID")
         field_id = np.max(field_id, axis=1)
-        field_times = xds.time.values
+        field_times = xds.variables["time"].values
 
         # col_unique = unique_1d(col)
         # assert len(col_unique) == 1, col_name + " is not consistent."
@@ -2196,7 +2290,7 @@ def build_partition(
         xds = xds.assign_coords({"field_name": ("time", field_names)})
 
         partition_info_misc_fields = {
-            "scan_name": xds.coords["scan_name"].data,
+            "scan_name": xds.variables["scan_name"].data,
             "taql_where": taql_where,
         }
         if with_antenna_partitioning:
@@ -2204,7 +2298,12 @@ def build_partition(
                 "antenna_name"
             ].data[0]
         info_dicts = create_info_dicts(
-            in_file, xds, field_and_source_xds, partition_info_misc_fields, tb_tool
+            in_file,
+            xds,
+            field_and_source_xds,
+            partition_info_misc_fields,
+            tb_tool,
+            observation_id=observation_id,
         )
         xds.attrs.update(info_dicts)
 
@@ -2242,32 +2341,31 @@ def build_partition(
             xds["row_id"] = tb_tool.rownumbers()  # tb_tool.getcol("row_id")
 
         start = time.time()
-        ms_xdt.dataset = xds
-
-        ms_xdt["/antenna_xds"] = ant_xds
+        # (the nodes made and attached at once)
+        datasets = {"/": xds, "/antenna_xds": ant_xds}
         for group_name in xds.attrs["data_groups"]:
-            ms_xdt["/" + f"field_and_source_{group_name}_xds"] = field_and_source_xds
+            datasets["/" + f"field_and_source_{group_name}_xds"] = field_and_source_xds
 
         if with_pointing and len(pointing_xds.data_vars) > 0:
-            ms_xdt["/pointing_xds"] = pointing_xds
+            datasets["/pointing_xds"] = pointing_xds
 
         if system_calibration_xds:
-            ms_xdt["/system_calibration_xds"] = system_calibration_xds
+            datasets["/system_calibration_xds"] = system_calibration_xds
 
         if gain_curve_xds:
-            ms_xdt["/gain_curve_xds"] = gain_curve_xds
+            datasets["/gain_curve_xds"] = gain_curve_xds
 
         if phase_calibration_xds:
-            ms_xdt["/phase_calibration_xds"] = phase_calibration_xds
+            datasets["/phase_calibration_xds"] = phase_calibration_xds
 
         if weather_xds:
-            ms_xdt["/weather_xds"] = weather_xds
+            datasets["/weather_xds"] = weather_xds
 
         if phased_array_xds:
-            ms_xdt["/phased_array_xds"] = phased_array_xds
+            datasets["/phased_array_xds"] = phased_array_xds
 
         yield BuiltPartition(
-            ms_xdt=ms_xdt,
+            datasets=datasets,
             deferred=deferred,
             main_rows=tb_tool,
             tidxs=tidxs,
@@ -2320,17 +2418,16 @@ def antenna_ids_to_names(
     xr.Dataset
         The main xds with antenna_id replaced with antenna_name
     """
-    ant_xds = ant_xds.set_xindex(
-        "antenna_id"
-    )  # Allows for non-dimension coordinate selection.
-
     if not is_single_dish:  # Interferometer
-        xds["baseline_antenna1_id"].data = ant_xds["antenna_name"].sel(
-            antenna_id=xds["baseline_antenna1_id"].data
-        )
-        xds["baseline_antenna2_id"].data = ant_xds["antenna_name"].sel(
-            antenna_id=xds["baseline_antenna2_id"].data
-        )
+        # (looked up as a selection by antenna_id would: KeyError if one is
+        # missing)
+        antenna_ids = pd.Index(ant_xds.variables["antenna_id"].values)
+        antenna_names = ant_xds.variables["antenna_name"].values
+        for name in ("baseline_antenna1_id", "baseline_antenna2_id"):
+            positions = antenna_ids.get_indexer(xds.variables[name].values)
+            if (positions < 0).any():
+                raise KeyError("not all values found in index 'antenna_id'")
+            xds.variables[name].data = antenna_names[positions]
         xds = xds.rename(
             {
                 "baseline_antenna1_id": "baseline_antenna1_name",
@@ -2338,6 +2435,9 @@ def antenna_ids_to_names(
             }
         )
     else:
+        ant_xds = ant_xds.set_xindex(
+            "antenna_id"
+        )  # Allows for non-dimension coordinate selection.
         if not with_antenna_partitioning:
             # baseline_antenna1_id will be removed soon below, but it is useful here to know the actual antenna_ids,
             # as opposed to the baseline_ids which can mismatch when data is missing for some antennas

@@ -40,7 +40,10 @@ are read with one ``getcolrows`` call (a getcol of an array of row numbers)
 instead of ``selectrows`` (see ``has_in_place_reads``, ``has_row_reads``).
 """
 
+import contextlib
+import contextvars
 import dataclasses
+from collections.abc import Generator, Iterable
 from typing import Any
 
 import numpy as np
@@ -328,7 +331,8 @@ def column_dtype(table: tables.table, col: str) -> np.dtype:
     TypeError
         If the column's value type cannot be read into a numpy buffer.
     """
-    value_type = table.getcoldesc(col)["valueType"]
+    # (the valueType of getcoldesc, without a copy of the description)
+    value_type = table.coldatatype(col)
     try:
         return CASACORE_TO_NUMPY_DTYPE[value_type]
     except KeyError:
@@ -432,6 +436,33 @@ def _copy_cells(col: str, values: Any, dst: np.ndarray) -> None:
     dst[...] = values
 
 
+def assign_cells(dst: np.ndarray, index: Any, src: np.ndarray) -> None:
+    """
+    ``dst[index] = src``, ``index`` along the axes before the last. Where the
+    last axis of both holds the same number (more than one) of contiguous
+    elements of one dtype (no cast), these are copied as one (an unsigned
+    integer of their bytes, else ``np.void``): numpy copies an array whose
+    next-to-last axis is reversed in one of them (the channels of a
+    decreasing spectral window, ``read_rows_to_grid(reverse_channels=)``)
+    element by element, about 10 times slower than as one. As one, such a
+    copy of cells of 16 bytes is as fast as in order, of fewer or more bytes
+    2-6 times slower.
+    """
+    n = dst.shape[-1] if dst.ndim > 1 else 0
+    if (
+        n > 1
+        and src.ndim > 1
+        and src.shape[-1] == n
+        and src.dtype == dst.dtype
+        and dst.strides[-1] == dst.itemsize
+        and src.strides[-1] == src.itemsize
+    ):
+        nbytes = n * dst.itemsize
+        cell = np.dtype(f"u{nbytes}" if nbytes in (2, 4, 8) else (np.void, nbytes))
+        dst, src = dst.view(cell)[..., 0], src.view(cell)[..., 0]
+    dst[index] = src
+
+
 def _read_cells_getcol(
     table: tables.table,
     col: str,
@@ -440,32 +471,45 @@ def _read_cells_getcol(
     row0: int,
     nrow: int,
     rows: np.ndarray | None = None,
+    dst_cells: np.ndarray | None = None,
+    keep: slice | None = None,
+    reverse: bool = False,
 ) -> int:
     """
     The getcol version of a getcolnp / getcolslicenp call, for tables without
     in-place reads: the rows [row0, row0 + nrow) are read with getcol calls of
-    at most GETCOL_MAX_BYTES and copied into dst. A channel / polarization
+    at most GETCOL_MAX_BYTES and copied into dst (with ``dst_cells``, into
+    the cells ``dst[dst_cells]``, in row order). A channel / polarization
     range is read alone (getcolslice calls) by a table with sliced reads
     (``has_sliced_reads``), else taken from whole cells. Errors are raised as
     RuntimeError (as casacore raises them for undefined cells or cells of
     another shape). With ``rows`` (ascending, ``nrow`` of them from ``row0``),
     the cells (or the range) of these rows are read instead, with
-    ``ROW_READ_METHOD`` calls.
+    ``ROW_READ_METHOD`` calls. With ``keep`` (sliced reads), the
+    polarizations ``keep`` of the slicer's go into dst. With ``reverse``
+    (and ``dst_cells``), the channels of every cell go into dst in reverse
+    order.
 
     Returns
     -------
     int
         Number of getcol calls.
     """
+    if reverse and dst_cells is None:
+        raise ValueError(f"Column {col}: reversed channels need dst_cells")
     sliced = slicer is not None and has_sliced_reads(table)
     try:
         if slicer is None or sliced:
             cell_shape = tuple(dst.shape[1:])
+            if keep is not None:
+                cell_shape = cell_shape[:-1] + (slicer[1][-1] - slicer[0][-1] + 1,)
         else:
             cell_shape = parse_shape_string(table.getcolshapestring(col, row0, 1)[0])
         cells = (slice(None),) + _cell_slices(
             None if sliced else slicer, len(cell_shape)
         )
+        if keep is not None:
+            cells = cells[:-1] + (keep,)
         row_bytes = (int(np.prod(cell_shape, dtype=np.int64)) or 1) * dst.itemsize
         step = max(1, GETCOL_MAX_BYTES // row_bytes)
         n_calls = 0
@@ -485,7 +529,17 @@ def _read_cells_getcol(
                 raise RuntimeError(
                     f"Column {col}: read cells of shape {shape}, expected {cell_shape}"
                 )
-            _copy_cells(col, values[cells], dst[r0 : r0 + n])
+            if dst_cells is None:
+                _copy_cells(col, values[cells], dst[r0 : r0 + n])
+            elif values.shape[0] != n:
+                raise RuntimeError(
+                    f"Column {col}: read {values.shape[0]} rows, not {n}"
+                )
+            else:
+                src = values[cells]
+                assign_cells(
+                    dst, dst_cells[r0 : r0 + n], src[:, ::-1] if reverse else src
+                )
         return n_calls
     except (MemoryError, RuntimeError):
         raise
@@ -564,6 +618,45 @@ def _read_run(
             n_calls = 1
         stats["calls"] = stats.get("calls", 0) + n_calls
         done += n
+
+
+def read_run_cells(
+    table: tables.table, col: str, row0: int, nrow: int, chan: slice, pol: slice
+) -> np.ndarray:
+    """
+    The channels ``chan`` and polarizations ``pol`` of the cells of the rows
+    [row0, row0 + nrow) of a table with sliced reads but without in-place
+    reads (the arcae shim, ``has_sliced_reads``), in row order: an array
+    (nrow, channels, polarizations) of the column's dtype, the one that a
+    getcolslice call returns if it holds at most GETCOL_MAX_BYTES (else one
+    filled by several calls). Never the whole column (see ``_read_run``).
+    Errors are raised as RuntimeError.
+    """
+    slicer = _cell_slicer(2, chan, pol)
+    shape = (int(nrow), chan.stop - chan.start, pol.stop - pol.start)
+    whole = row0 == 0 and nrow == table.nrows()
+    col_dt = column_dtype(table, col)
+    if not whole and nrow * shape[1] * shape[2] * col_dt.itemsize <= GETCOL_MAX_BYTES:
+        try:
+            values = table.getcolslice(col, slicer[0], slicer[1], [], row0, nrow)
+        except (MemoryError, RuntimeError):
+            raise
+        except Exception as exc:
+            raise RuntimeError(f"Reading column {col} failed: {exc}") from exc
+        if not isinstance(values, np.ndarray) or values.shape != shape:
+            got = values.shape if isinstance(values, np.ndarray) else type(values)
+            raise RuntimeError(
+                f"Column {col}: read cells of shape {got}, expected {shape}"
+            )
+        return values
+    values = np.empty(shape, dtype=col_dt)
+    if whole and nrow == 1:
+        _read_single_row_table(table, col, values, slicer, in_place=False)
+        return values
+    _read_cells_getcol(table, col, values[: nrow - whole], slicer, row0, nrow - whole)
+    if whole:
+        _read_cells_getcol(table, col, values[-1:], slicer, nrow - 1, 1)
+    return values
 
 
 def _read_rows_unchecked(
@@ -1180,6 +1273,8 @@ def read_rows_to_grid(
     stats: dict[str, int] | None = None,
     min_read_bytes: int = DEFAULT_MIN_READ_BYTES,
     bridge: bool = True,
+    cell_pols: int = 0,
+    reverse_channels: bool = False,
 ) -> dict[str, int]:
     """
     Read one column of the rows of ``plan`` into a dense grid, with few large
@@ -1217,8 +1312,9 @@ def read_rows_to_grid(
     storage managers keeps about one row-slab of tiles.
 
     A table without in-place reads (``has_in_place_reads``) is read the same
-    way with getcol calls (and copies), and a temporary of several pieces
-    with one ``ROW_READ_METHOD`` call of its partition rows
+    way with getcol calls (and copies), but rows of one run, whose getcol
+    arrays go straight into their cells (no temporary), and a temporary of
+    several pieces with one ``ROW_READ_METHOD`` call of its partition rows
     (``has_row_reads``; else one call per run) instead of selectrows. No gap
     is bridged there in a column without a fixed cell shape: it would save few
     calls, and arcae's read of cells of another shape fails with a TypeError
@@ -1250,8 +1346,9 @@ def read_rows_to_grid(
     stats : dict[str, int] | None, optional
         Dict to accumulate counters into: "calls", "selectrows_calls",
         "direct_rows" (read straight into the grid), "scatter_rows" (partition
-        rows read through the temporary), "gap_rows" (bridged rows read and
-        discarded), "bridge_fallbacks", "max_tmp_bytes".
+        rows scattered into the grid: from the temporary, or from the getcol
+        arrays of one run), "gap_rows" (bridged rows read and discarded),
+        "bridge_fallbacks", "max_tmp_bytes".
     min_read_bytes : int, optional
         Minimum read size (bytes of cells), see above. 0 reads every direct
         segment of the plan straight into the grid.
@@ -1261,6 +1358,21 @@ def read_rows_to_grid(
         or polarization range of a column whose other rows may hold cells of
         another shape, of which casacore reads a range beyond the cell
         without an error when the run starts with a larger cell.
+    cell_pols : int, optional
+        Polarizations of the cells, if a range of fewer of them (``pol``) is
+        to be read with all of them, and taken from them, by a table with
+        sliced reads (``has_sliced_reads``): casacore copies the values of a
+        range of fewer polarizations than its tiles hold one by one, several
+        times slower. Then no row is read straight into the grid. 0
+        (default): the range alone is read.
+    reverse_channels : bool, optional
+        Whether the grid holds the channels of the (2-D) cells in reverse
+        order: the last channel read goes to the first channel of its cell
+        (a spectral window of decreasing frequency, in increasing frequency).
+        Then no row is read straight into the grid: the direct segments of a
+        plan are read into a temporary (of at most ``max_tmp_bytes``) like
+        its other rows, and copied once more. False (default): in the order
+        of the column.
 
     Returns
     -------
@@ -1278,28 +1390,83 @@ def read_rows_to_grid(
         raise ValueError(
             f"The grid for column {col} must be C-contiguous and writeable"
         )
+    cell_shape = read_shape = grid.shape[2:]
+    if reverse_channels and len(cell_shape) != 2:
+        raise ValueError(
+            f"Reversed channels need 2-D (chan, pol) cells, the grid for "
+            f"column {col} has cells of shape {cell_shape}"
+        )
     nrows = plan.rows.size
     if nrows == 0:
         return stats
 
     col_dt = column_dtype(table, col)
-    cell_shape = grid.shape[2:]
     slicer = _cell_slicer(len(cell_shape), chan, pol)
+    keep = None  # (the polarizations kept of those read)
+    if (
+        slicer is not None
+        and pol is not None
+        and pol.stop - pol.start < cell_pols
+        and has_sliced_reads(table)
+    ):
+        keep = pol
+        slicer = _cell_slicer(len(cell_shape), chan, slice(0, cell_pols))
+        read_shape = cell_shape[:-1] + (cell_pols,)
     table_nrows = table.nrows()
     if plan.rows[-1] >= table_nrows:
         raise IndexError(
             f"Row {plan.rows[-1]} out of range for a table of {table_nrows} rows"
         )
-    cell_elems = int(np.prod(cell_shape, dtype=np.int64)) or 1
+    cell_elems = int(np.prod(read_shape, dtype=np.int64)) or 1
     rows_per_call = max(1, max_elems // cell_elems)
     row_bytes = cell_elems * col_dt.itemsize
     flat = grid.reshape((plan.ncells,) + cell_shape)
     in_place = has_in_place_reads(table)
+    row0 = int(plan.rows[0])
+    if not in_place and int(plan.rows[-1]) - row0 == nrows - 1 and table_nrows > 1:
+        # One run of a table without in-place reads (the arcae shim), whose
+        # getcol makes new arrays: their values go straight into their cells
+        # (no temporary); never the whole column (see _read_run)
+        whole = row0 == 0 and nrows == table_nrows
+        n_calls = _read_cells_getcol(
+            table,
+            col,
+            flat,
+            slicer,
+            row0,
+            nrows - whole,
+            None,
+            plan.gidx,
+            keep,
+            reverse_channels,
+        )
+        if whole:
+            n_calls += _read_cells_getcol(
+                table,
+                col,
+                flat,
+                slicer,
+                nrows - 1,
+                1,
+                None,
+                plan.gidx[-1:],
+                keep,
+                reverse_channels,
+            )
+        stats["calls"] = stats.get("calls", 0) + n_calls
+        stats["scatter_rows"] = stats.get("scatter_rows", 0) + nrows
+        return stats
 
     # Direct segments read straight into the grid (large ones, if the grid has
-    # the column dtype); the plan's other direct segments are copied from the
-    # temporary as slices if they are long enough.
-    direct_ok = grid.dtype == col_dt and grid.dtype.isnative and grid.flags.aligned
+    # the column dtype and its channels are in order); the plan's other direct
+    # segments are copied from the temporary as slices if they are long enough.
+    direct_ok = (
+        keep is None
+        and not reverse_channels
+        and grid.dtype == col_dt
+        and grid.dtype.isnative
+        and grid.flags.aligned
+    )
     min_direct = -(-int(min_read_bytes) // row_bytes)
     large = plan.direct_lengths >= max(1, min_direct)
     if not direct_ok:
@@ -1332,7 +1499,10 @@ def read_rows_to_grid(
         bridge = bridge and (in_place or not table.isvarcol(col))
         pieces = _tmp_pieces(tmp_rows_t, tmp_pos, row_bytes, tmp_rows, bridge=bridge)
         batches, tmp_n = _tmp_batches(pieces, tmp_rows)
-        tmp_full = np.empty((tmp_n,) + cell_shape, dtype=col_dt)
+        tmp_full = np.empty((tmp_n,) + read_shape, dtype=col_dt)
+        src = tmp_full if keep is None else tmp_full[..., keep]
+        if reverse_channels:  # (the copies into the grid stay in order)
+            src = src[:, ::-1]
         stats["max_tmp_bytes"] = max(stats.get("max_tmp_bytes", 0), tmp_full.nbytes)
 
     bridging = True  # off after a failed read of a piece with bridged rows
@@ -1448,12 +1618,12 @@ def read_rows_to_grid(
         ):
             start, end = max(start, pos0) - pos0, min(end, pos0 + n) - pos0
             if start > done:  # numpy assigns in index order: the last row wins
-                flat[cells[done:start]] = tmp_full[done:start]
+                assign_cells(flat, cells[done:start], src[done:start])
             g0 = int(cells[start])
-            flat[g0 : g0 + end - start] = tmp_full[start:end]
+            assign_cells(flat, slice(g0, g0 + end - start), src[start:end])
             done = end
         if done < n:
-            flat[cells[done:]] = tmp_full[done:n]
+            assign_cells(flat, cells[done:], src[done:n])
         stats["scatter_rows"] = stats.get("scatter_rows", 0) + n
 
     def read_direct(k: int) -> None:
@@ -1992,6 +2162,7 @@ def check_partition_cells(
     col: str,
     rows: np.ndarray,
     storage: ColumnStorage | None = None,
+    first_shape: str | None = None,
 ) -> CellCheck:
     """
     Check, without reading any data, whether every cell of a column can be
@@ -2023,6 +2194,9 @@ def check_partition_cells(
         MAIN rows of the partition (strictly increasing, not empty).
     storage : ColumnStorage | None, optional
         ``column_storage(table, col)``, if already known.
+    first_shape : str | None, optional
+        Shape string of the first cell of the partition (``getcolshapestring``),
+        if already known.
 
     Returns
     -------
@@ -2039,7 +2213,11 @@ def check_partition_cells(
         return CellCheck(True, "scalar column")
     rows = np.asarray(rows, dtype=np.int64)
     try:
-        expected = table.getcolshapestring(col, int(rows[0]), 1)[0]
+        expected = (
+            table.getcolshapestring(col, int(rows[0]), 1)[0]
+            if first_shape is None
+            else first_shape
+        )
     except RuntimeError as exc:
         raise ColumnNotReadableError(
             f"Column {col}: the first cell of the partition is undefined"
@@ -2129,6 +2307,168 @@ def column_row_window(
     return max(1, NOMINAL_WINDOW_BYTES // max(1, int(cell_bytes))), "nominal"
 
 
+def read_scalar_column(table: tables.table, col: str) -> np.ndarray:
+    """
+    All rows of a scalar column, in an array of its dtype (``column_dtype``):
+    ``read_row_range``, or one getcol of the whole column from a table
+    without in-place reads (the arcae shim: arcae reads it in about half the
+    time of a range of its rows). That call is safe, unlike the call over
+    the whole column that ``_read_run`` avoids: scalar cells are never
+    undefined, and arcae raises on undefined cells.
+    """
+    dtype = column_dtype(table, col)
+    if has_in_place_reads(table):
+        values = np.empty(table.nrows(), dtype=dtype)
+        read_row_range(table, col, 0, values.size, values)
+        return values
+    values = table.getcol(col)
+    if values.dtype != dtype or values.ndim != 1:
+        raise TypeError(
+            f"Column {col} read as {values.dtype} values of shape {values.shape}, "
+            f"expected a vector of {dtype}"
+        )
+    return values
+
+
+def read_scalar_columns(
+    table: tables.table, cols: Iterable[str]
+) -> dict[str, np.ndarray]:
+    """
+    All rows of the scalar columns ``cols`` of a table that reads several with
+    one call (the arcae shim's ``getscalarcols``: one arcae read instead of
+    one a column): {column: values}, for those that the table has and that
+    this read gives as ``read_scalar_column`` would. Empty for other tables
+    (python-casacore) or if the read fails: the columns are then read with
+    ``read_scalar_column``.
+    """
+    getscalarcols = getattr(table, "getscalarcols", None)
+    if getscalarcols is None:
+        return {}
+    try:
+        names = set(table.colnames())
+        read = getscalarcols([col for col in cols if col in names])
+        return {
+            col: values
+            for col, values in read.items()
+            if isinstance(values, np.ndarray)
+            and values.ndim == 1
+            and values.dtype == CASACORE_TO_NUMPY_DTYPE.get(table.coldatatype(col))
+        }
+    except Exception:
+        return {}
+
+
+# MAIN tables of at most this many rows share the scalar columns that the
+# partitions of an open read (``shared_columns``): 56 MiB for the twelve
+# of SHARED_COLUMN_NAMES (TIME and INTERVAL of 8 bytes a row, ten int
+# columns of 4)
+SHARED_COLUMNS_MAX_ROWS = 2**20
+# The scalar MAIN columns that the partitions of an open read, read together
+# at the first request where the table can (``read_scalar_columns``)
+SHARED_COLUMN_NAMES = (
+    "TIME",
+    "INTERVAL",
+    "ANTENNA1",
+    "ANTENNA2",
+    "FEED1",
+    "FEED2",
+    "FIELD_ID",
+    "DATA_DESC_ID",
+    "OBSERVATION_ID",
+    "PROCESSOR_ID",
+    "SCAN_NUMBER",
+    "STATE_ID",
+)
+
+
+class SharedMainColumns:
+    """
+    Scalar columns of a MAIN table, each read once for all its rows, for the
+    partitions that an open builds with that table: while
+    ``activate_shared_columns`` makes them active, ``MainTableRows.getcol``
+    of that table takes a copy of its rows from them. One read per column
+    (``read_scalar_column``) instead of one per partition, or one read of
+    the SHARED_COLUMN_NAMES of a table that reads them together
+    (``read_scalar_columns``, at the first request). A column that is not
+    scalar, that cannot be read into a numpy buffer (``column_dtype``) or
+    whose read fails is read per partition, as without them (a partition
+    meets its own errors).
+
+    Parameters
+    ----------
+    table : tables.table
+        The MAIN table, owned by the caller.
+    """
+
+    def __init__(self, table: tables.table):
+        self.table = table
+        self._columns: dict[str, np.ndarray | None] = {}
+        self._read_together = False
+
+    def column(self, col: str) -> np.ndarray | None:
+        """
+        All rows of a scalar column (read-only), read at the first call (with
+        the SHARED_COLUMN_NAMES that the table reads together, at the first
+        call of all), or None: to be read per partition.
+        """
+        if not self._read_together:
+            self._read_together = True
+            together = read_scalar_columns(self.table, SHARED_COLUMN_NAMES)
+            for name, values in together.items():
+                values.flags.writeable = False
+                self._columns[name] = values
+        if col not in self._columns:
+            values = None
+            try:
+                if self.table.isscalarcol(col):
+                    values = read_scalar_column(self.table, col)
+                    values.flags.writeable = False
+            except Exception:
+                values = None
+            self._columns[col] = values
+        return self._columns[col]
+
+
+_ACTIVE_SHARED_COLUMNS: contextvars.ContextVar[SharedMainColumns | None] = (
+    contextvars.ContextVar("xradio_msv2_shared_main_columns", default=None)
+)
+
+
+def shared_columns(
+    table: tables.table, n_partitions: int, partition_rows: int
+) -> SharedMainColumns | None:
+    """
+    The SharedMainColumns of a MAIN table for an open that builds
+    ``n_partitions`` partitions of ``partition_rows`` rows in all, or None
+    where reading the columns per partition costs about as much: for one
+    partition, a table of more than SHARED_COLUMNS_MAX_ROWS rows, or
+    partitions of less than half of them.
+    """
+    nrows = table.nrows()
+    if (
+        n_partitions < 2
+        or nrows > SHARED_COLUMNS_MAX_ROWS
+        or 2 * partition_rows < nrows
+    ):
+        return None
+    return SharedMainColumns(table)
+
+
+@contextlib.contextmanager
+def activate_shared_columns(
+    shared: SharedMainColumns | None,
+) -> Generator[SharedMainColumns | None, None, None]:
+    """
+    Make ``shared`` the active shared MAIN columns (of this context, see
+    ``contextvars``) in the ``with`` block. None: none are active.
+    """
+    token = _ACTIVE_SHARED_COLUMNS.set(shared)
+    try:
+        yield shared
+    finally:
+        _ACTIVE_SHARED_COLUMNS.reset(token)
+
+
 class MainTableRows:
     """
     A partition of the MSv2 MAIN table: the base table plus the partition's row
@@ -2175,6 +2515,7 @@ class MainTableRows:
         self._time_chunk_rows: TimeChunkRows | None = None
         self._time_chunk_delayed: Any = None
         self._storage_info: tuple[bool, dict] | None = None
+        self._first_cell_shapes: dict[str, str] = {}
 
     @property
     def table(self) -> tables.table:
@@ -2215,15 +2556,39 @@ class MainTableRows:
         """The cell of partition row ``rownr`` (as ``tables.table.getcell``)."""
         return self._table.getcell(col, int(self._rows[rownr]))
 
+    def first_cell_shape(self, col: str) -> str:
+        """
+        Shape string of the cell of a column of arrays in the first row of the
+        partition (``getcolshapestring``), asked of the MAIN table once per
+        column. Raises as ``getcolshapestring`` if that cell is undefined
+        (then every call asks again).
+        """
+        shape = self._first_cell_shapes.get(col)
+        if shape is None:
+            shape = self._table.getcolshapestring(col, int(self._rows[0]), 1)[0]
+            self._first_cell_shapes[col] = shape
+        return shape
+
     def getcol(self, col: str, startrow: int = 0, nrow: int = -1) -> np.ndarray:
         """
         Column values of partition rows ``startrow .. startrow + nrow - 1``
-        (all rows from ``startrow`` if ``nrow < 0``), as ``tables.table.getcol``.
+        (all rows from ``startrow`` if ``nrow < 0``), as ``tables.table.getcol``
+        (a copy of their rows of the active ``SharedMainColumns`` of the table,
+        if it has the column).
         """
         stop = None if nrow < 0 else startrow + nrow
-        return read_column_rows(
-            self._table, col, self._rows[startrow:stop], max_elems=self._max_elems
-        )
+        rows = self._rows[startrow:stop]
+        shared = _ACTIVE_SHARED_COLUMNS.get()
+        values = None
+        if shared is not None and shared.table is self._table:
+            values = shared.column(col)
+        if values is None or (rows.size and rows[-1] >= values.size):
+            # (also rows beyond those read for all, of a table that has lost
+            # rows since: read, and failed, as without shared columns)
+            return read_column_rows(self._table, col, rows, max_elems=self._max_elems)
+        if rows.size and rows[-1] - rows[0] + 1 == rows.size:  # (one run)
+            return values[rows[0] : rows[-1] + 1].copy()
+        return values[rows]
 
     def rownumbers(self) -> list[int]:
         """MAIN row numbers of the partition (as ``tables.table.rownumbers``)."""

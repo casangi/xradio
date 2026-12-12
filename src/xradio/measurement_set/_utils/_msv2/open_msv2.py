@@ -109,7 +109,10 @@ def open_msv2(
           reference or concatenated MS). The shapes of the cells of the
           POINTING array columns, which the first open in a process scans,
           are kept in memory the same way, while the POINTING table is
-          unchanged (its fingerprint).
+          unchanged (its fingerprint). With "auto" and "read", an open of an
+          MS none of whose tables changed since an open in the process with
+          the same options and selected partitions gets a copy of the tree of
+          that open (its creation_date too), without building it again.
         - on_partition_error : str. "skip" (default): a partition that cannot
           be opened is left out (logged with its traceback, and a
           RuntimeWarning); a RuntimeError is raised only if none can be
@@ -122,11 +125,19 @@ def open_msv2(
           makes; for WEIGHT_SPECTRUM (SIGMA_SPECTRUM), the WEIGHT (SIGMA)
           column is read instead.
           Some columns can only be checked by reading them (e.g. cells of
-          several shapes in a StandardStMan column): a read of their cells
-          that cannot be read then raises an MSv2ReadError that names this
-          remedy (for a weight from WEIGHT_SPECTRUM or SIGMA_SPECTRUM, every
-          read of a partition
-          with such a cell; see the API documentation).
+          several shapes in a StandardStMan column, files of a storage
+          manager that cannot be read): a read of their cells that cannot be
+          read then raises an MSv2ReadError that names this remedy (for a
+          weight from WEIGHT_SPECTRUM or SIGMA_SPECTRUM, every read of a
+          partition with such a cell; see the API documentation).
+        - memory_cache : bool. False (default): a lazy variable is read from
+          the MS every time it is computed. True: a variable loaded whole
+          (``.load()``, ``.values``, ``.compute()`` with
+          array_backend="xarray") keeps its values, shared by its copies
+          (the variables of later expressions on the tree): it is not read
+          again, nor are its selections, and the values are held in memory as
+          long as the tree or a copy of the variable. Selections of a
+          variable not loaded whole, and Dask chunks, are read as with False.
 
     Returns
     -------
@@ -136,9 +147,10 @@ def open_msv2(
     Raises
     ------
     MSv2ChangedError
-        From a lazy read, if the MS changed since it was opened (MAIN or
-        POINTING rows added or removed, rows moved to or from another
-        partition, or the time and baseline grid of a partition changed).
+        From a lazy read, if MAIN or POINTING has another number of rows than
+        when the MS was opened, or what it reads does not fit the opened
+        processing set (the reads do not otherwise look for changes of the
+        MS: open it again after writing it, see the API documentation).
         From the open, if MAIN changes while the MS is opened (another
         process writing it, which is not supported: such an open may also
         fail inside casacore, see the API documentation).

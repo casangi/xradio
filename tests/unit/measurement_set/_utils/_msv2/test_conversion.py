@@ -1263,6 +1263,34 @@ def test_create_data_variables_reads_columns_in_sorted_order(
     assert "DATA" in read_cols and "WEIGHT" in read_cols
 
 
+def test_create_data_variables_skips_a_column_of_other_sizes(
+    ms_main_layouts, tmp_path, monkeypatch
+):
+    """A column whose values do not have the sizes of the main xds is left out
+    as one that fails to read (the data variables are added after the reads,
+    in one merge), and the others are kept."""
+    from xradio.measurement_set._utils._msv2.partition_queries import (
+        create_partitions,
+    )
+
+    read = conversion.read_col_conversion_numpy
+
+    def one_more_channel(main_rows, col, *args, **kwargs):
+        data = read(main_rows, col, *args, **kwargs)
+        if col == "CORRECTED_DATA":
+            data = np.concatenate([data, data[:, :, :1]], axis=2)
+        return data
+
+    monkeypatch.setattr(conversion, "read_col_conversion_numpy", one_more_channel)
+    msname = ms_main_layouts["dense"]
+    partition = create_partitions(msname, [])[0]
+    xdt = _convert_partition(
+        monkeypatch, msname, str(tmp_path / "r"), partition, stream=False
+    )
+    assert "VISIBILITY_CORRECTED" not in xdt.dataset
+    assert {"VISIBILITY", "FLAG", "UVW"} <= set(xdt.dataset.data_vars)
+
+
 @pytest.mark.parametrize("parallel_mode", ["none", "time"])
 def test_create_data_variables_releases_the_row_plans(
     ms_main_layouts, parallel_mode, tmp_path, monkeypatch
@@ -2406,6 +2434,43 @@ def _assert_closed(main_rows) -> None:
             main_rows.table.nrows()
 
 
+def test_antenna_ids_to_names_of_baselines():
+    """
+    The antenna ids of the baselines of an interferometer's main xds become the
+    names of those antennas in ant_xds (in any order of its antenna_id), as a
+    selection by antenna_id gives them; an id not in ant_xds raises KeyError.
+    """
+
+    def main_xds(ant1, ant2):
+        return xr.Dataset(
+            coords={
+                "baseline_id": np.arange(len(ant1)),
+                "baseline_antenna1_id": ("baseline_id", np.array(ant1, np.int32)),
+                "baseline_antenna2_id": ("baseline_id", np.array(ant2, np.int32)),
+            }
+        )
+
+    ant_xds = xr.Dataset(
+        coords={
+            "antenna_name": np.array(["C_3", "A_1", "BB_2"]),
+            "antenna_id": ("antenna_name", np.array([7, 2, 5], np.int32)),
+        }
+    )
+    selected = ant_xds.set_xindex("antenna_id")["antenna_name"]
+    ant1, ant2 = [2, 2, 5, 7], [5, 7, 7, 7]
+    xds = conversion.antenna_ids_to_names(main_xds(ant1, ant2), ant_xds, False, False)
+    for name, ids in (
+        ("baseline_antenna1_name", ant1),
+        ("baseline_antenna2_name", ant2),
+    ):
+        expected = selected.sel(antenna_id=np.array(ids, np.int32)).data
+        assert xds[name].values.dtype == expected.dtype
+        assert np.array_equal(xds[name].values, expected)
+    assert list(xds["baseline_antenna1_name"].values) == ["A_1", "A_1", "BB_2", "C_3"]
+    with pytest.raises(KeyError):
+        conversion.antenna_ids_to_names(main_xds([2], [9]), ant_xds, False, False)
+
+
 def test_build_partition_none_for_0_rows(ms_main_layouts):
     """A partition without MAIN rows yields None (the writer then writes
     nothing)."""
@@ -2465,6 +2530,250 @@ def test_build_partition_placeholders_and_index(ms_main_layouts, layout):
             assert built.main_rows.nrows() == int(runs[0].lengths.sum())
             assert built.reverse_frequency is False
         _assert_closed(built.main_rows)
+
+
+def test_build_partition_main_coordinates(ms_main_layouts):
+    """
+    The coordinates of the main xds, in order, a default (pandas) index for
+    each dimension coordinate, and their attributes, which are their own:
+    not those of another build of the partition.
+    """
+    from xradio.measurement_set._utils._msv2.partition_queries import (
+        create_partitions_with_main_rows,
+    )
+
+    msname = ms_main_layouts["dense"]
+    partitions, runs = create_partitions_with_main_rows(msname, [])
+    xdss = []
+    for _ in range(2):
+        with conversion.build_partition(
+            msname, partitions[0], main_row_runs=runs[0], defer_main_columns=True
+        ) as built:
+            xdss.append(built.ms_xdt.to_dataset(inherit=False))
+    xds, other = xdss
+    assert list(xds.coords) == [
+        "time",
+        "baseline_antenna1_name",
+        "baseline_antenna2_name",
+        "baseline_id",
+        "scan_name",
+        "uvw_label",
+        "frequency",
+        "polarization",
+        "field_name",
+    ]
+    assert [(name, type(index)) for name, index in xds.xindexes.items()] == [
+        (name, xr.indexes.PandasIndex)
+        for name in ("time", "baseline_id", "uvw_label", "frequency", "polarization")
+    ]
+    assert list(xds["time"].attrs) == [
+        "type",
+        "units",
+        "scale",
+        "format",
+        "integration_time",
+    ]
+    assert list(xds["frequency"].attrs) == [
+        "type",
+        "units",
+        "observer",
+        "spectral_window_name",
+        "spectral_window_intents",
+        "reference_frequency",
+        "channel_width",
+    ]
+    assert list(xds["scan_name"].attrs) == ["scan_intents"]
+    for name in xds.coords:
+        attrs, other_attrs = xds.variables[name].attrs, other.variables[name].attrs
+        assert attrs == other_attrs and attrs is not other_attrs
+        for key, value in attrs.items():
+            assert not isinstance(value, dict) or value is not other_attrs[key]
+
+
+def test_build_partition_reads_time_and_observation_id_once(
+    ms_main_layouts, monkeypatch
+):
+    """
+    The TIME of the partition rows is read once, for the row split and the
+    time range given to the sub-dataset builders (find_min_max_times: the
+    first and last unique times, less and plus their tolerance), and so is
+    their OBSERVATION_ID (for the info dicts too).
+    """
+    from xradio.measurement_set._utils._msv2._tables.read_main_table import (
+        utimes_tol_from_times,
+    )
+    from xradio.measurement_set._utils._msv2._tables.read_rows import MainTableRows
+    from xradio.measurement_set._utils._msv2.partition_queries import (
+        create_partitions_with_main_rows,
+    )
+
+    read_cols, ranges = [], []
+    getcol = MainTableRows.getcol
+
+    def spy_getcol(self, col, *args, **kwargs):
+        read_cols.append(col)
+        return getcol(self, col, *args, **kwargs)
+
+    phase_cal = conversion.create_phase_calibration_xds
+
+    def spy_phase_cal(in_file, spw_id, ant_xds, time_min_max, *args, **kwargs):
+        ranges.append(time_min_max)
+        return phase_cal(in_file, spw_id, ant_xds, time_min_max, *args, **kwargs)
+
+    monkeypatch.setattr(MainTableRows, "getcol", spy_getcol)
+    monkeypatch.setattr(conversion, "create_phase_calibration_xds", spy_phase_cal)
+    msname = ms_main_layouts["dense"]
+    partitions, runs = create_partitions_with_main_rows(msname, [])
+    with conversion.build_partition(
+        msname, partitions[0], main_row_runs=runs[0], defer_main_columns=True
+    ) as built:
+        assert read_cols.count("TIME") == 1
+        assert read_cols.count("OBSERVATION_ID") == 1
+        utimes, tol = utimes_tol_from_times(getcol(built.main_rows, "TIME"))
+    assert ranges == [(utimes[0] - tol, utimes[-1] + tol)]
+
+
+def test_build_partition_keeps_the_key_columns_it_reads(ms_main_layouts):
+    """
+    With ``main_columns``, the key columns of the partition rows that the
+    build reads (OBSERVATION_ID, SCAN_NUMBER, FIELD_ID) are kept in it, as
+    read (for the check of the partition, verify_partition_rows).
+    """
+    from xradio.measurement_set._utils._msv2.partition_queries import (
+        create_partitions_with_main_rows,
+    )
+
+    msname = ms_main_layouts["dense"]
+    partitions, runs = create_partitions_with_main_rows(msname, [])
+    main_columns = {}
+    with conversion.build_partition(
+        msname,
+        partitions[0],
+        main_row_runs=runs[0],
+        defer_main_columns=True,
+        main_columns=main_columns,
+    ) as built:
+        assert list(main_columns) == ["OBSERVATION_ID", "SCAN_NUMBER", "FIELD_ID"]
+        for name, values in main_columns.items():
+            assert np.array_equal(values, built.main_rows.getcol(name))
+
+
+@pytest.mark.parametrize("weather_of_antennas", [False, True])
+def test_build_partition_builds_the_antenna_and_weather_xds_once(
+    ms_minimal_required, weather_of_antennas, tmp_path, monkeypatch
+):
+    """
+    With a sub-table cache shared by the partitions, those of the same
+    antennas, feeds, spectral window and polarizations build their antenna_xds
+    and weather_xds once and take copies: identical to the ones each builds with
+    a cache of its own, sharing the station positions as these do (WEATHER
+    rows of the antennas), and no other value.
+    """
+    from xradio._utils._casacore.backend import tables
+    from xradio.measurement_set._utils._msv2._tables.subtable_cache import (
+        SubtableCache,
+    )
+    from xradio.measurement_set._utils._msv2.partition_queries import (
+        create_partitions,
+    )
+
+    msname = ms_minimal_required.fname
+    if weather_of_antennas:
+        # (not of ASDM stations: the weather_xds takes the positions of the
+        # stations from the antenna_xds)
+        msname = shutil.copytree(msname, str(tmp_path / "weather_of_antennas.ms"))
+        with tables.table(
+            os.path.join(msname, "WEATHER"), readonly=False, ack=False
+        ) as weather_tb:
+            weather_tb.removecols(["NS_WX_STATION_ID", "NS_WX_STATION_POSITION"])
+            weather_tb.putcol("ANTENNA_ID", np.arange(weather_tb.nrows()))
+    # (DDIs 2 and 3 have no PHASE_CAL rows: their partitions fail to build)
+    partitions = [
+        partition
+        for partition in create_partitions(msname, ["FIELD_ID"])
+        if partition["DATA_DESC_ID"][0] < 2
+    ]
+    calls = []
+    create_antenna_xds = conversion.create_antenna_xds
+
+    def spy(*args):
+        calls.append(repr([np.asarray(arg).tolist() for arg in args]))
+        return create_antenna_xds(*args)
+
+    monkeypatch.setattr(conversion, "create_antenna_xds", spy)
+
+    def build_all(subtable_cache):
+        calls.clear()
+        built_xdss = []
+        for partition in partitions:
+            with conversion.build_partition(
+                msname,
+                partition,
+                subtable_cache=subtable_cache,
+                defer_main_columns=True,
+            ) as built:
+                built_xdss.append(
+                    (built.datasets["/antenna_xds"], built.datasets["/weather_xds"])
+                )
+        return built_xdss
+
+    own = build_all(None)
+    distinct = set(calls)
+    assert len(distinct) < len(calls) == len(partitions)
+    shared = build_all(SubtableCache(n_partitions=len(partitions)))
+    assert len(calls) == len(distinct)
+
+    def positions_shared(ant_xds, weather_xds):
+        return np.shares_memory(
+            ant_xds.ANTENNA_POSITION.values, weather_xds.STATION_POSITION.values
+        )
+
+    arrays = []
+    for own_xdss, shared_xdss in zip(own, shared, strict=True):
+        for own_xds, shared_xds in zip(own_xdss, shared_xdss, strict=True):
+            xr.testing.assert_identical(shared_xds, own_xds)
+        assert positions_shared(*own_xdss) == weather_of_antennas
+        assert positions_shared(*shared_xdss) == weather_of_antennas
+        arrays.append(
+            [
+                var.values
+                for xds in shared_xdss
+                for name, var in xds.variables.items()
+                if name not in xds.xindexes
+            ]
+        )
+    for idx, partition_arrays in enumerate(arrays):
+        for other_arrays in arrays[idx + 1 :]:
+            assert not any(
+                np.shares_memory(a, b) for a in partition_arrays for b in other_arrays
+            )
+
+
+def test_build_partition_reads_the_main_attributes_from_its_main_table(
+    ms_minimal_required, monkeypatch
+):
+    """The attributes of MAIN are read from the MAIN table of the build, not
+    from MAIN opened again by name."""
+    from xradio.measurement_set._utils._msv2._tables import read as read_module
+    from xradio.measurement_set._utils._msv2.partition_queries import (
+        create_partitions,
+    )
+
+    msname = ms_minimal_required.fname
+    read_by_name = []
+    extract_table_attributes = read_module._extract_table_attributes
+
+    def spy(infile):
+        read_by_name.append(os.path.realpath(infile))
+        return extract_table_attributes(infile)
+
+    monkeypatch.setattr(read_module, "_extract_table_attributes", spy)
+    partition = create_partitions(msname, ["FIELD_ID"])[0]
+    with conversion.build_partition(
+        msname, partition, defer_main_columns=True
+    ) as built:
+        assert built.datasets
+    assert os.path.realpath(msname) not in read_by_name
 
 
 def _calc_indx_full_scan(tb_tool):
@@ -2639,6 +2948,35 @@ def test_build_partition_tree_is_what_the_writer_writes(
             built.ms_xdt.dataset = xds
         built.ms_xdt.to_zarr(store=built_store, mode="w", zarr_format=ZARR_FORMAT)
     assert_stores_identical(written, built_store)
+
+
+def test_build_partition_makes_its_tree_when_used(ms_main_layouts, monkeypatch):
+    """
+    The tree of a build (``ms_xdt``) is made from its datasets when first
+    used, once.
+    """
+    from xradio.measurement_set._utils._msv2.partition_queries import (
+        create_partitions_with_main_rows,
+    )
+
+    made = []
+    make = conversion.datatree_from_datasets
+
+    def spy(datasets, *args, **kwargs):
+        made.append(list(datasets))
+        return make(datasets, *args, **kwargs)
+
+    monkeypatch.setattr(conversion, "datatree_from_datasets", spy)
+    msname = ms_main_layouts["dense"]
+    partitions, runs = create_partitions_with_main_rows(msname, [])
+    with conversion.build_partition(
+        msname, partitions[0], main_row_runs=runs[0], defer_main_columns=True
+    ) as built:
+        assert made == []
+        tree = built.ms_xdt
+        assert built.ms_xdt is tree
+        assert made == [list(built.datasets)]
+        assert tree.identical(xr.DataTree.from_dict(built.datasets))
 
 
 def test_build_partition_exceptions_propagate(ms_main_layouts, monkeypatch):

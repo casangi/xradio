@@ -357,6 +357,7 @@ class MSv2BackendEntrypoint(BackendEntrypoint):
         partition_cache=None,
         on_partition_error="skip",
         skip_columns=None,
+        memory_cache=False,
     ):
         path = self._require_ms(filename_or_obj)
         return _msv2_driver()(
@@ -374,6 +375,7 @@ class MSv2BackendEntrypoint(BackendEntrypoint):
             partition_cache=partition_cache,
             on_partition_error=on_partition_error,
             skip_columns=skip_columns,
+            memory_cache=memory_cache,
         )
 
     def open_groups_as_dict(self, filename_or_obj, **kwargs):

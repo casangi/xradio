@@ -44,6 +44,8 @@ import pyarrow as pa
 import pyarrow.compute as pc
 from arcae.lib import arrow_tables as _at
 
+from xradio._utils.indices import INDICES as _INDICES
+
 # ---------------------------------------------------------------------------
 # type maps
 # ---------------------------------------------------------------------------
@@ -122,6 +124,12 @@ def _normalize_lockoptions(lockoptions):
     return lockoptions
 
 
+def _lock_option(lockoptions):
+    """The locking option of ``lockoptions`` (a name, or a dict with "option")."""
+    lockoptions = _normalize_lockoptions(lockoptions)
+    return lockoptions.get("option") if isinstance(lockoptions, dict) else lockoptions
+
+
 def _cell_index(blc, trc, inc=None):
     """The arcae index of the slice blc..trc of cells (C-order, inclusive trc,
     steps ``inc``). As in python-casacore, a negative blc is the start of its
@@ -147,6 +155,22 @@ _KEYWORD_HELPER_COLUMN = "_XRADIO_KEYWORD_HELPER_"
 
 # arcae's error for defined cells whose shape has a zero dimension
 _ZERO_SIZE_ERROR = "list_size needs to be a strict positive integer"
+
+# The entries of a table description (tabledesc) that are not columns
+_TABLEDESC_ENTRIES = frozenset(
+    {"_define_hypercolumn_", "_keywords_", "_private_keywords_"}
+)
+
+# The bytes that the first value of every cell of a read into an array
+# (_getcol_into) is set to (its first 8 bytes, of a larger value): arcae
+# leaves them in the cells it skips (the undefined ones). casacore writes 0
+# or 1 for a boolean; the cells of other types that hold them are read again.
+_UNREAD = 0xA5
+
+# Locking options of a read-only table that never synchronizes with the
+# table's writers: user locking without read locks (the shim never locks) and
+# no locking. Its number of rows stays that of its open.
+_UNSYNCED_LOCK_OPTIONS = ("usernoread", "nolock")
 
 
 class table:
@@ -174,6 +198,9 @@ class table:
         ``IsolatedTableProxy`` pool. Setting ``ninstances > 1`` enables
         concurrent multi-threaded reads (e.g., via ``ThreadPoolExecutor``)
         without lock contention. Only supported when ``readonly=True``.
+    cache_size : int, optional
+        Bound (MiB) of the tile cache of every instance and storage manager
+        (arcae's ``cache_size``; None: arcae's default, 128 MiB; 0: unbounded).
     """
 
     def __init__(
@@ -188,15 +215,27 @@ class table:
         _arcae_table=None,
         _name=None,
         ninstances=1,
+        cache_size=None,
     ):
         self._closed = False
         # column descriptions of a read-only table (they cannot change)
         self._coldescs = None
+        # whether _coldescs holds every column of the table description
+        self._all_coldescs = False
+        # number of rows, table description, column names and data manager
+        # info of an unsynchronized read-only table (or a read-only selection:
+        # its rows are fixed), once read
+        self._nrows = None
+        self._desc = None
+        self._colnames = None
+        self._dminfo = None
+        self._unsynced = False
         if _arcae_table is not None:
             self._t = _arcae_table
             self._name = _name or ""
             if not self._t.iswritable():  # e.g. a selection of a read-only table
                 self._coldescs = {}
+                self._unsynced = True
             return
         tablename = _resolve_subtable_path(os.path.expanduser(str(tablename)))
         self._name = tablename
@@ -211,12 +250,14 @@ class table:
                     ninstances=ninstances,
                     readonly=readonly,
                     lockoptions=_normalize_lockoptions(lockoptions),
+                    cache_size=cache_size,
                 )
             except Exception as exc:
                 # python-casacore raises RuntimeError for unopenable tables
                 raise RuntimeError(str(exc)) from exc
             if readonly:
                 self._coldescs = {}
+                self._unsynced = _lock_option(lockoptions) in _UNSYNCED_LOCK_OPTIONS
 
     # -- lifecycle ----------------------------------------------------------
 
@@ -250,6 +291,9 @@ class table:
             return self._name
 
     def iswritable(self):
+        # (an open read-only table stays read-only: the shim never reopens one)
+        if self._coldescs is not None and not self._closed:
+            return False
         return bool(self._t.iswritable())
 
     # -- taql helpers -------------------------------------------------------
@@ -264,12 +308,23 @@ class table:
     # -- structure ----------------------------------------------------------
 
     def nrows(self):
-        return self._t.nrow()
+        # (asked once of an open unsynchronized read-only table: every arcae
+        # call waits for a free instance of its pool, behind the reads under way)
+        if self._nrows is not None and not self._closed:
+            return self._nrows
+        nrows = self._t.nrow()
+        if self._unsynced:
+            self._nrows = nrows
+        return nrows
 
     def ncols(self):
         return self._t.ncolumns()
 
     def colnames(self):
+        if self._unsynced and not self._closed:
+            if self._colnames is None:
+                self._colnames = self._t.columns()
+            return list(self._colnames)
         return self._t.columns()
 
     def getcoldesc(self, columnname):
@@ -281,15 +336,41 @@ class table:
         """The column description, not to be modified (remembered if read-only)."""
         if self._coldescs is None:
             return self._t.getcoldesc(columnname)
+        if columnname not in self._coldescs and not self._all_coldescs:
+            # (every column's description with one arcae call)
+            self._table_desc()
         if columnname not in self._coldescs:
             self._coldescs[columnname] = self._t.getcoldesc(columnname)
         return self._coldescs[columnname]
 
+    def _table_desc(self):
+        """The table description, not to be modified (remembered if the table
+        is unsynchronized and read-only). Its column entries are those of
+        getcoldesc: they fill the column descriptions of a read-only table."""
+        if self._desc is not None and not self._closed:
+            return self._desc
+        desc = self._t.tabledesc()
+        if self._coldescs is not None and not self._all_coldescs:
+            for name, coldesc in desc.items():
+                if name not in _TABLEDESC_ENTRIES and name not in self._coldescs:
+                    self._coldescs[name] = coldesc
+            self._all_coldescs = True
+        if self._unsynced:
+            self._desc = desc
+        return desc
+
     def getdesc(self, actual=True):
+        if self._unsynced and not self._closed:
+            return copy.deepcopy(self._table_desc())
         return self._t.tabledesc()
 
     def getdminfo(self, columnname=None):
-        dminfo = self._t.getdminfo()
+        if self._unsynced and not self._closed:
+            if self._dminfo is None:
+                self._dminfo = self._t.getdminfo()
+            dminfo = copy.deepcopy(self._dminfo)
+        else:
+            dminfo = self._t.getdminfo()
         if columnname is None:
             return dminfo
         for group in dminfo.values():
@@ -382,6 +463,8 @@ class table:
     # -- keywords -----------------------------------------------------------
 
     def _keywords(self):
+        if self._unsynced and not self._closed:
+            return self._table_desc().get("_keywords_", {})
         return self._t.tabledesc().get("_keywords_", {})
 
     def getkeywords(self):
@@ -524,7 +607,8 @@ class table:
         dtype = self._col_dtype(columnname)
         if dtype is not None and data.dtype != dtype:
             if dtype == np.dtype(bool):
-                data = data.astype(bool)
+                # (arcae's uint8 of C++ bools: 0 or 1, no copy needed)
+                data = data.view(bool) if data.dtype == np.uint8 else data.astype(bool)
             elif np.can_cast(data.dtype, dtype, casting="same_kind"):
                 data = data.astype(dtype)
         elif data.dtype == object:
@@ -556,10 +640,66 @@ class table:
                 return np.concatenate(
                     [self._t.getcol(columnname, index=([r],) + cells) for r in rows]
                 )
-            return self._t.getcol(columnname, index=index)
+            data = self._getcol_into(columnname, index)
+            if data is None:
+                data = self._t.getcol(columnname, index=index)
+            return data
         except pa.ArrowInvalid as exc:
             # python-casacore raises RuntimeError, e.g. for an undefined cell
             raise RuntimeError(str(exc)) from exc
+
+    def _getcol_into(self, columnname, index):
+        """
+        The cells ``index`` (rows, then a slice of every axis of the cells,
+        with its start and stop) read into a new array of the column's dtype,
+        as ``_getcol`` reads them: arcae does not convert them from arrow
+        then (for which it reads the column description again, waiting for a
+        free instance). The slices are read as index arrays (views of
+        _INDICES, if they end within it). arcae skips undefined cells there:
+        None if a cell still starts with _UNREAD, or arcae raises an
+        ArrowException (``_getcol`` then reads the cells again, and raises as
+        it would have). None if the cells cannot be read so.
+        """
+        dtype = self._col_dtype(columnname)
+        rows, cells = (index[0], index[1:]) if index else (None, ())
+        if (
+            dtype is None
+            or not cells
+            or len(cells) != self._coldesc(columnname).get("ndim")
+            or not all(
+                isinstance(c, slice)
+                and None not in (c.start, c.stop)
+                and c.step in (None, 1)
+                for c in cells
+            )
+        ):
+            return None
+        if isinstance(rows, slice):
+            if None in (rows.start, rows.stop) or rows.step not in (None, 1):
+                return None
+            nrows = rows.stop - rows.start
+        elif np.ndim(rows) == 1:
+            nrows = len(rows)
+        else:
+            return None
+        shape = [nrows] + [c.stop - c.start for c in cells]
+        if min(shape) <= 0:
+            return None
+        cells = tuple(
+            _INDICES[c.start : c.stop] if c.stop <= _INDICES.size else c for c in cells
+        )
+        data = np.empty(shape, dtype=dtype)
+        # (the first value of every cell, or its first 8 bytes, as one unsigned
+        # integer: three numpy calls, each releasing the GIL for over 500 cells)
+        size = min(dtype.itemsize, 8)
+        first = data.reshape(nrows, -1).view(np.uint8)[:, :size].view(f"u{size}")
+        unread = int.from_bytes(bytes([_UNREAD]) * size, "little")
+        first[...] = unread
+        try:
+            self._t.getcol(columnname, index=(rows,) + cells, result=data)
+        except pa.ArrowException:
+            return None
+        return None if (first == unread).any() else data
 
     def _empty_cells(self, columnname, startrow, nrow):
         """The ``nrow`` cells from ``startrow`` if all are defined with one
@@ -595,6 +735,34 @@ class table:
         if blc is not None:
             index += _cell_index(blc, trc)
         return self._convert_read(self._getcol(columnname, index), columnname)
+
+    def getscalarcols(self, columnnames):
+        """All rows of the scalar columns ``columnnames`` of numeric or bool
+        values, with one arcae read: {column: values}, the values of getcol
+        (read-only where they are views of arcae's buffers). A column that
+        this read does not give so (of other values, with null cells or left
+        out by arcae) is not in it: to be read with getcol. (python-casacore
+        reads each column with a call of its own.)"""
+        columns = [
+            col
+            for col in columnnames
+            if self.isscalarcol(col)
+            and (dtype := self._col_dtype(col)) is not None
+            and dtype.kind in "biuf"
+        ]
+        if not columns:
+            return {}
+        try:
+            arrow_table = self._t.to_arrow(columns=columns)
+        except pa.ArrowInvalid as exc:
+            raise RuntimeError(str(exc)) from exc
+        values = {}
+        for col in columns:
+            if col in arrow_table.column_names:
+                arrow = arrow_table.column(col)
+                if not arrow.null_count:
+                    values[col] = self._convert_read(arrow.to_numpy(), col)
+        return values
 
     def getcolnp(self, columnname, nparray, startrow=0, nrow=-1, rowincr=1):
         data = self.getcol(columnname, startrow, nrow, rowincr)

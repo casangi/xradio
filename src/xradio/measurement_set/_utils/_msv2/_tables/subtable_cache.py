@@ -15,6 +15,9 @@ selection. With a cache active (see ``activate_subtable_cache``):
   same arguments are memoized (bounded LRU; every caller gets its own deep copy).
 - ``load_generic_table`` reads the columns of the other sub-tables with
   vectorized, bounded reads instead of one ``row()`` dict per table row.
+- ``load_generic_table`` reads a small sub-table (``SUBTABLE_SELECT_MAX_*``)
+  whole once and selects the rows of every partition (``rows`` and
+  ``select`` without a TaQL where) in memory (``read_subtable_rows``).
 
 The output is identical to the uncached reads. The MS must not change during a
 conversion.
@@ -22,7 +25,8 @@ conversion.
 Backends: the cache is used with python-casacore and with the arcae shim
 (``subtable_cache_supported``). Its loaders reproduce the values and dtypes of
 python-casacore's ``tables.row()`` / ``getcol()`` with bounded column reads (in
-place with python-casacore, getcol calls with the arcae shim).
+place with python-casacore, getcol calls with the arcae shim; one getcol per
+column of a sub-table read whole).
 
 Whole-table values (POINTING, sorted columns) only pay off when several
 partitions use them: a cache that only one partition of this process is known
@@ -30,7 +34,7 @@ to use (``SubtableCache(n_partitions=1)``, the cache of a direct
 ``convert_and_write_partition`` call, a copy unpickled in a worker process)
 builds them at the second request of the same value only; the first request
 reads per partition, as without cache. Their total size is bounded
-(``VALUES_MAX_TOTAL_BYTES``).
+(``VALUES_MAX_TOTAL_BYTES``). The sub-tables read whole are such values too.
 
 Sharing: the cache never holds an open casacore table (tables are opened, read
 and closed inside the builders), so it is safe to share between the threads of
@@ -56,15 +60,16 @@ from typing import Any
 import xarray as xr
 
 # Sub-tables whose load_generic_table results are memoized: partitions typically
-# load them with identical arguments (same antennas, spectral window, ...).
-# POINTING (own cache), FIELD, PHASE_CAL and EPHEM* (selections that depend on
-# each partition's fields or time range) are not memoized.
+# load them with identical arguments (same antennas, fields, spectral window,
+# ...). POINTING (own cache), PHASE_CAL and EPHEM* (selections that depend on
+# each partition's time range) are not memoized.
 MEMOIZED_TABLES = frozenset(
     {
         "ANTENNA",
         "DATA_DESCRIPTION",
         "DOPPLER",
         "FEED",
+        "FIELD",
         "GAIN_CURVE",
         "OBSERVATION",
         "PHASED_ARRAY",
@@ -83,8 +88,9 @@ MEMO_MAX_ENTRIES = 64
 MEMO_MAX_TOTAL_BYTES = 128 * 1024 * 1024
 MEMO_MAX_DATASET_BYTES = 16 * 1024 * 1024
 # Total size of the values built with get_or_build (POINTING columns, sorted
-# columns). A value that does not fit is used by the caller that built it and
-# then marked as not cached (the next callers read per partition).
+# columns, sub-tables read whole). A value that does not fit is used by the
+# caller that built it and then marked as not cached (the next callers read per
+# partition).
 VALUES_MAX_TOTAL_BYTES = 768 * 1024 * 1024
 # Unpickled caches (worker processes): idle states (no copy alive) are kept this
 # long, at most this many of them.

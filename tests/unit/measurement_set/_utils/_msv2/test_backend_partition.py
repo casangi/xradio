@@ -4,11 +4,14 @@ import hashlib
 import json
 import os
 import shutil
+import uuid
 
+import dask
 import numpy as np
 import pytest
 import xarray as xr
 
+from xradio._utils._casacore.backend import BACKEND
 from xradio._utils.zarr.config import ZARR_FORMAT
 from xradio.measurement_set._utils._msv2 import (
     backend_arrays,
@@ -39,18 +42,14 @@ MAIN_DATA_VARIABLES = {
 }
 
 
-def _driver_options(msname, scheme=()) -> dict:
+def _driver_options() -> dict:
     """The options of open_partition that the driver (backend_open) passes
-    besides the build's: the MS's keys_token before the partitions are
-    computed, and the scheme."""
-    return {
-        "keys_token": backend_arrays.keys_token(os.path.abspath(msname)),
-        "partition_scheme": tuple(scheme),
-    }
+    besides the build's: the open token of the tree."""
+    return {"open_token": uuid.uuid4().hex}
 
 
 def _open(msname, scheme=(), idx=0, **kw):
-    options = _driver_options(msname, scheme)
+    options = _driver_options()
     partitions, runs = create_partitions_with_main_rows(msname, list(scheme))
     return open_partition(
         os.path.abspath(msname),
@@ -142,7 +141,7 @@ def test_node_writes_the_converters_msv4(backend_ms, case, tmp_path):
     """
     variant, scheme, idx, kw = WRITE_CASES[case]
     msname = backend_ms(variant)
-    options = _driver_options(msname, scheme)
+    options = _driver_options()
     partitions, runs = create_partitions_with_main_rows(msname, scheme)
     node = open_partition(
         os.path.abspath(msname),
@@ -202,6 +201,25 @@ def test_every_main_data_variable_is_lazy_and_nothing_is_read(backend_ms, monkey
     assert reads == ["DATA"]
 
 
+def test_open_makes_no_tree_of_the_build(backend_ms, monkeypatch):
+    """
+    The node of a partition is made from the datasets of its build: the tree
+    of the build (BuiltPartition.ms_xdt, which the converter writes) is not
+    made.
+    """
+    made = []
+    make = conversion.datatree_from_datasets
+
+    def spy(datasets, *args, **kwargs):
+        made.append(list(datasets))
+        return make(datasets, *args, **kwargs)
+
+    monkeypatch.setattr(conversion, "datatree_from_datasets", spy)
+    node = _open(backend_ms("rich"), idx=5)
+    assert made == []
+    assert "antenna_xds" in node.children
+
+
 # The python-casacore table methods that read values
 VALUE_READ_METHODS = (
     "getcell",
@@ -214,12 +232,11 @@ VALUE_READ_METHODS = (
 )
 
 
-def test_open_reads_the_first_cell_of_each_column(backend_ms, monkeypatch):
+def test_open_reads_no_value_of_the_data_columns(backend_ms, monkeypatch):
     """
-    Of the MAIN columns of the main data variables, opening an MS reads one
-    cell per partition, that of the partition's first row (the converter's
-    build takes the dtype from it: _partition_cell_shape_and_dtype), with
-    getcell, and no other value (api.rst, "What is read when").
+    Opening an MS reads no value of the MAIN columns of the main data
+    variables: their dtypes are those of the column descriptions
+    (_partition_cell_shape_and_dtype; api.rst, "What is read when").
     """
     from _xradio_xarray_backends import MSv2BackendEntrypoint
     from xradio._utils._casacore.backend import tables
@@ -256,15 +273,7 @@ def test_open_reads_the_first_cell_of_each_column(backend_ms, monkeypatch):
     _, runs = create_partitions_with_main_rows(msname, [])
     n_partitions = len(runs.bounds) - 1
     assert len(tree.children) == n_partitions
-    first_rows = sorted(int(runs.starts[runs.bounds[i]]) for i in range(n_partitions))
-    assert {method for method, _, _ in opened} == {"getcell"}
-    rows = {}
-    for _, col, (row,) in opened:
-        rows.setdefault(col, []).append(int(row))
-    # (WEIGHT_SPECTRUM is read, so WEIGHT is not)
-    assert set(rows) == columns - {"WEIGHT"}
-    for col, found in rows.items():
-        assert sorted(found) == first_rows, col
+    assert opened == []
 
 
 def test_placeholders_left_are_an_error():
@@ -375,6 +384,40 @@ def test_weight_fallback_is_lazy(backend_ms):
     assert np.all(xds.WEIGHT.isel(time=slice(0, 2)).values == 1)
 
 
+# (partitions with the decreasing channels of SPW 1; variables constant along
+# frequency: repeated from the WEIGHT column, or WEIGHT=1)
+@pytest.mark.parametrize(
+    "variant, idx, constant",
+    [
+        ("rich", 5, {"WEIGHT"}),
+        ("single_dish_corrected", 2, {"WEIGHT", "WEIGHT_CORRECTED"}),
+        ("narrow_tiles", 3, {"WEIGHT"}),
+        ("no_weight", 2, {"WEIGHT"}),
+    ],
+)
+def test_decreasing_frequencies_are_read_increasing(backend_ms, variant, idx, constant):
+    """
+    The data variables of a partition of a decreasing SPW read its channels
+    into increasing frequency (``reverse_channels``, no lazy reversal on
+    top), those constant along frequency as they are: their values, whole
+    and in dask chunks of channels, are C-contiguous, not reversed views.
+    """
+    xds = _open(backend_ms(variant), idx=idx).to_dataset(inherit=False)
+    assert (np.diff(xds.frequency.values) > 0).all()
+    for name in xds.data_vars:
+        data = xds.variables[name]._data
+        assert data.key.tuple == (slice(None),) * data.ndim, name
+        along = "frequency" in xds[name].dims
+        reverse = getattr(data.array, "reverse_channels", False)
+        assert reverse == (along and name not in constant), name
+        chunked = xds[name].variable.chunk({"frequency": 5} if along else {})
+        with dask.config.set(scheduler="threads"):
+            blocks = dask.compute(*chunked.data.to_delayed().ravel())
+        for values in (xds[name].values, *blocks):
+            assert values.flags.c_contiguous, name
+            assert min(values.strides, default=0) >= 0, name
+
+
 def test_partition_without_rows(backend_ms):
     """ANTENNA1 partitions of an interferometer MS hold autocorrelations
     only: none here, so every partition opens as None."""
@@ -387,13 +430,17 @@ def test_partition_without_rows(backend_ms):
 
 @pytest.mark.skipif(not os.path.isdir("/proc/self/fd"), reason="needs /proc")
 def test_no_table_left_open(backend_ms, tmp_path, monkeypatch):
-    """No file of the MS is open after a partition opened, after a lazy read,
-    and after a failed open."""
+    """No file of the MS is open after a partition opened, after a lazy read
+    (with arcae, only the files of MAIN, kept open until closed), and after a
+    failed open."""
     msname = str(tmp_path / "copy.ms")
     shutil.copytree(backend_ms("rich"), msname)
     node = _open(msname, idx=1)
     assert _ms_fds(msname) == []
     node.dataset.FLAG.values  # noqa: B018
+    main_files = {os.path.dirname(f) for f in _ms_fds(msname)}
+    assert main_files == ({os.path.realpath(msname)} if BACKEND == "arcae" else set())
+    backend_arrays.KEPT_MAIN.close_all()
     assert _ms_fds(msname) == []
 
     def failing(*args, **kwargs):

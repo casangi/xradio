@@ -20,6 +20,8 @@ from xradio.measurement_set._utils._msv2._tables.table_lock_file import (
     read_table_lock,
     table_fingerprint,
     table_nrows,
+    tables_state,
+    tables_state_within,
 )
 
 KEY_COLUMNS = (
@@ -446,6 +448,207 @@ def test_followed_ms_fingerprint_with_the_opened_main_table(ms_copy):
             )
             == expected
         )
+
+
+def test_fingerprint_memoises_the_data_managers(ms_copy, monkeypatch):
+    """With readable lock files, the fingerprint of tables unchanged on disk
+    opens no table (their data managers from DATA_MANAGERS_MEMO) and equals
+    the one of opened tables; a new column is seen; the memo is bounded."""
+    msname = ms_copy("dense")
+    memo = table_lock_file.DATA_MANAGERS_MEMO
+    opened = []
+    open_table_ro = table_lock_file.open_table_ro
+
+    def spy(path):
+        opened.append(path)
+        return open_table_ro(path)
+
+    monkeypatch.setattr(table_lock_file, "open_table_ro", spy)
+    first = ms_fingerprint(msname, KEY_COLUMNS)
+    assert len(opened) == 4
+    opened.clear()
+    assert ms_fingerprint(msname, KEY_COLUMNS) == first and opened == []
+    memo.clear()
+    assert ms_fingerprint(msname, KEY_COLUMNS) == first and len(opened) == 4
+    field = os.path.join(msname, "FIELD")
+    with tables.table(field, readonly=False, ack=False) as table:
+        table.addcols(tables.maketabdesc([tables.makescacoldesc("XR_EXTRA", 0.0)]))
+    opened.clear()
+    after = ms_fingerprint(msname, KEY_COLUMNS)
+    assert opened == [field]
+    assert after["FIELD"]["dms"] != first["FIELD"]["dms"]
+    assert {k: v for k, v in after.items() if k != "FIELD"} == {
+        k: v for k, v in first.items() if k != "FIELD"
+    }
+    monkeypatch.setattr(memo, "max_entries", 2)
+    memo.clear()
+    ms_fingerprint(msname, KEY_COLUMNS)
+    assert len(memo) == 2
+
+
+def test_tables_state(ms_copy):
+    """tables_state changes with a flushed write of any of the tables and
+    with a change of one of their files; a missing table is None in it, a
+    table without a readable lock file (one without synchronization data,
+    or none) makes it None, and ms_tables_state of its MS."""
+    msname = ms_copy("dense")
+    field = os.path.join(msname, "FIELD")
+    paths = (msname, field, os.path.join(msname, "NO_SUCH_TABLE"))
+    first = tables_state(paths)
+    assert first is not None and first[2] is None and tables_state(paths) == first
+    with tables.table(field, readonly=False, ack=False) as table:
+        table.putcell("NAME", 0, "renamed")
+    written = tables_state(paths)
+    assert written[0] == first[0] and written[1] != first[1]
+    data_file = os.path.join(msname, "table.f0")
+    stat = os.stat(data_file)
+    os.utime(data_file, ns=(stat.st_atime_ns, stat.st_mtime_ns + 10**9))
+    assert tables_state(paths)[0] != written[0]
+    assert table_lock_file.ms_tables_state(msname) is not None
+    open(os.path.join(field, "table.lock"), "wb").close()  # (no synchronization data)
+    assert tables_state(paths) is None
+    assert table_lock_file.ms_tables_state(msname) is None
+    os.remove(os.path.join(field, "table.lock"))
+    assert tables_state(paths) is None
+
+
+def test_tables_state_of_key_columns(ms_copy):
+    """With key columns of a table whose data managers are memoised for its
+    state, tables_state has only its lock file data, table.dat and the files
+    of their data managers (entries of its state with all files): a change
+    of another data file keeps it (the fingerprint for these key columns
+    does not see it either), one of their files or of table.dat changes it;
+    without memoised data managers, all files."""
+    msname = ms_copy("dense")
+    key_columns = {msname: KEY_COLUMNS}
+    table_lock_file.DATA_MANAGERS_MEMO.clear()
+    everything = tables_state((msname,))
+    assert tables_state((msname,), key_columns) == everything
+    fingerprint = table_fingerprint(msname, KEY_COLUMNS)  # (memoises them)
+    state = tables_state((msname,), key_columns)
+    key_files = sorted(
+        name for dm in fingerprint["key_dms"].values() for name in dm["files"]
+    )
+    assert [entry[0] for entry in state[0][1:]] == ["table.dat"] + key_files
+    assert tables_state_within(state, everything)
+    assert not tables_state_within(everything, state)
+
+    def touch(name):
+        path = os.path.join(msname, name)
+        stat = os.stat(path)
+        os.utime(path, ns=(stat.st_atime_ns, stat.st_mtime_ns + 10**9))
+
+    touch(min(set(table_fingerprint(msname)["files"]) - set(key_files)))
+    assert tables_state((msname,), key_columns) == state
+    assert table_fingerprint(msname, KEY_COLUMNS) == fingerprint
+    assert tables_state_within(state, tables_state((msname,)))
+    touch(key_files[0])
+    changed = tables_state((msname,), key_columns)
+    assert changed != state
+    touch("table.dat")
+    assert tables_state((msname,), key_columns) not in (state, changed)
+
+
+def test_tables_state_names_the_files_of_key_columns_once(ms_copy, monkeypatch):
+    """The files of the data managers of a table's key columns, which
+    tables_state stats, are named once per data managers memoised for the
+    table (DATA_MANAGERS_MEMO)."""
+    msname = ms_copy("dense")
+    key_columns = {msname: KEY_COLUMNS}
+    table_fingerprint(msname, KEY_COLUMNS)  # (memoises the data managers)
+    named = []
+    file_names = table_lock_file._data_manager_file_names
+
+    def spy(*args):
+        named.append(args)
+        return file_names(*args)
+
+    monkeypatch.setattr(table_lock_file, "_data_manager_file_names", spy)
+    state = tables_state((msname,), key_columns)
+    assert named
+    named.clear()
+    assert tables_state((msname,), key_columns) == state and named == []
+    table_lock_file.DATA_MANAGERS_MEMO.clear()
+    table_fingerprint(msname, KEY_COLUMNS)
+    named.clear()
+    assert tables_state((msname,), key_columns) == state and named
+
+
+def test_tables_state_lists_the_files_of_a_table_once_per_state(ms_copy, monkeypatch):
+    """tables_state lists the files of a table again only when its table.dat
+    or the counters of its lock file changed (TABLE_FILES_MEMO, bounded): a
+    file that only appears is seen from the next flushed write."""
+    msname = ms_copy("dense")
+    field = os.path.join(msname, "FIELD")
+    paths = (msname, field)
+    listed = []
+    listdir = os.listdir
+
+    def spy(path):
+        listed.append(path)
+        return listdir(path)
+
+    monkeypatch.setattr(table_lock_file.os, "listdir", spy)
+    table_lock_file.TABLE_FILES_MEMO.clear()
+    first = tables_state(paths)
+    assert listed == [msname, field]
+    listed.clear()
+    assert tables_state(paths) == first and listed == []
+    open(os.path.join(field, "table.f99"), "wb").close()
+    assert tables_state(paths) == first and listed == []
+    with tables.table(field, readonly=False, ack=False) as table:
+        table.putcell("NAME", 0, "renamed")
+    written = tables_state(paths)
+    assert listed == [field] and written[0] == first[0]
+    assert "table.f99" in [entry[0] for entry in written[1][1:]]
+    monkeypatch.setattr(table_lock_file, "TABLE_FILES_MEMO_MAX_ENTRIES", 1)
+    table_lock_file.TABLE_FILES_MEMO.clear()
+    assert tables_state(paths) == written
+    assert len(table_lock_file.TABLE_FILES_MEMO) == 1
+
+
+def test_ms_tables_state_lists_a_linked_sub_table(ms_copy, tmp_path):
+    """A sub-table of an MS that is a link to a table elsewhere is in
+    ms_tables_state (by the path of the link, not followed): a change of
+    its files changes the state."""
+    msname = ms_copy("dense")
+    target = tmp_path / "elsewhere" / "POINTING"
+    target.parent.mkdir()
+    link = os.path.join(msname, "POINTING")
+    os.rename(link, target)
+    os.symlink(target, link)
+    paths, state = table_lock_file.ms_tables_state(msname)
+    assert link in paths and str(target) not in paths
+    assert table_lock_file.ms_tables_state(msname) == (paths, state)
+    data_file = os.path.join(target, "table.f0")
+    stat = os.stat(data_file)
+    os.utime(data_file, ns=(stat.st_atime_ns, stat.st_mtime_ns + 10**9))
+    assert table_lock_file.ms_tables_state(msname)[1] != state
+
+
+def test_read_table_lock_parses_a_content_once(ms_copy, monkeypatch):
+    """read_table_lock parses the content of a lock file once
+    (_SYNC_DATA_MEMO, bounded), and that of a written table again."""
+    msname = ms_copy("dense")
+    field = os.path.join(msname, "FIELD")
+    parsed = []
+
+    def spy(content):
+        parsed.append(content)
+        return parse_sync_data(content)
+
+    monkeypatch.setattr(table_lock_file, "parse_sync_data", spy)
+    table_lock_file._SYNC_DATA_MEMO.clear()
+    first = read_table_lock(field)
+    assert read_table_lock(field) == first and len(parsed) == 1
+    with tables.table(field, readonly=False, ack=False) as table:
+        table.putcell("NAME", 0, "renamed")
+    written = read_table_lock(field)
+    assert len(parsed) == 2 and written.modify_counter != first.modify_counter
+    monkeypatch.setattr(table_lock_file, "SYNC_DATA_MEMO_MAX_ENTRIES", 1)
+    table_lock_file._SYNC_DATA_MEMO.clear()
+    assert read_table_lock(msname).lock_ok and read_table_lock(field) == written
+    assert len(table_lock_file._SYNC_DATA_MEMO) == 1
 
 
 def test_history_nrows(ms_copy):

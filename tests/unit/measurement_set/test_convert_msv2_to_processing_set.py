@@ -259,7 +259,8 @@ def test_convert_msv2_to_processing_set_subtable_cache_lifetime(
     kwargs, cache = built[-1]
     assert kwargs == {"n_partitions": 1}
     assert cache.stats["pointing_uncached"] == 1
-    assert cache.stats["value_builds"] == 0
+    # (the MAIN attributes: extract_table_attributes)
+    assert cache.stats["value_builds"] == 1
 
     # DDIs 2 and 3 have no PHASE_CAL rows: their conversion raises
     with pytest.raises(AttributeError):

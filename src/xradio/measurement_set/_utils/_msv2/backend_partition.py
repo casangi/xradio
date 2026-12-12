@@ -23,8 +23,10 @@ from collections.abc import Iterable, Sequence
 import numpy as np
 import xarray as xr
 
+from xradio._utils._casacore.backend import tables
 from xradio._utils._casacore.tables import casatools_serialized
 from xradio._utils.xarray_helpers import (
+    datatree_from_datasets,
     remove_variable_references,
     remove_variables_from_data_groups,
 )
@@ -33,7 +35,6 @@ from xradio.measurement_set._utils._msv2.backend_arrays import (
     MSv2MainColumnArray,
     OnesArray,
     PartitionIndex,
-    partition_grouping,
 )
 from xradio.measurement_set._utils._msv2.backend_errors import StalePartitionsError
 from xradio.measurement_set._utils._msv2.backend_pointing import (
@@ -72,7 +73,12 @@ class RowCheck:
     partition_scheme: Sequence[str]
 
 
-def verify_partition_rows(check: RowCheck, partition_info: dict, main_rows) -> None:
+def verify_partition_rows(
+    check: RowCheck,
+    partition_info: dict,
+    main_rows,
+    read_columns: dict[str, np.ndarray] | None = None,
+) -> None:
     """
     Check that a partition description from the partition cache describes
     the MAIN rows of the partition: their key columns (DATA_DESC_ID,
@@ -99,6 +105,9 @@ def verify_partition_rows(check: RowCheck, partition_info: dict, main_rows) -> N
         The partition description.
     main_rows : MainTableRows
         The partition's rows (``BuiltPartition.main_rows``).
+    read_columns : dict[str, np.ndarray] | None, optional
+        Columns of these rows already read, by name (build_partition's
+        ``main_columns``): not read again.
 
     Raises
     ------
@@ -112,7 +121,13 @@ def verify_partition_rows(check: RowCheck, partition_info: dict, main_rows) -> N
     ]
     if antenna1:
         names.append("ANTENNA2")
-    columns = {name: np.asarray(main_rows.getcol(name)) for name in names}
+    read_columns = read_columns or {}
+    columns = {
+        name: np.asarray(
+            read_columns[name] if name in read_columns else main_rows.getcol(name)
+        )
+        for name in names
+    }
     if antenna1 and np.any(columns["ANTENNA1"] != columns["ANTENNA2"]):
         raise StalePartitionsError(
             "an ANTENNA1 partition has rows that are not autocorrelations"
@@ -153,9 +168,9 @@ def open_partition(
     verify: RowCheck | None = None,
     lazy_pointing: bool = True,
     unreadable_columns: frozenset[str] = frozenset(),
-    keys_token: str | None = None,
-    partition_scheme: Sequence[str] = (),
+    open_token: str | None = None,
     pointing_cache_mode: str | None = None,
+    main_table: tables.table | None = None,
 ) -> xr.DataTree | None:
     """
     The MSv4 of one partition of an MSv2, with lazy main data variables (and
@@ -197,17 +212,17 @@ def open_partition(
         MAIN columns built as the converter builds a partition whose read of
         them failed (left out; WEIGHT_SPECTRUM, SIGMA_SPECTRUM: WEIGHT, SIGMA
         used instead).
-    keys_token : str | None, optional
-        ``backend_arrays.keys_token`` of the MS, taken before the partitions
-        were computed (None: every read checks the partition against the MS).
-    partition_scheme : Sequence[str], optional
-        The partition scheme: with the mandatory partition keys, the keys
-        that select the partition's rows when a read checks them
-        (``backend_arrays.partition_grouping``).
+    open_token : str | None, optional
+        The open token of the tree (``backend_arrays.PartitionIndex``: the
+        reads of the tree share the MAIN handle kept for it; None: every read
+        opens MAIN).
     pointing_cache_mode : str | None, optional
         The ``partition_cache`` mode of the open, for the cell shapes of the
         POINTING table stored in the MS (``backend_pointing.open_pointing_index``;
         None: neither used nor stored).
+    main_table : tables.table | None, optional
+        The MAIN table of ``in_file``, opened by the caller for the partitions
+        of an open (None: opened here).
 
     Returns
     -------
@@ -233,6 +248,8 @@ def open_partition(
         if lazy_pointing
         else None
     )
+    # (the key columns that the build reads, not read again by the check)
+    main_columns = {} if verify is not None else None
     # casatools tables are used by one thread at a time (a no-op with
     # python-casacore)
     with (
@@ -253,20 +270,18 @@ def open_partition(
             unreadable_columns=frozenset(unreadable_columns),
             defer_main_columns=True,
             pointing_generic_loader=pointing_loader,
+            main_table=main_table,
+            main_columns=main_columns,
         ) as built,
     ):
         if built is None:
             return None
         if verify is not None:
-            verify_partition_rows(verify, partition_info, built.main_rows)
-        index = PartitionIndex.seed(
-            in_file,
-            built,
-            keys_token,
-            partition_grouping(partition_info, tuple(partition_scheme)),
-            tuple(partition_scheme),
-        )
-        ms_xdt, deferred = built.ms_xdt, built.deferred
+            verify_partition_rows(verify, partition_info, built.main_rows, main_columns)
+        index = PartitionIndex.seed(in_file, built, open_token)
+        # (the node is made from the datasets of the build, not from its tree:
+        # only the pointing_xds of _rebuilt_pointing needs the tree)
+        datasets, deferred = dict(built.datasets), built.deferred
         reverse_frequency = built.reverse_frequency
         # how the columns are stored (their channel tiling, for the lazy
         # arrays; the data manager info is read once for all columns)
@@ -277,15 +292,20 @@ def open_partition(
         }
     # The MAIN table is closed here: nothing below refers to it.
 
-    xds = ms_xdt.to_dataset(inherit=False)
+    xds = datasets["/"]
     lazy_variables = {}
     for name, spec in deferred.items():
         if name not in xds.data_vars:  # e.g. UVW, dropped for single dish
             continue
         var = xds.variables[name]
         if spec.col is None:
-            array = OnesArray(var.shape, var.dtype, index)
+            array = OnesArray(var.shape, var.dtype)
         else:
+            # A decreasing frequency axis is read in reverse (the arrays hand
+            # out C-contiguous blocks of increasing frequency). Variables
+            # constant along frequency (WEIGHT repeated from the WEIGHT
+            # column, the WEIGHT=1 fallback) are not reversed, as in the
+            # converter (stream_write); either way gives the same values.
             array = MSv2MainColumnArray.from_spec(
                 index,
                 spec,
@@ -293,36 +313,26 @@ def open_partition(
                 var.dtype,
                 node=node_name,
                 storage=storages.get(name),
+                reverse_channels=reverse_frequency
+                and "frequency" in var.dims
+                and not spec.frequency_constant,
             )
         lazy = xr.Variable(
             var.dims,
             xr.core.indexing.LazilyIndexedArray(array),
             attrs=copy.deepcopy(var.attrs),
         )
-        # The arrays are in the channel order of the MSv2: a decreasing
-        # frequency axis is reversed lazily (the arrays then see positive-step
-        # slices). Variables constant along frequency (WEIGHT repeated from the
-        # WEIGHT column, the WEIGHT=1 fallback) are not reversed, as in the
-        # converter (stream_write); either way gives the same values.
-        if (
-            reverse_frequency
-            and "frequency" in var.dims
-            and not spec.frequency_constant
-        ):
-            lazy = lazy.isel(frequency=slice(None, None, -1))
         lazy.encoding = dict(var.encoding)
         lazy_variables[name] = lazy
     # (variables replaced in place: the order of the data variables is kept)
     xds = xds.assign(lazy_variables)
     _check_no_placeholder_left(xds)
     _set_preferred_chunks(xds)
-    ms_xdt.dataset = xds
-    if "pointing_xds" in ms_xdt.children:
-        pointing_xds = ms_xdt["pointing_xds"].to_dataset(inherit=False)
+    datasets["/"] = xds
+    if "/pointing_xds" in datasets:
+        pointing_xds = datasets["/pointing_xds"]
         if pointing_specs:
-            pointing_xds = lazy_pointing_xds(
-                pointing_xds, pointing_specs, node_name, partition=index
-            )
+            pointing_xds = lazy_pointing_xds(pointing_xds, pointing_specs, node_name)
         elif pointing_context and pointing_xds.data_vars:
             # built here by the converter's code (a POINTING table the lazy
             # reads cannot describe: values not kept), or described from the
@@ -330,11 +340,17 @@ def open_partition(
             # POINTING rows, whose cells of other shapes the converter pads):
             # built again by the converter's code when read
             pointing_xds = _rebuilt_pointing(
-                in_file, ms_xdt, pointing_xds, pointing_context, node_name, index
+                in_file,
+                built.ms_xdt,
+                pointing_xds,
+                pointing_context,
+                node_name,
+                open_token,
             )
         _check_no_placeholder_left(pointing_xds)
         _set_preferred_chunks(pointing_xds)
-        ms_xdt["pointing_xds"].dataset = pointing_xds
+        datasets["/pointing_xds"] = pointing_xds
+    ms_xdt = datatree_from_datasets(datasets)
     if drop_variables is not None:
         _drop_variables(ms_xdt, drop_variables)
     return ms_xdt
@@ -346,13 +362,14 @@ def _rebuilt_pointing(
     pointing_xds: xr.Dataset,
     context: dict,
     node_name: str,
-    partition: PartitionIndex | None = None,
+    open_token: str | None = None,
 ) -> xr.Dataset:
     """The pointing_xds of a partition (built at open by the converter's
     code, or placeholders described from the cell shapes of its POINTING
     rows) with data variables that build it by the converter's code when
-    read (rebuilt_pointing_xds); as it is if the antennas of the build
-    cannot be told (kept eager; placeholders are then left, which
+    read (rebuilt_pointing_xds, shared by the variables of the tree of
+    ``open_token``); as it is if the antennas of the build cannot be told
+    (kept eager; placeholders are then left, which
     _check_no_placeholder_left reports).
 
     The antenna names, and the coordinates that the build is checked
@@ -381,7 +398,7 @@ def _rebuilt_pointing(
     )
     coords_token = pointing_coords_token(_with_inherited_coords(ms_xdt["pointing_xds"]))
     return rebuilt_pointing_xds(
-        pointing_xds, build, node_name, partition, coords_token=coords_token
+        pointing_xds, build, node_name, open_token, coords_token=coords_token
     )
 
 
@@ -440,10 +457,11 @@ def _set_preferred_chunks(xds: xr.Dataset) -> None:
       that every variable of the dataset has the same chunks along time
       (``Dataset.chunks`` is defined).
     """
+    indexes = xds.indexes  # (made on every access)
     time_chunk = None
     for name, var in xds.variables.items():
         chunks = var.encoding.get("chunks")
-        if chunks is None or name in xds.indexes:
+        if chunks is None or name in indexes:
             continue
         var.encoding["preferred_chunks"] = dict(zip(var.dims, chunks, strict=True))
         if "time" in var.dims and time_chunk is None:
@@ -452,7 +470,7 @@ def _set_preferred_chunks(xds: xr.Dataset) -> None:
         return
     for name, var in xds.variables.items():
         if (
-            name not in xds.indexes
+            name not in indexes
             and "time" in var.dims
             and "preferred_chunks" not in var.encoding
         ):

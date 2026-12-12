@@ -1,3 +1,4 @@
+import collections
 import warnings
 from collections.abc import Callable, Iterable, Mapping
 
@@ -320,3 +321,26 @@ def replace_empty_slices(
             for dim_key, is_empty in zip(key.tuple, empty, strict=True)
         )
     )
+
+
+def datatree_from_datasets(
+    datasets: Mapping[str, xr.Dataset], name: str | None = None
+) -> xr.DataTree:
+    """
+    The tree of the datasets of its nodes by path ("/": the root; parents
+    before their children, as ``DataTree.subtree`` lists them), equal to
+    ``DataTree.from_dict`` of them. Built from the root down, the children
+    of a node set at once: every node is copied and checked against its
+    parents once (from_dict copies every node twice; setting the dataset of
+    a node of a tree, or a node in a tree, copies or checks its subtree
+    again).
+    """
+    nodes = {"/": xr.DataTree(dataset=datasets["/"], name=name)}
+    children: dict[str, dict[str, xr.DataTree]] = collections.defaultdict(dict)
+    for path, ds in datasets.items():
+        if path != "/":
+            parent, _, child = path.rpartition("/")
+            nodes[path] = children[parent or "/"][child] = xr.DataTree(dataset=ds)
+    for parent, named in children.items():
+        nodes[parent].children = named
+    return nodes["/"]

@@ -26,19 +26,21 @@ the variables are indexed or computed:
   ``partition_cache.store_pointing_shapes``) by the ``partition_cache``
   modes that store partitions, with the fingerprint of the POINTING table
   it was made from: later opens (in any process) take it from there while
-  the fingerprint is unchanged (``open_pointing_index``).
+  the fingerprint is unchanged (``open_pointing_index``). A table without
+  rows (its fingerprint tells) is not read: no partition has a
+  pointing_xds, as with the converter.
 - On access (:class:`PointingColumnArray`, outer indexing): the rows of the
-  selected times and antennas, checked against the index (their TIME and
-  ANTENNA_ID), the first row (lowest row number) of every (time, antenna)
-  cell, their values read in ascending row order, and the pivot with
-  ``pivot_time_antenna`` (xarray's promoted fill value for missing cells).
-  These are the selection, deduplication and pivot of the converter's
-  cached path (``pointing_generic_xds``), restricted to the selection, so
-  the values are those of the converter's pointing_xds. Reads are done in
-  time sub-blocks of bounded size; every read opens and closes the table
-  and, with casatools, holds the process-wide casatools lock (where
-  fragmented rows are read in windows of consecutive rows: the shim has no
-  row selection; a window never spans a cell of another shape).
+  selected times and antennas (from the index of the open), the first row
+  (lowest row number) of every (time, antenna) cell, their values read in
+  ascending row order, and the pivot with ``pivot_time_antenna``
+  (xarray's promoted fill value for missing cells). These are the
+  selection, deduplication and pivot of the converter's cached path
+  (``pointing_generic_xds``), restricted to the selection, so the values
+  are those of the converter's pointing_xds. Reads are done in time
+  sub-blocks of bounded size; every read opens and closes the table and,
+  with casatools, holds the process-wide casatools lock (where fragmented
+  rows are read in windows of consecutive rows: the shim has no row
+  selection; a window never spans a cell of another shape).
 
 Cells of more than one shape: an array column whose description does not
 fix the shape of its cells has the shape of most of its cells; the rows
@@ -68,30 +70,33 @@ the MS is opened by the converter's code, as by the converter, with
 ``pointing_interpolate=True`` (the interpolation needs the values) the
 pointing_xds is built eagerly.
 
-Staleness: an array records the number of POINTING rows and a token of its
-partition's selection (times, antennas, row numbers). A read finds the
-index in the memo (in this process, the index of the open) or reads it
-again (other processes); a POINTING table with another number of rows, or
-a selection with another token, raises :class:`MSv2ChangedError`. A read
-whose rows no longer have the TIME and ANTENNA_ID of the index (rewritten in
-place) reads the index again, as another process would: the outcome does
-not depend on the memo; a read whose cells no longer have the shape of the
-open raises MSv2ChangedError. (The rows are checked one by one only when
-the table's fingerprint changed since the open, or a handle of the process
-has it open for writing.) A pointing_xds built again on read must have the
-coordinates (times, antennas) of the one opened, and the shapes and
-dtypes of its variables, else MSv2ChangedError. Every read also checks that
-the partition's MAIN rows, whose time range and antennas select its
-POINTING rows, are those of the open (``PartitionIndex.verify_current``).
+Changes after the open: as the reads of MAIN (backend_arrays.py), the reads
+never look at the POINTING table on disk for changes (xradio reads no lock
+file for them and checks no row against the index). An array records the
+number of POINTING rows and a token of its partition's selection (times,
+antennas, row numbers). A read finds the index in the memo (in this
+process, the index of the open) or reads it again (other processes; with
+the cell shapes stored in the MS only if they were scanned from the table
+in the state of the open, by the token of its fingerprint); a POINTING
+table with another number of rows, a selection with another token, or cells
+read with another shape or dtype, raise :class:`MSv2ChangedError`. A
+pointing_xds built again on read must have the coordinates (times,
+antennas) of the one opened, and the shapes and dtypes of its variables,
+else MSv2ChangedError; the variables of a partition share one build per
+tree (by the open token of the tree). A write of POINTING after the open is
+not otherwise detected by the reads: opening the MS again gives a new tree,
+which reads POINTING afresh.
 """
 
 import collections
 import copy
 import dataclasses
+import enum
 import hashlib
 import json
 import os
 import threading
+import uuid
 from collections.abc import Callable, Hashable, Mapping
 from typing import Any
 
@@ -124,7 +129,6 @@ from xradio.measurement_set._utils._msv2._tables.read_pointing import (
 from xradio.measurement_set._utils._msv2._tables.read_rows import (
     CASACORE_TO_NUMPY_DTYPE,
     FRAGMENTED_RUNS,
-    column_dtype,
     has_in_place_reads,
     parse_shape_string,
     read_column_rows,
@@ -141,7 +145,6 @@ from xradio.measurement_set._utils._msv2._tables.table_lock_file import (
 from xradio.measurement_set._utils._msv2._tables.table_query import open_table_ro
 from xradio.measurement_set._utils._msv2.backend_arrays import (
     MSv2BackendArray,
-    PartitionIndex,
     _IndexMemo,
     bounding_slices,
     is_range,
@@ -451,18 +454,6 @@ def _fingerprint_token(fingerprint: dict) -> str:
     return hashlib.blake2b(text.encode(), digest_size=16).hexdigest()
 
 
-def pointing_table_token(table_path: str) -> str | None:
-    """
-    Token of the fingerprint of a POINTING table (``table_fingerprint``:
-    rows, columns, data managers, their change counters and files), None if
-    there is no table.
-    """
-    fingerprint = table_fingerprint(table_path)
-    if fingerprint is None:
-        return None
-    return _fingerprint_token(fingerprint)
-
-
 def _fingerprint_json(fingerprint: dict) -> str:
     return json.dumps(fingerprint, sort_keys=True, separators=(",", ":"))
 
@@ -533,27 +524,36 @@ def decode_pointing_shapes(text: str, nrows: int) -> dict[str, ColumnShapes]:
 
 
 def _stored_shapes(
-    table_path: str, fingerprint: dict | None = None
+    table_path: str, token: str, fingerprint: dict | None = None
 ) -> dict[str, ColumnShapes] | None:
     """
     The cell shapes of a POINTING table stored in its MS
     (``partition_cache.lookup_pointing_shapes``), if they were scanned from
-    the table as it is now (the fingerprint ``fingerprint``, by default
-    taken here): else None (also for a table whose fingerprint does not
-    tell every write, ``_follows_writes``).
+    the table in the state whose fingerprint has the token ``token``, else
+    None. At the open, ``fingerprint`` is the fingerprint of the table as it
+    is now (of the token ``token``), which the stored one must equal and
+    which must tell every write of the table (``_follows_writes``); on a
+    read (no ``fingerprint``), the stored fingerprint must have the token
+    ``token``: the table is not looked at.
     """
-    if fingerprint is None:
-        fingerprint = table_fingerprint(table_path)
-    if fingerprint is None or not _follows_writes(table_path, fingerprint):
+    if fingerprint is not None and not _follows_writes(table_path, fingerprint):
         return None
     ms_path = os.path.dirname(os.path.abspath(table_path))
     found = partition_cache.lookup_pointing_shapes(ms_path, POINTING_SHAPES_VERSION)
     if found is None:
         return None
     payload, stored_fingerprint = found
-    if not partition_cache.same_fingerprint(
-        stored_fingerprint, _fingerprint_json(fingerprint)
-    ):
+    if fingerprint is not None:
+        same = partition_cache.same_fingerprint(
+            stored_fingerprint, _fingerprint_json(fingerprint)
+        )
+    else:
+        try:
+            fingerprint = json.loads(stored_fingerprint)
+            same = _fingerprint_token(fingerprint) == token
+        except Exception:  # (whatever the stored row holds)
+            same = False
+    if not same:
         xradio_logger().debug(
             f"The POINTING cell shapes stored in {ms_path} are of another state of "
             "its POINTING table: scanned again"
@@ -591,26 +591,6 @@ def _store_shapes(table_path: str, index: PointingIndex, fingerprint: dict) -> s
     POINTING_INDEX_MEMO.stats[f"shapes {status}"] += 1
     xradio_logger().debug(f"POINTING cell shapes of {ms_path}: {status}")
     return status
-
-
-def pointing_unchanged(table: Any, table_path: str, token: str) -> bool:
-    """
-    Whether an opened POINTING table is known to be as when ``token``
-    (``pointing_table_token``) was taken, so that a read need not check the
-    TIME and ANTENNA_ID of its rows one by one: its lock file could be read
-    and the token is unchanged (no write flushed since), and no handle of
-    this process has it open for writing (``iswritable`` of a read-only
-    handle).
-    """
-    try:
-        if table.iswritable():
-            return False
-    except Exception:
-        return False
-    fingerprint = table_fingerprint(table_path)
-    if fingerprint is None or not fingerprint["lock_ok"]:
-        return False
-    return _fingerprint_token(fingerprint) == token
 
 
 def _exact_promotion(dtype: np.dtype) -> bool:
@@ -953,8 +933,9 @@ def _memo_index(
 ) -> tuple[PointingIndex | None, bool]:
     """The index of the memo under (path, columns, token), read on a miss
     (once, when several threads miss it), with the cell shapes stored in
-    the MS if ``stored_shapes`` and they are those of the table now
-    (``fingerprint``, by default taken on a miss). Called holding the
+    the MS if ``stored_shapes`` and they are those of the state of ``token``
+    (``_stored_shapes``: of the table now, ``fingerprint``, at the open; of
+    the fingerprint stored with them on a read). Called holding the
     casatools lock (``casatools_serialized``), before the memo's build lock.
     Returns (index, whether it was read here)."""
     key = _index_key(table_path, data_columns, token)
@@ -966,7 +947,9 @@ def _memo_index(
             if entry is None:
                 POINTING_INDEX_MEMO.stats["reads"] += 1
                 shapes = (
-                    _stored_shapes(table_path, fingerprint) if stored_shapes else None
+                    _stored_shapes(table_path, token, fingerprint)
+                    if stored_shapes
+                    else None
                 )
                 entry = _IndexEntry(
                     read_pointing_index(table_path, data_columns, token, shapes)
@@ -976,9 +959,21 @@ def _memo_index(
     return entry.index, read
 
 
+class _NoRows(enum.Enum):
+    """What open_pointing_index() gives for a POINTING table without rows: no
+    partition has a pointing_xds (the converter's reads select no row). A
+    one-member enum: a sentinel of a type of its own, which stays itself when
+    copied or pickled."""
+
+    NO_ROWS = "no rows"
+
+
+NO_ROWS = _NoRows.NO_ROWS
+
+
 def open_pointing_index(
     table_path: str, data_columns: tuple[str, ...], cache_mode: str | None = None
-) -> PointingIndex | None:
+) -> PointingIndex | _NoRows | None:
     """
     The index of a POINTING table when an MS is opened: from the memo while
     the table's fingerprint is unchanged, else read. The cell shapes of its
@@ -1003,14 +998,17 @@ def open_pointing_index(
 
     Returns
     -------
-    PointingIndex | None
-        None if there is no table, or its pointing_xds is built eagerly.
+    PointingIndex | _NoRows | None
+        None if there is no table, or its pointing_xds is built eagerly;
+        NO_ROWS if it has no rows (from its fingerprint: nothing is read).
     """
     data_columns = tuple(data_columns)
     with casatools_serialized():
         fingerprint = table_fingerprint(table_path)
         if fingerprint is None:
             return None
+        if fingerprint["nrows"] == 0:
+            return NO_ROWS
         token = _fingerprint_token(fingerprint)
         if cache_mode == "rebuild":
             POINTING_INDEX_MEMO.discard(_index_key(table_path, data_columns, token))
@@ -1186,14 +1184,6 @@ class DeferredPointingVariable:
             self.time_min_max,
             self.antenna_ids,
         )
-
-    def discard(self) -> None:
-        """Remove the index and the partition's selection from the memos (read
-        again from the table on the next read)."""
-        POINTING_INDEX_MEMO.discard(
-            _index_key(self.table_path, self.data_columns, self.index_token)
-        )
-        POINTING_SELECTION_MEMO.discard(self._selection_key())
 
     def selection(self, index: PointingIndex) -> _Selection:
         """The rows of the partition (memo, or selected again and checked
@@ -1434,6 +1424,8 @@ def deferred_pointing_generic_xds(
             ("pointing_index", table_path, columns_key),
             lambda: open_pointing_index(table_path, columns_key, cache_mode),
         )
+    if index is NO_ROWS:
+        return xr.Dataset()
     if index is None:
         return None
     selected = select_partition(index, time_min_max, antenna_ids)
@@ -1554,10 +1546,6 @@ class PointingColumnArray(MSv2BackendArray):
         dtype of the data variable.
     node : str
         Name of the MSv4 node (for messages).
-    partition : PartitionIndex | None
-        The MAIN rows of the partition, whose time range and antennas select
-        its POINTING rows: a read first checks that the partition is the one
-        of the open (``PartitionIndex.verify_current``).
     """
 
     def __init__(
@@ -1566,7 +1554,6 @@ class PointingColumnArray(MSv2BackendArray):
         shape: tuple[int, ...],
         dtype: DTypeLike,
         node: str = "",
-        partition: PartitionIndex | None = None,
     ):
         super().__init__(shape, dtype)
         if self.shape[:2] != (spec.n_times, spec.n_antennas):
@@ -1584,7 +1571,6 @@ class PointingColumnArray(MSv2BackendArray):
             raise ValueError(f"{spec.name}: dtype {self.dtype}, {spec.dtype} read")
         self.spec = spec
         self.node = str(node)
-        self.partition = partition
 
     def _message(self, key: tuple[slice, ...], exc: BaseException) -> str:
         block = ", ".join(f"{k.start}:{k.stop}" for k in key)
@@ -1604,34 +1590,21 @@ class PointingColumnArray(MSv2BackendArray):
     def _read_selection(self, selections: tuple[np.ndarray, ...]) -> np.ndarray:
         """
         The values of the selected times, antennas and cell elements, read in
-        time sub-blocks of bounded size. If rows of the selection no longer
-        have the TIME and ANTENNA_ID of the index (rewritten in place), the
-        index and the partition's selection are read again (checked against
-        the open: MSv2ChangedError) and the selection read again with them.
+        time sub-blocks of bounded size, with the index and the partition's
+        selection of the open (the table on disk is not looked at for
+        changes, see the module's docstring).
         """
-        if self.partition is not None:
-            self.partition.verify_current()
         out = np.empty(tuple(s.size for s in selections), dtype=self.dtype)
-        key = bounding_slices(selections)
-        for _attempt in (1, 2):
-            moved = self._read_into(out, selections, key)
-            if not moved:
-                return out
-            xradio_logger().debug(
-                f"{self.spec.table_path}: {moved} since the POINTING index was "
-                "read: read again"
-            )
-            self.spec.discard()
-        raise self.spec.changed_error(f"{moved} while it was read")
+        self._read_into(out, selections, bounding_slices(selections))
+        return out
 
     def _read_into(
         self,
         out: np.ndarray,
         selections: tuple[np.ndarray, ...],
         key: tuple[slice, ...],
-    ) -> str:
-        """Read the selection into ``out``; "" or why rows of the selection no
-        longer have the keys of the index."""
+    ) -> None:
+        """Read the selection into ``out``."""
         times, antennas, cell_selections = selections[0], selections[1], selections[2:]
         cell_elems = int(np.prod(self.spec.cell_shape, dtype=np.int64)) or 1
         cell_bytes = cell_elems * (2 * self.dtype.itemsize + 8) + _ROW_INDEX_BYTES
@@ -1649,17 +1622,11 @@ class PointingColumnArray(MSv2BackendArray):
                             f"it has {nrows} rows, {self.spec.nrows} when the MS was "
                             "opened"
                         )
-                    # (not written since the open: rows not checked one by one)
-                    check_keys = not pointing_unchanged(
-                        table, self.spec.table_path, self.spec.index_token
-                    )
                     for p0 in range(0, times.size, step):
                         sub_times = times[p0 : p0 + step]
-                        grid, moved = self._read_grid(
-                            table, index, selection, sub_times, antennas, check_keys
+                        grid = self._read_grid(
+                            table, index, selection, sub_times, antennas
                         )
-                        if moved:
-                            return moved
                         grid = grid.reshape(
                             (sub_times.size, antennas.size) + self.shape[2:]
                         )
@@ -1676,7 +1643,6 @@ class PointingColumnArray(MSv2BackendArray):
                 raise MSv2ReadError(self._message(key, exc)) from exc
             finally:
                 table = None  # (casatools: released holding the lock)
-        return ""
 
     def _read_grid(
         self,
@@ -1685,15 +1651,12 @@ class PointingColumnArray(MSv2BackendArray):
         selection: _Selection,
         times: np.ndarray,
         antennas: np.ndarray,
-        check_keys: bool = True,
-    ) -> tuple[np.ndarray | None, str]:
+    ) -> np.ndarray:
         """
         The (len(times), len(antennas)) + cell grid of the times ``times`` and
         antennas ``antennas`` (sorted unique indices into the partition's
         grid): the first row (lowest row number) of every cell, pivoted as
-        ``pointing_generic_xds`` pivots them; or (None, why) if rows no
-        longer have the TIME and ANTENNA_ID of the index (checked with
-        ``check_keys``).
+        ``pointing_generic_xds`` pivots them.
         """
         starts = selection.time_starts
         if is_range(times):
@@ -1727,9 +1690,6 @@ class PointingColumnArray(MSv2BackendArray):
         cell_key = tcode * n_antennas + acode
         del acode, tcode
         rows = np.asarray(index.columns.row[positions], dtype=np.int64)
-        moved = self._rows_moved(table, index, positions, rows) if check_keys else ""
-        if moved:
-            return None, moved
         del positions
         # first row (lowest row number) of every (time, antenna) cell
         order = np.lexsort((rows, cell_key))
@@ -1741,66 +1701,10 @@ class PointingColumnArray(MSv2BackendArray):
         first_rows = rows[first]
         tcode_first, acode_first = np.divmod(cell_key[first], n_antennas)
         del rows, cell_key, first
-        if check_keys:
-            self._check_cells(table, first_rows)
         values = self._read_rows(table, first_rows, index)
-        return (
-            pivot_time_antenna(
-                values, tcode_first, acode_first, (times.size, n_antennas)
-            ),
-            "",
+        return pivot_time_antenna(
+            values, tcode_first, acode_first, (times.size, n_antennas)
         )
-
-    def _rows_moved(
-        self,
-        table: Any,
-        index: PointingIndex,
-        positions: np.ndarray,
-        rows: np.ndarray,
-    ) -> str:
-        """Whether ``rows`` (at ``positions`` of the index) no longer have its
-        TIME and ANTENNA_ID: the first difference, or ""."""
-        if rows.size == 0:
-            return ""
-        order = np.argsort(rows)
-        sorted_rows = rows[order]
-        for col, expected in (
-            ("TIME", index.columns.time),
-            ("ANTENNA_ID", index.columns.antenna_id),
-        ):
-            values = self._read_sorted_rows(
-                table, sorted_rows, col, (), column_dtype(table, col)
-            )
-            expected = expected[positions[order]]
-            if not np.array_equal(values, expected):
-                changed = int(sorted_rows[np.flatnonzero(values != expected)[0]])
-                return f"the {col} of POINTING row {changed} changed"
-        return ""
-
-    def _check_cells(self, table: Any, rows: np.ndarray) -> None:
-        """Raise MSv2ChangedError if a cell of ``rows`` no longer has the
-        shape of the open, or no value (their shapes are read, not their
-        values; for a table written since the open)."""
-        cell_shape = self.spec.cell_shape
-        if cell_shape == () or rows.size == 0:
-            return
-        starts, lengths = rows_to_runs(np.sort(rows))
-        for start, length in zip(starts.tolist(), lengths.tolist(), strict=True):
-            for offset in range(0, length, SHAPE_SCAN_ROWS):
-                n = min(SHAPE_SCAN_ROWS, length - offset)
-                try:
-                    strings = _shape_strings(table, self.spec.col, start + offset, n)
-                except Exception:
-                    raise self.spec.changed_error(
-                        f"a cell of {self.spec.col} has no value"
-                    ) from None
-                for text in set(strings):
-                    if parse_cell_shape(text) != cell_shape:
-                        raise self.spec.changed_error(
-                            f"a cell of {self.spec.col} has the shape "
-                            f"{parse_cell_shape(text)}, {cell_shape} when the MS was "
-                            "opened"
-                        )
 
     def _read_rows(
         self, table: Any, rows: np.ndarray, index: PointingIndex | None = None
@@ -1875,22 +1779,19 @@ def lazy_pointing_xds(
     pointing_xds: xr.Dataset,
     specs: Mapping[str, DeferredPointingVariable],
     node: str = "",
-    partition: PartitionIndex | None = None,
 ) -> xr.Dataset:
     """
     The pointing_xds of a partition built with ``deferred_pointing_generic_xds``
     with its placeholders replaced by lazily indexed arrays
-    (:class:`PointingColumnArray`, checking ``partition`` when read), keeping
-    their dimensions, attributes and encoding.
+    (:class:`PointingColumnArray`), keeping their dimensions, attributes and
+    encoding.
     """
     lazy = {}
     for name, spec in specs.items():
         if name not in pointing_xds.data_vars:
             continue
         var = pointing_xds.variables[name]
-        array = PointingColumnArray(
-            spec, var.shape, var.dtype, node=node, partition=partition
-        )
+        array = PointingColumnArray(spec, var.shape, var.dtype, node=node)
         lazy_var = xr.Variable(
             var.dims,
             xr.core.indexing.LazilyIndexedArray(array),
@@ -1908,10 +1809,11 @@ def lazy_pointing_xds(
 class _BuildMemo:
     """
     Per-process LRU memo of the pointing_xds that PointingBuildArray builds
-    on read, by build and POINTING fingerprint, bounded by bytes (a build
-    larger than the bound is not kept), with striped locks so that threads
-    reading the variables of one partition build it once. Renewed (empty,
-    with new locks) in a fork child.
+    on read, by build and open token (that of the tree: its variables share
+    one build of every partition), bounded by bytes (a build larger than the
+    bound is not kept), with striped locks so that threads reading the
+    variables of one partition build it once. Renewed (empty, with new
+    locks) in a fork child.
     """
 
     def __init__(self, max_bytes: int):
@@ -2037,14 +1939,13 @@ class PointingBuildArray(MSv2BackendArray):
     partitions of fewer than 1,000 POINTING rows with cells of another
     shape, which the converter pads, and those that ``partition_layout``
     cannot describe): a read takes the partition's pointing_xds from
-    POINTING_BUILD_MEMO (by the POINTING table's fingerprint), or builds it
-    again (:class:`PointingBuild`), and returns the selection of the
-    variable. The variables of a partition so share one build; the open
-    keeps no values. A build whose coordinates (times, antennas) are not
-    those of the open (``coords_token``: e.g. POINTING TIME rewritten in
-    place), or whose variable has another shape or dtype, raises
-    MSv2ChangedError: its values would not be those of the coordinates of
-    the opened pointing_xds.
+    POINTING_BUILD_MEMO (by the open token of the tree), or builds it again
+    (:class:`PointingBuild`), and returns the selection of the variable. The
+    variables of a partition so share one build; the open keeps no values.
+    A build whose coordinates (times, antennas) are not those of the open
+    (``coords_token``: e.g. POINTING TIME rewritten in place), or whose
+    variable has another shape or dtype, raises MSv2ChangedError: its
+    values would not be those of the coordinates of the opened pointing_xds.
 
     Parameters
     ----------
@@ -2058,8 +1959,9 @@ class PointingBuildArray(MSv2BackendArray):
         Its dtype.
     node : str
         Name of the MSv4 node (for messages).
-    partition : PartitionIndex | None
-        The MAIN rows of the partition (see PointingColumnArray).
+    open_token : str
+        The open token of the tree (``backend_arrays.PartitionIndex``), by
+        which its variables share the build (POINTING_BUILD_MEMO).
     coords_token : str
         ``pointing_coords_token`` of the pointing_xds built at open ("": not
         checked).
@@ -2072,30 +1974,26 @@ class PointingBuildArray(MSv2BackendArray):
         shape: tuple[int, ...],
         dtype: DTypeLike,
         node: str = "",
-        partition: PartitionIndex | None = None,
+        open_token: str = "",
         coords_token: str = "",
     ):
         super().__init__(shape, dtype)
         self.build = build
         self.name = str(name)
         self.node = str(node)
-        self.partition = partition
+        self.open_token = str(open_token)
         self.coords_token = str(coords_token)
 
     def _raw_indexing_method(self, key: tuple[slice, ...]) -> np.ndarray:
-        if self.partition is not None:
-            self.partition.verify_current()
         table = os.path.join(self.build.in_file, POINTING_TABLE)
         try:
-            with casatools_serialized():
-                token = pointing_table_token(table)
             xds = POINTING_BUILD_MEMO.get_or_build(
                 (
                     os.path.realpath(self.build.in_file),
                     self.build.time_min_max,
                     self.build.antenna_ids,
                     self.build.antenna_names,
-                    token,
+                    self.open_token,
                 ),
                 self.build.build,
             )
@@ -2128,23 +2026,27 @@ def rebuilt_pointing_xds(
     pointing_xds: xr.Dataset,
     build: PointingBuild,
     node: str = "",
-    partition: PartitionIndex | None = None,
+    open_token: str | None = None,
     coords_token: str | None = None,
 ) -> xr.Dataset:
     """
     A pointing_xds built at open by the converter's code, or with
     placeholders described by ``partition_layout``, with its data variables
     replaced by lazily indexed arrays that build it by the converter's code
-    when read (:class:`PointingBuildArray`, checking ``partition`` and the
-    coordinates of the build when read), keeping their dimensions,
-    attributes and encoding.
+    when read (:class:`PointingBuildArray`, checking the coordinates of the
+    build when read), keeping their dimensions, attributes and encoding.
 
-    ``coords_token`` is the ``pointing_coords_token`` of the pointing_xds
-    of the open with every coordinate of the converter's build (default:
-    that of ``pointing_xds``; a pointing_xds taken from a tree without the
-    coordinates it inherits passes the token of the dataset with them).
+    ``open_token`` is the open token of the tree, by which the variables of
+    the tree share the build of every partition (default: a token of this
+    pointing_xds alone). ``coords_token`` is the ``pointing_coords_token`` of
+    the pointing_xds of the open with every coordinate of the converter's
+    build (default: that of ``pointing_xds``; a pointing_xds taken from a
+    tree without the coordinates it inherits passes the token of the dataset
+    with them).
     """
     lazy = {}
+    if open_token is None:
+        open_token = uuid.uuid4().hex
     if coords_token is None:
         coords_token = pointing_coords_token(pointing_xds)
     for name, var in pointing_xds.data_vars.items():
@@ -2154,7 +2056,7 @@ def rebuilt_pointing_xds(
             var.shape,
             var.dtype,
             node=node,
-            partition=partition,
+            open_token=open_token,
             coords_token=coords_token,
         )
         lazy_var = xr.Variable(

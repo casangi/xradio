@@ -23,6 +23,7 @@ from xradio.measurement_set._utils._msv2.partition_queries import (
     partition_main_rows,
     partition_selection_digest,
     select_main_rows,
+    sorted_unique,
     validate_partition_scheme,
 )
 
@@ -425,6 +426,37 @@ def _main_key_columns(ms: str) -> dict[str, np.ndarray]:
     with tables.table(ms, readonly=True, ack=False) as main_tb:
         names = list(PARTITION_MAIN_KEY_COLUMNS) + ["ANTENNA2"]
         return {name: main_tb.getcol(name) for name in names}
+
+
+def test_sorted_unique_is_np_unique():
+    """sorted_unique gives what np.unique gives (values and dtype): integers
+    in a small range (by a mask), in a large one or one wider than their
+    dtype's positive values, and other values."""
+    rng = np.random.default_rng(1)
+    cases = [
+        rng.integers(-3, 40, 1000).astype(np.int32),
+        np.full(17, 5, dtype=np.int32),
+        np.array([-1, -1, 0, 7], dtype=np.int64),
+        np.array([2**31 - 1, 2**31 - 3, 2**31 - 1], dtype=np.int32),
+        np.array([-(2**31), -(2**31) + 2], dtype=np.int32),
+        np.array([0, 10**6, 3], dtype=np.int32),
+        np.array(list(range(-100, 101)) * 3, dtype=np.int8),
+        np.array([-32767, -3, 0, 5, 32766] * 40000, dtype=np.int16),
+        np.arange(-128, 128, dtype=np.int8),
+        np.arange(0, 256, dtype=np.uint8),
+        rng.integers(0, 200, 50).astype(np.uint32),
+        np.array([2**64 - 1, 2**64 - 2], dtype=np.uint64),
+        np.array([], dtype=np.int32),
+        np.array([[3, 1], [1, 2]], dtype=np.int32),
+        np.array([1.5, 0.5, 1.5]),
+        np.array(["b", "a", "b"]),
+        np.array([True, False, True]),
+        [4, 2, 4],
+    ]
+    for values in cases:
+        found, expected = sorted_unique(values), np.unique(values)
+        assert found.dtype == expected.dtype
+        np.testing.assert_array_equal(found, expected)
 
 
 @pytest.mark.parametrize("scheme", SCHEMES)

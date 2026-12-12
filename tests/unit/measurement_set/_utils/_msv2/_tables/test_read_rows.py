@@ -1187,6 +1187,279 @@ def test_read_rows_to_grid_channel_slice(rows_tb):
     np.testing.assert_array_equal(grid, expected)
 
 
+class SliceSpy:
+    """Table proxy that records the polarizations (first, last) of every
+    sliced read (getcolslice, getcolslicenp, ROW_READ_METHOD), also of the
+    tables selectrows makes."""
+
+    def __init__(self, tb, pols=None):
+        self._tb = tb
+        self.pols = [] if pols is None else pols
+
+    def __getattr__(self, name):
+        method = getattr(self._tb, name)
+        if name == "selectrows":
+            return lambda *args: SliceSpy(method(*args), self.pols)
+        if name == "getcolslicenp":
+
+            def read(col, out, blc, trc, *args):
+                self.pols.append((blc[-1], trc[-1]))
+                return method(col, out, blc, trc, *args)
+
+        elif name == "getcolslice":
+
+            def read(col, blc, trc, *args):
+                self.pols.append((blc[-1], trc[-1]))
+                return method(col, blc, trc, *args)
+
+        elif name == rr.ROW_READ_METHOD:
+
+            def read(col, rownrs, *cells):
+                self.pols.append((cells[0][-1], cells[1][-1]))
+                return method(col, rownrs, *cells)
+
+        else:
+            return method
+        return read
+
+
+@pytest.mark.parametrize("col", ["TSM_DATA", "TSM_FLAG"])
+@pytest.mark.parametrize(
+    "case", ["one_run", "whole_table", "runs_and_direct_segments", "fragmented"]
+)
+def test_read_rows_to_grid_reads_all_polarizations(rows_tb, col, case):
+    """With ``cell_pols``, a range of fewer polarizations is read with all of
+    them and taken from them, in every way of reading a grid (one run of
+    shuffled cells, a whole table, runs with direct segments, which are not
+    read straight into the grid then, scattered rows): the same values as
+    the range alone."""
+    tb, ref = rows_tb
+    rng = np.random.default_rng(7)
+    if case == "one_run":
+        rows = np.arange(10, 60)
+    elif case == "whole_table":
+        rows = np.arange(NROWS)
+    elif case == "fragmented":
+        rows = np.arange(0, NROWS, 3)
+    if case == "runs_and_direct_segments":
+        rows, gidx, nt, nb = make_plan_case(3)
+        plan = rr.make_row_grid_plan(rows, gidx, nt * nb, min_direct_rows=2)
+    else:
+        nt, nb = rows.size + 5, 1
+        gidx = rng.permutation(nt)[: rows.size]
+        plan = rr.make_row_grid_plan(rows, gidx, nt * nb)
+    chan = slice(1, 4)
+    for pol in range(NPOL):
+        expected = sentinel_buffer((nt, nb, 3, 1), ref[col].dtype)
+        expected[gidx // nb, gidx % nb] = ref[col][rows][:, chan, pol : pol + 1]
+        for cell_pols, read in ((0, (pol, pol)), (NPOL, (0, NPOL - 1))):
+            spy = SliceSpy(tb)
+            grid = sentinel_buffer(expected.shape, expected.dtype)
+            stats = rr.read_rows_to_grid(
+                spy,
+                col,
+                plan,
+                grid,
+                chan=chan,
+                pol=slice(pol, pol + 1),
+                min_read_bytes=0,
+                cell_pols=cell_pols,
+            )
+            np.testing.assert_array_equal(grid, expected)
+            assert spy.pols and set(spy.pols) == {read}, (pol, cell_pols)
+            if cell_pols:
+                assert "direct_rows" not in stats
+    # all the polarizations: read as they are
+    spy = SliceSpy(tb)
+    grid = sentinel_buffer((nt, nb, 3, NPOL), ref[col].dtype)
+    rr.read_rows_to_grid(
+        spy, col, plan, grid, chan=chan, pol=slice(0, NPOL), cell_pols=NPOL
+    )
+    assert grid[gidx // nb, gidx % nb].tolist() == ref[col][rows][:, chan].tolist()
+    assert set(spy.pols) == {(0, NPOL - 1)}
+
+
+def test_read_rows_to_grid_one_run_without_in_place_reads(rows_tb):
+    """Without in-place reads (arcae) the cells of one run of rows are read
+    straight into their (shuffled) cells, without a temporary, with getcol
+    calls of the run; of a whole table, of all its rows but the last, then
+    the last."""
+    tb, ref = rows_tb
+    for rows in (np.arange(10, 60), np.arange(NROWS)):
+        ncells = rows.size + 5
+        gidx = np.random.default_rng(1).permutation(ncells)[: rows.size]
+        plan = rr.make_row_grid_plan(rows, gidx, ncells)
+        spy = GetcolSpy(tb)
+        grid = sentinel_buffer((ncells, 1, NCHAN, NPOL), np.complex64)
+        stats = rr.read_rows_to_grid(spy, "TSM_DATA", plan, grid)
+        expected = sentinel_buffer(grid.shape, np.complex64)
+        expected[gidx, 0] = ref["TSM_DATA"][rows]
+        np.testing.assert_array_equal(grid, expected)
+        assert "max_tmp_bytes" not in stats and stats["scatter_rows"] == rows.size
+        whole = int(rows.size == NROWS)
+        calls = [(int(rows[0]), rows.size - whole)] + [(NROWS - 1, 1)] * whole
+        assert [(int(r[0]), r.size) for r in spy.rows_read] == calls
+        assert stats["calls"] == len(calls)
+
+
+@pytest.mark.parametrize("col", ["TSM_DATA", "TSM_FLAG"])
+def test_read_run_cells(rows_tb, monkeypatch, col):
+    """Without in-place reads (arcae) read_run_cells reads the range of the
+    cells of a run of rows, of the column's dtype, with one getcolslice call
+    if it holds at most GETCOL_MAX_BYTES, else with calls of at most
+    GETCOL_MAX_BYTES of the cells read (of the range alone, with sliced
+    reads); of a whole table, with calls of all its rows but the last, then
+    the last (never the whole column)."""
+    tb, ref = rows_tb
+    chan, pol = slice(1, 4), slice(0, NPOL)
+
+    def read(row0, nrow):
+        spy = GetcolSpy(tb)
+        values = rr.read_run_cells(spy, col, row0, nrow, chan, pol)
+        np.testing.assert_array_equal(
+            values, ref[col][row0 : row0 + nrow, chan, pol], strict=True
+        )
+        return spy, [(int(r[0]), r.size) for r in spy.rows_read]
+
+    # a whole table, which fits: all its rows but the last, then the last
+    assert read(0, NROWS)[1] == [(0, NROWS - 1), (NROWS - 1, 1)]
+    # (7 rows of the range: 3 channels of every polarization)
+    monkeypatch.setattr(rr, "GETCOL_MAX_BYTES", 7 * 3 * NPOL * ref[col].itemsize)
+    # a run that fits: one getcolslice call
+    assert read(30, 7)[1] == [(30, 7)]
+    # a longer run: calls of 7 rows of the range (sliced reads), else of 3 rows
+    # of whole cells (of twice the bytes)
+    spy, calls = read(30, 50)
+    step = 7 if rr.has_sliced_reads(spy) else 3
+    assert calls == [(30 + r, min(step, 50 - r)) for r in range(0, 50, step)]
+
+
+@pytest.mark.parametrize("col", ["TSM_DATA", "TSM_FLAG"])
+@pytest.mark.parametrize(
+    "case", ["one_run", "whole_table", "fragmented", "runs_and_direct_segments"]
+)
+@pytest.mark.parametrize(
+    "chan, pol, cell_pols",
+    [
+        (None, None, 0),
+        (slice(1, 5), slice(0, NPOL), 0),
+        (slice(0, 3), slice(1, 2), 0),
+        (slice(2, 6), slice(0, 1), NPOL),
+    ],
+)
+def test_read_rows_to_grid_reverse_channels(
+    rows_tb, monkeypatch, col, case, chan, pol, cell_pols
+):
+    """With ``reverse_channels`` the channels of every cell go into the grid
+    in reverse order, in every way of reading a grid (one run of shuffled
+    cells, a whole table, scattered rows, runs with direct segments, copied
+    as slices, and duplicated cells, the last row winning; whole cells,
+    ranges of channels and polarizations, a range of polarizations taken
+    from all of them; temporaries of a few rows; a grid of another dtype):
+    the values read in order, reversed. No row is read straight into the
+    grid."""
+    tb, ref = rows_tb
+    monkeypatch.setattr(rr, "MIN_SLICE_COPY_BYTES", 1)  # (every direct segment)
+    if case == "runs_and_direct_segments":
+        rows, gidx, nt, nb = make_plan_case(2, nt=15, nb=9, keep=0.95, n_dup=5)
+    else:
+        rows = {
+            "one_run": np.arange(10, 60),
+            "whole_table": np.arange(NROWS),
+            "fragmented": np.arange(0, NROWS, 3),
+        }[case]
+        nt, nb = rows.size + 5, 1
+        gidx = np.random.default_rng(3).permutation(nt)[: rows.size]
+    plan = rr.make_row_grid_plan(rows, gidx, nt * nb, min_direct_rows=2)
+    values = ref[col][rows][:, chan or slice(None), pol or slice(None)]
+    expected = sentinel_buffer((nt, nb) + values.shape[1:], values.dtype)
+    expected[gidx // nb, gidx % nb] = values[:, ::-1]
+    dtypes = [values.dtype] + ([np.dtype(np.complex128)] if col == "TSM_DATA" else [])
+    for dtype in dtypes:
+        for max_elems, max_tmp_bytes in (
+            (rr.DEFAULT_MAX_ELEMS, rr.DEFAULT_MAX_TMP_BYTES),
+            (40, 200),
+        ):
+            grid = expected.astype(dtype)
+            grid[gidx // nb, gidx % nb] = SENTINEL[values.dtype]
+            stats = rr.read_rows_to_grid(
+                tb,
+                col,
+                plan,
+                grid,
+                chan=chan,
+                pol=pol,
+                max_elems=max_elems,
+                max_tmp_bytes=max_tmp_bytes,
+                min_read_bytes=0,
+                cell_pols=cell_pols,
+                reverse_channels=True,
+            )
+            np.testing.assert_array_equal(grid, expected.astype(dtype))
+            assert "direct_rows" not in stats
+
+
+def test_read_rows_to_grid_reverse_channels_needs_2d_cells(rows_tb):
+    tb, _ = rows_tb
+    grid = np.empty((4, 1, NPOL), np.float32)
+    for nrows in [4, 0]:
+        plan = rr.make_row_grid_plan(np.arange(nrows), np.arange(nrows), 4)
+        with pytest.raises(ValueError, match="2-D"):
+            rr.read_rows_to_grid(tb, "SSM_WEIGHT", plan, grid, reverse_channels=True)
+    with pytest.raises(ValueError, match="dst_cells"):
+        rr._read_cells_getcol(tb, "SSM_WEIGHT", grid, None, 0, 4, reverse=True)
+
+
+def _assign_cells_cases(dtype, rng):
+    """(name, dst, the key of its view, index, src) of assign_cells."""
+
+    def make(*shape, dt=dtype):
+        dt = np.dtype(dt)
+        if dt == np.bool_:
+            return rng.random(shape) < 0.5
+        size = int(np.prod(shape)) * dt.itemsize  # any bits (NaNs, -0.0)
+        return rng.integers(0, 256, size, dtype=np.uint8).view(dt).reshape(shape)
+
+    cells = np.array([7, 2, 2, 9, 0, 5, 7])  # repeated cells: the last wins
+    k = cells.size
+    rev, whole = (slice(None), slice(None, None, -1)), ()
+    cases = [
+        ("dst reversed", (10, 6, 2), rev, cells, make(k, 6, 2)),
+        ("src reversed", (10, 6, 2), whole, cells, make(k, 6, 2)[:, ::-1]),
+        ("both reversed", (10, 6, 2), rev, cells, make(k, 6, 2)[:, ::-1]),
+        ("slice", (10, 6, 2), rev, slice(2, 9), make(7, 6, 2)),
+        ("cells and channels", (10, 6, 2), rev, (cells, slice(1, 4)), make(k, 3, 2)),
+        ("polarization range", (10, 6, 2), rev, cells, make(k, 6, 4)[..., 1:3]),
+        ("polarization step", (10, 6, 2), rev, cells, make(k, 6, 4)[..., ::2]),
+        ("one polarization", (10, 6, 1), rev, cells, make(k, 6, 1)),
+        ("broadcast", (10, 6, 2), rev, cells, make(6, 2)),
+        ("no cells", (10, 6, 2), rev, cells[:0], make(0, 6, 2)),
+        ("1-D cells", (10, 2), whole, cells, make(k, 2)),
+        ("scalars", (10,), whole, cells, make(k)),
+    ]
+    for name, shape, view, index, src in cases:
+        yield name, make(*shape), view, index, src
+    if np.dtype(dtype).kind == "c":
+        src = (rng.normal(size=(k, 6, 2)) + 1j).astype(dtype)  # (finite values)
+        yield "cast", make(10, 6, 2, dt=np.complex128), rev, cells, src
+
+
+@pytest.mark.parametrize(
+    "dtype", [np.complex64, np.float64, np.int32, np.int16, np.bool_]
+)
+def test_assign_cells_is_assignment(dtype):
+    """assign_cells(dst, index, src) is ``dst[index] = src``, bit for bit:
+    with the channels of either reversed, int arrays (repeated cells, none),
+    slices and tuples of them as index, a range, one or a step of
+    polarizations, broadcasting, 1-D and scalar cells, a cast."""
+    rng = np.random.default_rng(11)
+    for name, base, view, index, src in _assign_cells_cases(dtype, rng):
+        got, expected = base.copy(), base.copy()
+        rr.assign_cells(got[view], index, src)
+        expected[view][index] = src
+        assert got.tobytes() == expected.tobytes(), name
+
+
 def test_read_rows_to_grid_rejects_wrong_grid(rows_tb):
     tb, _ = rows_tb
     plan = rr.make_row_grid_plan(np.arange(4), np.arange(4), 4)
@@ -1266,6 +1539,289 @@ def test_main_table_rows_plans_follow_new_index_arrays(rows_tb):
     assert part.grid_plan(tidxs.tolist(), bidxs, (nt, nb)).gidx.size == nt * nb
     part.release_plans()
     assert part._grid_plan is None and part._time_chunk_rows is None
+
+
+# the scalar columns of the test table that SharedMainColumns reads
+SHARED_COLUMNS = ["SCALAR_INT", "SCALAR_DOUBLE"]
+
+
+class GetcolTable:
+    """
+    ``tb`` without in-place reads (as the arcae shim), its getcol calls
+    recorded; ``returned`` changes what they return.
+    """
+
+    def __init__(self, tb):
+        self._tb = tb
+        self.calls = []
+        self.returned = lambda values: values
+
+    def __getattr__(self, name):
+        if name in rr.IN_PLACE_READ_METHODS:
+            raise AttributeError(name)
+        return getattr(self._tb, name)
+
+    def getcol(self, col, startrow=0, nrow=-1, rowincr=1):
+        self.calls.append((col, startrow, nrow))
+        return self.returned(self._tb.getcol(col, startrow, nrow, rowincr))
+
+
+def test_read_scalar_column(rows_tb):
+    """
+    All rows of a scalar column in an array of its dtype: read in place
+    (read_row_range), or with one getcol of the whole column from a table
+    without in-place reads, which raises for values of another dtype or shape.
+    """
+    tb, ref = rows_tb
+    table = GetcolTable(tb)
+    for read_from in (tb, table):
+        for col in SHARED_COLUMNS:
+            values = rr.read_scalar_column(read_from, col)
+            assert values.dtype == rr.column_dtype(tb, col)
+            np.testing.assert_array_equal(values, ref[col])
+        with pytest.raises(TypeError, match="NAME"):
+            rr.read_scalar_column(read_from, "NAME")
+    assert table.calls == [(col, 0, -1) for col in SHARED_COLUMNS]
+    for returned in (
+        lambda values: values.astype(np.int64),
+        lambda values: values[:, None],
+    ):
+        table.returned = returned
+        with pytest.raises(TypeError, match="Column SCALAR_INT read as"):
+            rr.read_scalar_column(table, "SCALAR_INT")
+
+
+class ScalarColumnsTable(GetcolTable):
+    """
+    ``GetcolTable`` that reads several scalar columns with one call (as the
+    arcae shim's ``getscalarcols``), those calls recorded too; ``together``
+    changes what they return.
+    """
+
+    def __init__(self, tb):
+        super().__init__(tb)
+        self.together = lambda values: values
+
+    def getscalarcols(self, cols):
+        self.calls.append(("getscalarcols", list(cols)))
+        values = {col: self._tb.getcol(col) for col in cols if self.isscalarcol(col)}
+        return self.together(values)
+
+
+def test_read_scalar_columns(rows_tb):
+    """
+    All rows of several scalar columns of a table that reads them together
+    (the arcae shim), as read_scalar_column reads each, without the columns
+    that it does not have or cannot read so; none for other tables.
+    """
+    tb, ref = rows_tb
+    values = rr.read_scalar_columns(
+        tb, ["SCALAR_INT", "NAME", "MISSING", "SCALAR_DOUBLE"]
+    )
+    if hasattr(tb, "getscalarcols"):
+        assert list(values) == SHARED_COLUMNS
+        for col in SHARED_COLUMNS:
+            np.testing.assert_array_equal(values[col], ref[col], strict=True)
+    else:
+        assert values == {}
+
+
+def spy_column_reads(monkeypatch):
+    """
+    The columns read for all the rows of a table (``read_scalar_column``,
+    which only SharedMainColumns calls) and per partition
+    (``read_column_rows``), in the order of the reads (that return).
+    """
+    reads = {"shared": [], "partition": []}
+
+    def spy_on(kind, read):
+        def spy(table, col, *args, **kwargs):
+            values = read(table, col, *args, **kwargs)
+            reads[kind].append(col)
+            return values
+
+        return spy
+
+    monkeypatch.setattr(
+        rr, "read_scalar_column", spy_on("shared", rr.read_scalar_column)
+    )
+    monkeypatch.setattr(
+        rr, "read_column_rows", spy_on("partition", rr.read_column_rows)
+    )
+    return reads
+
+
+@pytest.mark.parametrize("selection", ["all", "one_row", "few_runs", "fragmented"])
+def test_main_table_rows_shared_columns(rows_tb, selection, monkeypatch):
+    """
+    While shared columns of its table are active, MainTableRows.getcol of a
+    scalar column takes a copy of the partition's rows from them (the values
+    and dtype of a read of its own), each column read once for all the
+    partitions; the other columns are read per partition.
+    """
+    tb, ref = rows_tb
+    rows = ROW_SELECTIONS[selection]
+    cols = SHARED_COLUMNS + ["NAME", "SSM_WEIGHT", "TSM_DATA"]
+    dtypes = {col: rr.MainTableRows(tb, rows).getcol(col).dtype for col in cols}
+    start, n = rows.size // 3, (rows.size + 1) // 2
+    reads = spy_column_reads(monkeypatch)
+    shared = rr.SharedMainColumns(tb)
+    with rr.activate_shared_columns(shared) as active:
+        assert active is shared
+        for part in (rr.MainTableRows(tb, rows), rr.MainTableRows(tb, rows)):
+            for col in cols:
+                values = part.getcol(col)
+                np.testing.assert_array_equal(values, ref[col][rows])
+                assert values.dtype == dtypes[col]
+                np.testing.assert_array_equal(
+                    part.getcol(col, start, n), ref[col][rows[start : start + n]]
+                )
+            for col in SHARED_COLUMNS:
+                values = part.getcol(col)
+                assert not np.shares_memory(values, shared.column(col))
+                values[...] = 0
+                np.testing.assert_array_equal(part.getcol(col), ref[col][rows])
+                empty = part.getcol(col, 0, 0)
+                assert empty.shape == (0,) and empty.dtype == dtypes[col]
+    assert reads["shared"] == SHARED_COLUMNS
+    assert reads["partition"] == 2 * [col for col in cols[2:] for _ in range(2)]
+    for col in SHARED_COLUMNS:
+        assert not shared.column(col).flags.writeable
+        np.testing.assert_array_equal(shared.column(col), ref[col])
+    assert shared.column("NAME") is None and shared.column("TSM_DATA") is None
+
+
+def test_shared_columns_read_together(rows_tb, monkeypatch):
+    """
+    The SharedMainColumns of a table that reads several scalar columns with
+    one call read those of SHARED_COLUMN_NAMES so at the first request, into
+    the values and dtypes of read_scalar_column. The columns that this read
+    does not give as it would (or all, if it fails) are read with
+    read_scalar_column, once.
+    """
+    tb, ref = rows_tb
+    rows = ROW_SELECTIONS["few_runs"]
+    monkeypatch.setattr(
+        rr, "SHARED_COLUMN_NAMES", ("SCALAR_DOUBLE", "NAME", "SCALAR_INT", "MISSING")
+    )
+
+    def fail(values):
+        raise OSError("simulated read failure")
+
+    def int64(values):
+        return {col: values.astype(np.int64) for col, values in values.items()}
+
+    reads = spy_column_reads(monkeypatch)
+    for together, read_alone in (
+        (lambda values: values, []),
+        (lambda values: {"SCALAR_INT": values["SCALAR_INT"]}, ["SCALAR_DOUBLE"]),
+        (int64, ["SCALAR_INT", "SCALAR_DOUBLE"]),
+        (fail, ["SCALAR_INT", "SCALAR_DOUBLE"]),
+    ):
+        table = ScalarColumnsTable(tb)
+        table.together = together
+        reads["shared"].clear()
+        shared = rr.SharedMainColumns(table)
+        with rr.activate_shared_columns(shared):
+            for _ in range(2):
+                part = rr.MainTableRows(table, rows)
+                for col in SHARED_COLUMNS:
+                    np.testing.assert_array_equal(
+                        part.getcol(col), ref[col][rows], strict=True
+                    )
+        assert table.calls == [
+            ("getscalarcols", ["SCALAR_DOUBLE", "NAME", "SCALAR_INT"]),
+            *((col, 0, -1) for col in read_alone),
+        ]
+        assert reads == {"shared": read_alone, "partition": []}
+        for col in SHARED_COLUMNS:
+            assert not shared.column(col).flags.writeable
+
+
+def test_shared_columns_serve_their_table_in_their_block(
+    rows_table, rows_tb, monkeypatch
+):
+    """
+    Shared columns serve the reads of their table (handle) only, while the
+    ``with`` block that activates them is active (not in a block within it
+    that activates None).
+    """
+    path, _ = rows_table
+    tb, _ = rows_tb
+    part = rr.MainTableRows(tb, ROW_SELECTIONS["few_runs"])
+    reads = spy_column_reads(monkeypatch)
+    other = tables.table(path, readonly=True, ack=False)
+    try:
+        part.getcol("SCALAR_INT")
+        with rr.activate_shared_columns(rr.SharedMainColumns(tb)):
+            rr.MainTableRows(other, part.rows).getcol("SCALAR_INT")
+            with rr.activate_shared_columns(None) as active:
+                assert active is None
+                part.getcol("SCALAR_INT")
+            assert reads == {"shared": [], "partition": ["SCALAR_INT"] * 3}
+            part.getcol("SCALAR_INT")
+        part.getcol("SCALAR_INT")
+    finally:
+        other.close()
+    assert reads == {"shared": ["SCALAR_INT"], "partition": ["SCALAR_INT"] * 4}
+
+
+def test_shared_columns_failed_read_falls_back(rows_tb, monkeypatch):
+    """
+    A column whose shared read fails is read per partition (that meet their
+    own errors), without another shared read.
+    """
+    tb, ref = rows_tb
+    rows = ROW_SELECTIONS["fragmented"]
+    failed = []
+
+    def failing_read(table, col, *args, **kwargs):
+        failed.append(col)
+        raise OSError("simulated read failure")
+
+    monkeypatch.setattr(rr, "read_scalar_column", failing_read)
+    shared = rr.SharedMainColumns(tb)
+    with rr.activate_shared_columns(shared):
+        for _ in range(2):
+            np.testing.assert_array_equal(
+                rr.MainTableRows(tb, rows).getcol("SCALAR_INT"),
+                ref["SCALAR_INT"][rows],
+            )
+    assert failed == ["SCALAR_INT"] and shared.column("SCALAR_INT") is None
+
+
+@pytest.mark.parametrize("selection", ["all", "fragmented"])
+def test_shared_columns_rows_beyond_the_shared_read(rows_tb, selection, monkeypatch):
+    """
+    Rows of a partition beyond those of a shared column (of a table that has
+    lost rows since the partition was made) are read by the partition: the
+    error of a read without shared columns, not fewer values.
+    """
+    tb, _ = rows_tb
+    part = rr.MainTableRows(tb, ROW_SELECTIONS[selection])
+    monkeypatch.setattr(tb, "nrows", lambda: NROWS // 2)
+    read = rr.read_scalar_column  # (a whole getcol does not ask for nrows)
+    monkeypatch.setattr(
+        rr, "read_scalar_column", lambda table, col: read(table, col)[: NROWS // 2]
+    )
+    with rr.activate_shared_columns(rr.SharedMainColumns(tb)) as shared:
+        with pytest.raises(IndexError, match="out of range"):
+            part.getcol("SCALAR_INT")
+        assert shared.column("SCALAR_INT").size == NROWS // 2
+
+
+def test_shared_columns_conditions(rows_tb, monkeypatch):
+    """
+    The scalar columns of MAIN are shared by two partitions or more of half
+    of its rows or more, in a table of at most SHARED_COLUMNS_MAX_ROWS rows.
+    """
+    tb, _ = rows_tb
+    shared = rr.shared_columns(tb, 2, NROWS // 2)
+    assert isinstance(shared, rr.SharedMainColumns) and shared.table is tb
+    assert rr.shared_columns(tb, 1, NROWS) is None
+    assert rr.shared_columns(tb, 3, NROWS // 2 - 1) is None
+    monkeypatch.setattr(rr, "SHARED_COLUMNS_MAX_ROWS", NROWS - 1)
+    assert rr.shared_columns(tb, 2, NROWS) is None
 
 
 @pytest.mark.parametrize("time_ordered", [True, False])

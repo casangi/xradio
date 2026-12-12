@@ -595,6 +595,150 @@ def test_failed_reads_of_undefined_cells_do_not_read_cell_shapes(
             tb.getcol(col)
 
 
+@pytest.mark.parametrize(
+    "valuetype",
+    ["boolean", "uchar", "short", "ushort", "int", "uint", "int64"]
+    + ["float", "double", "complex", "dcomplex"],
+)
+def test_cell_slices_read_into_an_array(tmp_path, valuetype):
+    """Slices of cells are read into an array of the column's dtype, with
+    the values and dtype that arcae's conversion gives; reads of undefined
+    cells raise as before, and a cell whose first value has the bytes of
+    _UNREAD is read again."""
+    desc = tables.maketabdesc(
+        [tables.makearrcoldesc("V", 0, ndim=2, valuetype=valuetype)]
+    )
+    dtype = tables._VALUETYPE_TO_DTYPE[valuetype]
+    boolean = dtype.kind == "b"
+    values = np.arange(4 * 6 * 2) % 2 if boolean else np.arange(4 * 6 * 2)
+    values = values.astype(dtype).reshape(4, 6, 2)
+    unread = np.frombuffer(bytes([tables._UNREAD]) * dtype.itemsize, dtype)[0]
+    if not boolean:
+        values[3, 1, 0] = unread
+    with tables.table(str(tmp_path / "v.tbl"), desc, nrow=5, readonly=False) as tb:
+        for row in range(4):
+            tb.putcell("V", row, values[row])
+    with tables.table(str(tmp_path / "v.tbl")) as tb:
+        read_into = []
+        getcol_into = tb._getcol_into
+
+        def spy(*args):
+            data = getcol_into(*args)
+            read_into.append(data is not None)
+            return data
+
+        tb._getcol_into = spy
+        index = (slice(0, 4), slice(1, 5), slice(0, 2))
+        read = tb.getcolslice("V", [1, 0], [4, 1], [], 0, 4)
+        np.testing.assert_array_equal(read, values[index], strict=True)
+        index = (np.array([1, 2]), slice(1, 5), slice(0, 2))
+        converted = tb._convert_read(tb._t.getcol("V", index=index), "V")
+        read = tb.getcolrows("V", [1, 2], [1, 0], [4, 1])
+        np.testing.assert_array_equal(read, converted, strict=True)
+        np.testing.assert_array_equal(read, values[[1, 2], 1:5], strict=True)
+        np.testing.assert_array_equal(
+            tb.getcellslice("V", 3, [0, 1], [5, 1]), values[3, :, 1:], strict=True
+        )
+        # (row 3 starts with _UNREAD's bytes, but booleans)
+        assert read_into == [boolean, True, True]
+        for read in (
+            lambda: tb.getcolslice("V", [1, 0], [4, 1], [], 2, 3),
+            lambda: tb.getcolrows("V", [0, 4], [1, 0], [4, 1]),
+            lambda: tb.getcellslice("V", 4, [0, 1], [5, 1]),
+        ):
+            with pytest.raises(RuntimeError, match="not defined"):
+                read()
+
+
+def test_cell_slices_read_as_index_arrays(tmp_path, monkeypatch):
+    """The cell slices of a read into an array reach arcae as index arrays,
+    views of _INDICES (the rows as given); a slice that ends beyond them as a
+    slice. The values are those of the slices."""
+    desc = tables.maketabdesc([tables.makearrcoldesc("V", 0.0, ndim=2)])
+    values = np.arange(4 * 6 * 2, dtype=float).reshape(4, 6, 2)
+    with tables.table(str(tmp_path / "v.tbl"), desc, nrow=4, readonly=False) as tb:
+        tb.putcol("V", values)
+    with tables.table(str(tmp_path / "v.tbl")) as tb:
+        arcae_table, indexes, indices = tb._t, [], tables._INDICES
+
+        class Spy:
+            def __getattr__(self, name):
+                return getattr(arcae_table, name)
+
+            def getcol(self, column, index=None, result=None):
+                indexes.append(index)
+                return arcae_table.getcol(column, index=index, result=result)
+
+        tb._t = Spy()
+        try:
+            read = tb.getcolslice("V", [1, 0], [4, 1], [], 1, 3)
+            np.testing.assert_array_equal(read, values[1:4, 1:5], strict=True)
+            read = tb.getcolrows("V", [0, 2], [1, 1], [3, 1])
+            np.testing.assert_array_equal(read, values[[0, 2], 1:4, 1:], strict=True)
+            monkeypatch.setattr(tables, "_INDICES", tables._INDICES[:2])
+            read = tb.getcolslice("V", [1, 0], [4, 1], [], 1, 3)
+            np.testing.assert_array_equal(read, values[1:4, 1:5], strict=True)
+        finally:
+            tb._t = arcae_table
+    (rows, chans, pols), (row_numbers, *cells), (_, chan_slice, pol_index) = indexes
+    assert rows == slice(1, 4)
+    np.testing.assert_array_equal(row_numbers, [0, 2])
+    expected_indexes = ([1, 2, 3, 4], [0, 1], [1, 2, 3], [1], [0, 1])
+    for index, expected in zip(
+        (chans, pols, *cells, pol_index), expected_indexes, strict=True
+    ):
+        np.testing.assert_array_equal(index, expected, strict=True)
+        assert index.dtype == np.int64 and np.shares_memory(index, indices)
+    assert chan_slice == slice(1, 5, 1)
+
+
+def test_scalar_columns_with_one_arcae_read(tmp_path):
+    """getscalarcols reads all the rows of scalar columns of numeric or bool
+    values with one arcae read, as getcol reads them; it leaves out the other
+    columns (complex values, strings, arrays)."""
+    desc = tables.maketabdesc(
+        [
+            tables.makescacoldesc("I", 0, valuetype="int"),
+            tables.makescacoldesc("F", 0.0, valuetype="float"),
+            tables.makescacoldesc("D", 0.0, valuetype="double"),
+            tables.makescacoldesc("B", False, valuetype="boolean"),
+            tables.makescacoldesc("C", 0j, valuetype="complex"),
+            tables.makescacoldesc("S", "", valuetype="string"),
+            tables.makearrcoldesc("A", 0.0, shape=[2], valuetype="double"),
+        ]
+    )
+    path = str(tmp_path / "scalars.tbl")
+    with tables.table(path, desc, nrow=5, readonly=False) as tb:
+        tb.putcol("I", np.arange(5, dtype=np.int32) - 2)
+        tb.putcol("F", np.linspace(-1, 1, 5, dtype=np.float32))
+        tb.putcol("D", np.linspace(4e9, 5e9, 5))
+        tb.putcol("B", np.array([True, False, False, True, True]))
+        tb.putcol("C", np.arange(5) * (1 + 1j))
+        tb.putcol("S", np.array(list("abcde")))
+        tb.putcol("A", np.ones((5, 2)))
+    calls = []
+    with tables.table(path) as tb:
+        columns = tb.colnames()
+        expected = {col: tb.getcol(col) for col in ("I", "F", "D", "B")}
+        arcae_table = tb._t
+
+        class Spy:
+            def __getattr__(self, name):
+                calls.append(name)
+                return getattr(arcae_table, name)
+
+        tb._t = Spy()
+        try:
+            got = tb.getscalarcols(columns)
+            assert tb.getscalarcols(["C", "S", "A"]) == {}
+        finally:
+            tb._t = arcae_table
+    assert calls == ["to_arrow"]
+    assert got.keys() == expected.keys()
+    for col, values in expected.items():
+        np.testing.assert_array_equal(got[col], values, strict=True)
+
+
 def test_writes_of_another_shape_reshape_variable_shaped_cells(tmp_path):
     """Like python-casacore, putcell and putcol reshape the defined cells of
     a variable-shaped column (arcae writes into the cell's shape)."""
@@ -619,6 +763,145 @@ def test_iswritable(tmp_path):
         assert tb.iswritable()
     with tables.table(path) as tb:
         assert not tb.iswritable()
+
+
+@pytest.mark.parametrize(
+    "lockoptions, unsynced",
+    [({"option": "usernoread"}, True), ("nolock", True), ("default", False)],
+)
+def test_read_only_rows_and_writability_without_arcae_calls(
+    tmp_path, lockoptions, unsynced
+):
+    """A read-only table that never synchronizes with the table's writers
+    (user locking without read locks, or no locking) asks arcae its number
+    of rows once: it stays that of its open, as its reads do (other tables
+    ask every time); a read-only table answers iswritable without arcae (an
+    arcae call waits for a free instance of the table's pool). Closed, it
+    fails as other tables do."""
+    path = str(tmp_path / "rows.tbl")
+    desc = tables.maketabdesc([tables.makescacoldesc("S", 0)])
+    tables.table(path, desc, nrow=2, readonly=False).close()
+    calls = []
+    with tables.table(path, lockoptions=lockoptions) as tb:
+        arcae_table = tb._t
+
+        class Spy:
+            def __getattr__(self, name):
+                calls.append(name)
+                return getattr(arcae_table, name)
+
+        tb._t = Spy()
+        try:
+            assert tb.nrows() == 2 and not tb.iswritable()
+            with tables.table(path, readonly=False) as writer:
+                writer.addrows(1)
+            nrows = tb.nrows()
+            assert nrows == 2 or not unsynced
+        finally:
+            tb._t = arcae_table
+    assert calls == ["nrow"] * (1 if unsynced else 2)
+    for call in (tb.nrows, tb.iswritable):
+        with pytest.raises(ValueError, match="TableProxy is closed"):
+            call()
+
+
+@pytest.mark.parametrize(
+    "lockoptions, unsynced",
+    [({"option": "usernoread"}, True), ("nolock", True), ("default", False)],
+)
+def test_read_only_descriptions_without_arcae_calls(tmp_path, lockoptions, unsynced):
+    """A read-only table that never synchronizes with the table's writers
+    reads its table description once: the column descriptions, the table
+    description (a copy), the keywords and the column names are those of its
+    open. Other read-only tables read the column descriptions once and ask
+    arcae for the rest every time."""
+    path = str(tmp_path / "desc.tbl")
+    desc = tables.maketabdesc(
+        [tables.makescacoldesc("S", 0), tables.makearrcoldesc("A", 0.0, ndim=1)]
+    )
+    with tables.table(path, desc, nrow=2, readonly=False) as tb:
+        tb.putkeyword("K", 1)
+    calls = []
+    with tables.table(path, lockoptions=lockoptions) as tb:
+        arcae_table = tb._t
+        expected = {
+            "desc": arcae_table.tabledesc(),
+            "colnames": arcae_table.columns(),
+            "S": arcae_table.getcoldesc("S"),
+            "A": arcae_table.getcoldesc("A"),
+        }
+
+        class Spy:
+            def __getattr__(self, name):
+                calls.append(name)
+                return getattr(arcae_table, name)
+
+        tb._t = Spy()
+        try:
+            for _ in range(2):
+                assert tb.colnames() == expected["colnames"]
+            for _ in range(2):
+                got = tb.getdesc()
+                assert got == expected["desc"]
+                got["S"].clear()
+            for col in ("S", "A"):
+                assert tb.getcoldesc(col) == expected[col]
+                tb.getcoldesc(col).clear()
+            assert tb.getcoldesc("S") == expected["S"]
+            with tables.table(path, readonly=False) as writer:
+                writer.putkeyword("K", 2)
+            keywords = tb.getkeywords()
+            assert keywords == {"K": 1} or not unsynced
+        finally:
+            tb._t = arcae_table
+    assert calls == (
+        ["columns", "tabledesc"]
+        if unsynced
+        else ["columns", "columns", "tabledesc", "tabledesc", "tabledesc", "tabledesc"]
+    )
+
+
+@pytest.mark.parametrize(
+    "lockoptions, unsynced",
+    [({"option": "usernoread"}, True), ("nolock", True), ("default", False)],
+)
+def test_read_only_data_managers_without_arcae_calls(tmp_path, lockoptions, unsynced):
+    """A read-only table that never synchronizes with the table's writers
+    reads its data manager info once (a copy for every call): that of its
+    open. Other tables ask arcae every time. Closed, it fails as other
+    tables do."""
+    path = str(tmp_path / "dm.tbl")
+    desc = tables.maketabdesc(
+        [tables.makescacoldesc("S", 0), tables.makearrcoldesc("A", 0.0, ndim=1)]
+    )
+    tables.table(path, desc, nrow=2, readonly=False).close()
+    calls = []
+    with tables.table(path, lockoptions=lockoptions) as tb:
+        arcae_table = tb._t
+        expected = arcae_table.getdminfo()
+
+        class Spy:
+            def __getattr__(self, name):
+                calls.append(name)
+                return getattr(arcae_table, name)
+
+        tb._t = Spy()
+        try:
+            got = tb.getdminfo()
+            assert got == expected
+            got.clear()
+            group = tb.getdminfo("A")
+            assert "A" in group["COLUMNS"]
+            group["COLUMNS"].clear()
+            with tables.table(path, readonly=False) as writer:
+                writer.addcols(tables.makescacoldesc("T", 0.0))
+            got = tb.getdminfo()
+            assert got == expected or not unsynced
+        finally:
+            tb._t = arcae_table
+    assert calls == ["getdminfo"] * (1 if unsynced else 3)
+    with pytest.raises(ValueError, match="TableProxy is closed"):
+        tb.getdminfo()
 
 
 def test_query_name_writes_a_reference_table(tmp_path):

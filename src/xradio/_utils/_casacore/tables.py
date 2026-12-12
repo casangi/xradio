@@ -6,6 +6,7 @@ from collections.abc import Generator
 from contextlib import contextmanager
 
 from xradio._utils._casacore.backend import tables
+from xradio._utils.env import env_int
 
 # common casacore table handling code
 
@@ -107,13 +108,7 @@ def extract_table_attributes(infile: str) -> dict[str, dict]:
 
 
 def _get_default_ninstances() -> int:
-    env_val = os.environ.get("XRADIO_ARCAE_NINSTANCES")
-    if env_val is not None:
-        try:
-            return max(1, int(env_val))
-        except ValueError:
-            pass
-    return 1
+    return env_int("XRADIO_ARCAE_NINSTANCES", default=1, minimum=1)
 
 
 def _make_table_ro(infile: str, ninstances: int | None = None) -> tables.table:

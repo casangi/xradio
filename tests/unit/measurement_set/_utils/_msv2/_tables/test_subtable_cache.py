@@ -49,7 +49,7 @@ def test_activate_subtable_cache_is_per_thread():
         ("ANTENNA", True),
         ("ASDM_STATION", True),
         ("POINTING", False),
-        ("FIELD", False),
+        ("FIELD", True),
         ("PHASE_CAL", False),
         ("FIELD/EPHEM0_Venus.tab", False),
     ],

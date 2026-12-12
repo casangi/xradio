@@ -409,7 +409,8 @@ def test_pointing_columns_built_once_across_threads(
             ms, antenna_names([int(name[3:])]), (utimes[0], utimes[-1]), None
         )
         assert_xds_bit_identical(expected, xds)
-    assert cache.stats["value_builds"] == 1
+    # (the pointing columns, and the POINTING attributes: extract_table_attributes)
+    assert cache.stats["value_builds"] == 2
     assert cache.stats["pointing_cached"] == NANTS
 
 

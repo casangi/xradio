@@ -20,6 +20,9 @@ from xradio.measurement_set._utils._asdm import asdm_backend_arrays
 from xradio.measurement_set._utils._asdm._utils._bdf.load_time import (
     load_times_from_partition_bdfs,
 )
+from xradio.measurement_set._utils._asdm._utils.load_time_metadata import (
+    load_times_from_partition_metadata,
+)
 from xradio.measurement_set._utils._asdm._utils.metadata_tables import (
     exp_asdm_table_to_df,
 )
@@ -234,7 +237,13 @@ def create_correlated_xds(
         bdf_spw_id,
         time_vars,
         time_indices_by_bdf,
-    ) = create_coordinates(asdm, partition_descr, is_spectrum_xds)
+    ) = create_coordinates(
+        asdm,
+        partition_descr,
+        is_spectrum_xds,
+        time_source,
+        is_radiometer=xds.attrs["processor_info"]["type"] == "RADIOMETER",
+    )
     xds = _assign_coords_and_attributes(xds, coords, coord_attrs)
 
     xds = xds.assign(time_vars)
@@ -439,11 +448,75 @@ def create_data_vars(
     return data_vars
 
 
+def _load_partition_times(
+    asdm: pyasdm.ASDM,
+    partition_descr: dict[str, np.ndarray],
+    scans_metadata_df: pd.DataFrame,
+    time_source: str,
+    is_radiometer: bool,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, dict]:
+    """Load partition times from metadata, falling back to the BDFs when needed.
+
+    With ``time_source="metadata"`` this loads the times from the ASDM metadata
+    whenever possible, which avoids opening the BDFs for a quick open. WVR /
+    radiometer partitions are the exception: their Main metadata does not
+    reliably match the BDF time count, so they always use the BDF path.
+    Non-monotonic metadata times also fall back to the BDF path.
+
+    Parameters
+    ----------
+    asdm : pyasdm.ASDM
+        ASDM object containing the Main table.
+    partition_descr : dict[str, np.ndarray]
+        Partition metadata used to select Main rows and BDFs.
+    scans_metadata_df : pandas.DataFrame
+        Rows of the Scan table for the partition's scans, used by the BDF
+        fallback.
+    time_source : str
+        ``"bdf"`` to read the BDF subset headers, or ``"metadata"`` to
+        reconstruct nominal times from the Main table when possible.
+    is_radiometer : bool
+        Whether the partition comes from a radiometer/WVR processor. Such
+        partitions always use the BDF path.
+
+    Returns
+    -------
+    tuple
+        Five values, in order:
+
+        - ``time_centers``: integration midpoints, in Unix seconds.
+        - ``durations``: integration durations, in seconds.
+        - ``actual_times``: actual time centroids, in Unix seconds.
+        - ``actual_durations``: actual durations, in seconds.
+        - ``time_indices_by_bdf``: mapping with ``bdf_names`` and the
+          corresponding ``bdf_start`` time offsets.
+    """
+    if time_source == "metadata" and not is_radiometer:
+        times = load_times_from_partition_metadata(asdm, partition_descr)
+        time_diffs = np.diff(times[0])
+        if np.all(time_diffs > 0) or np.all(time_diffs < 0):
+            return times
+        # The Main table can have overlapping periods; keep correctness by
+        # falling back to the times stored in the BDFs.
+        xradio_logger().warning(
+            "Metadata times are not monotonic; reading times from the BDFs"
+        )
+    elif time_source == "metadata":
+        xradio_logger().info(
+            "time_source='metadata' does not apply to radiometer partitions; "
+            "reading times from the BDFs"
+        )
+
+    return load_times_from_partition_bdfs(partition_descr["BDFPath"], scans_metadata_df)
+
+
 def create_coordinates(
     asdm: pyasdm.ASDM,
     partition_descr: dict[str, np.ndarray],
     is_spectrum_xds: bool = False,
-) -> tuple[dict, dict, int, int, dict]:
+    time_source: str = "bdf",
+    is_radiometer: bool = False,
+) -> tuple[dict, dict, int, int, int, dict, dict]:
     """
     Create partition coordinates, coordinate attributes, and time variables.
 
@@ -462,6 +535,15 @@ def create_coordinates(
     is_spectrum_xds : bool, default False
         If true, create antenna coordinates for spectrum data. Otherwise,
         create baseline and UVW-label coordinates.
+    time_source : str, default "bdf"
+        Where the time coordinate comes from. ``"bdf"`` reads the BDF subset
+        headers. ``"metadata"`` reconstructs nominal times from the ASDM
+        metadata whenever possible, as a quick-open alternative that does not
+        read time data through the BDFs; WVR/radiometer partitions and
+        non-monotonic metadata fall back to the BDFs.
+    is_radiometer : bool, default False
+        Whether the partition comes from a radiometer/WVR processor. Such
+        partitions always read their times from the BDFs.
 
     Returns
     -------
@@ -482,8 +564,12 @@ def create_coordinates(
 
     Notes
     -----
-    Time coordinates are loaded from the partition BDFs. ASDM metadata tables
-    provide scan, antenna/baseline, polarization, frequency, and field
+    With ``time_source="metadata"`` the time coordinate is reconstructed from
+    the ASDM metadata whenever possible, as a quick-open alternative that does
+    not read time data through the BDFs. WVR/radiometer partitions and
+    non-monotonic metadata times fall back to the BDFs. The default
+    ``time_source="bdf"`` reads the BDF subset headers. ASDM metadata tables
+    also provide scan, antenna/baseline, polarization, frequency, and field
     information.
     """
 
@@ -497,7 +583,13 @@ def create_coordinates(
     ]
 
     time_centers, durations, actual_times, actual_durations, time_indices_by_bdf = (
-        load_times_from_partition_bdfs(partition_descr["BDFPath"], scans_metadata_df)
+        _load_partition_times(
+            asdm,
+            partition_descr,
+            scans_metadata_df,
+            time_source,
+            is_radiometer,
+        )
     )
 
     coords = {}

@@ -1176,6 +1176,9 @@ class _SubsetsReader:
     def getSubset(self, loadOnlyComponents=None):
         return self._subsets.pop(0)
 
+    def skipSubset(self):
+        return self._subsets.pop(0)
+
     def getPath(self):
         return "/no_path/nonexistant/foo"
 

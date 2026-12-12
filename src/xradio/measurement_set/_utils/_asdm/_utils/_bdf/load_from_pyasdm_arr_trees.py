@@ -90,7 +90,7 @@ def load_visibilities_all_subsets_from_trees(
     while bdf_reader.hasSubset():
         # TODO: move this into a generator for the continue/break logic?
         if time_index + time_len <= time_min:
-            _subset = load_subset_with_get_subset(bdf_reader, {"no_components_PR52"})
+            bdf_reader.skipSubset()
             time_index += time_len
             continue
         elif time_max is not None and time_index >= time_max:
@@ -446,7 +446,7 @@ def load_flags_all_subsets_from_trees(
     while bdf_reader.hasSubset():
         # TODO: move this into a generator for the continue/break logic?
         if time_idx + time_len <= time_min:
-            _subset = bdf_reader.getSubset(loadOnlyComponents={"no_components_PR52"})
+            bdf_reader.skipSubset()
             time_idx += time_len
             continue
         if time_max is not None and time_idx >= time_max:

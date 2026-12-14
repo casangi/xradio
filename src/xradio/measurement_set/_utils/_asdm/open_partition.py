@@ -33,6 +33,7 @@ from xradio.measurement_set._utils._asdm._utils.spectral_window import (
     get_spw_frequency_centers,
     get_spw_name,
 )
+from xradio.measurement_set._utils._asdm._utils.time import convert_time_asdm_to_unix
 from xradio.measurement_set._utils._asdm.create_antenna_xds import create_antenna_xds
 from xradio.measurement_set._utils._asdm.create_field_and_source_xds import (
     create_field_and_source_xds,
@@ -448,6 +449,93 @@ def create_data_vars(
     return data_vars
 
 
+def _times_within_scan_range(
+    time_centers: np.ndarray,
+    durations: np.ndarray,
+    scans_metadata_df: pd.DataFrame,
+) -> bool:
+    """Whether metadata times fall inside the Scan table time range.
+
+    Some ASDMs have Main rows with zero or placeholder times (for example
+    ``uid___A002_Xbb0685_X4e96``, MOUS ``2016.1.00912.S``), which produce
+    times near the MJD epoch.
+    Comparing against the Scan start/end catches those without reading BDFs.
+
+    Parameters
+    ----------
+    time_centers : np.ndarray
+        Integration center times, in Unix seconds.
+    durations : np.ndarray
+        Integration durations, in seconds. The largest duration is used as
+        the tolerance around the Scan range.
+    scans_metadata_df : pandas.DataFrame
+        Rows of the Scan table for the partition, with ``startTime`` and
+        ``endTime`` columns in ASDM time units.
+
+    Returns
+    -------
+    bool
+        True when there are no Scan bounds or when every center lies within
+        the Scan range plus the tolerance, False otherwise.
+    """
+    if scans_metadata_df.empty or time_centers.size == 0:
+        return True
+    scan_starts = convert_time_asdm_to_unix(scans_metadata_df["startTime"].to_numpy())
+    scan_ends = convert_time_asdm_to_unix(scans_metadata_df["endTime"].to_numpy())
+    margin = max(1.0, float(np.max(durations)) if durations.size else 1.0)
+    return bool(
+        np.all(time_centers >= scan_starts.min() - margin)
+        and np.all(time_centers <= scan_ends.max() + margin)
+    )
+
+
+def _load_valid_metadata_times(
+    asdm: pyasdm.ASDM,
+    partition_descr: dict[str, np.ndarray],
+    scans_metadata_df: pd.DataFrame,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, dict] | None:
+    """Load metadata times, or None if they are not usable.
+
+    Times are rejected when they are not monotonic or when they fall outside
+    the Scan start/end range, which catches zero/placeholder Main times.
+
+    Parameters
+    ----------
+    asdm : pyasdm.ASDM
+        ASDM object containing the Main table.
+    partition_descr : dict[str, np.ndarray]
+        Partition metadata used to select Main rows.
+    scans_metadata_df : pandas.DataFrame
+        Rows of the Scan table for the partition.
+
+    Returns
+    -------
+    tuple or None
+        The five time values returned by the metadata loader, or None when
+        the metadata times are not usable.
+    """
+    metadata_times = load_times_from_partition_metadata(asdm, partition_descr)
+    time_diffs = np.diff(metadata_times[0])
+    is_ordered = np.all(time_diffs > 0) or np.all(time_diffs < 0)
+    in_scan_range = _times_within_scan_range(
+        metadata_times[0], metadata_times[1], scans_metadata_df
+    )
+
+    if is_ordered and in_scan_range:
+        return metadata_times
+    if not is_ordered:
+        # The Main table can have overlapping periods.
+        xradio_logger().warning(
+            "Metadata times are not monotonic; reading times from the BDFs"
+        )
+    elif not in_scan_range:
+        xradio_logger().warning(
+            "Metadata times fall outside the Scan time range; "
+            "reading times from the BDFs"
+        )
+    return None
+
+
 def _load_partition_times(
     asdm: pyasdm.ASDM,
     partition_descr: dict[str, np.ndarray],
@@ -461,7 +549,9 @@ def _load_partition_times(
     whenever possible, which avoids opening the BDFs for a quick open. WVR /
     radiometer partitions are the exception: their Main metadata does not
     reliably match the BDF time count, so they always use the BDF path.
-    Non-monotonic metadata times also fall back to the BDF path.
+    Non-monotonic metadata times, and times outside the Scan start/end range
+    (some ASDMs have zero/placeholder Main times), also fall back to the BDF
+    path.
 
     Parameters
     ----------
@@ -491,23 +581,21 @@ def _load_partition_times(
         - ``time_indices_by_bdf``: mapping with ``bdf_names`` and the
           corresponding ``bdf_start`` time offsets.
     """
-    if time_source == "metadata" and not is_radiometer:
-        times = load_times_from_partition_metadata(asdm, partition_descr)
-        time_diffs = np.diff(times[0])
-        if np.all(time_diffs > 0) or np.all(time_diffs < 0):
-            return times
-        # The Main table can have overlapping periods; keep correctness by
-        # falling back to the times stored in the BDFs.
-        xradio_logger().warning(
-            "Metadata times are not monotonic; reading times from the BDFs"
-        )
-    elif time_source == "metadata":
-        xradio_logger().info(
-            "time_source='metadata' does not apply to radiometer partitions; "
-            "reading times from the BDFs"
-        )
+    times = None
+    if time_source == "metadata":
+        if not is_radiometer:
+            times = _load_valid_metadata_times(asdm, partition_descr, scans_metadata_df)
+        else:
+            xradio_logger().info(
+                "time_source='metadata' does not apply to radiometer partitions; "
+                "reading times from the BDFs"
+            )
 
-    return load_times_from_partition_bdfs(partition_descr["BDFPath"], scans_metadata_df)
+    if times is None:
+        times = load_times_from_partition_bdfs(
+            partition_descr["BDFPath"], scans_metadata_df
+        )
+    return times
 
 
 def create_coordinates(

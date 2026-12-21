@@ -66,11 +66,11 @@ astronomy data:
      - ?
      - Information for instrument calibration
      - Schema design in progress
-   * - Aperture Models
-     - –
-     - –
-     - Antenna dish models using Zernike polynomials
-     - Work scheduled
+   * - :doc:`Antenna Response Models <antenna_response_model/overview>`
+     - |ZPC_SCHEMA_VERSION|
+     - ``.arm.zarr``
+     - Models of the complex voltage response of antennas, as Zernike polynomial coefficients
+     - Schema design in progress
    * - Simulation Component Lists
      - –
      - –

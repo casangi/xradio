@@ -191,12 +191,16 @@ def check_dataset(
     (:py:class:`~xradio.measurement_set.schema.VisibilityXds` and
     :py:class:`~xradio.measurement_set.schema.SpectrumXds`) this also checks
     every data group and the data variables that it names (see
-    :py:func:`~xradio.schema.info.check_data_groups`). That check is
-    registered when ``xradio.measurement_set.schema`` is imported, as it is
-    wherever its classes are used and by ``import xradio.measurement_set``,
-    and is found by the schema name, so it also runs for these schemas
-    imported from JSON. It is not part of the JSON schemas: software that
-    checks against them without xradio does not run it.
+    :py:func:`~xradio.schema.info.check_data_groups`), and for
+    :py:class:`~xradio.antenna_response_model.schema.ZernikePolynomialCoefficientsXds`
+    the values too (see
+    :py:func:`~xradio.antenna_response_model.schema.check_zpc`). These checks
+    are registered when the module of the schema is imported, as it is
+    wherever its classes are used and by ``import xradio.measurement_set`` or
+    ``import xradio.antenna_response_model``. They are found by the schema
+    name, so they also run for these schemas imported from JSON. They are not
+    part of the JSON schemas: software that checks against them without xradio
+    does not run them.
 
     :param dataset: Dataset to check
     :param schema: Dataset schema to check against (a class decorated with
@@ -866,7 +870,8 @@ _DATASET_TYPES = {}
 
 # Checks that check_dataset runs after its structural checks, by the
 # schema_name of the dataset schema: functions of the dataset that return
-# SchemaIssues (xradio.measurement_set.schema registers its data group check)
+# SchemaIssues (xradio.measurement_set.schema and
+# xradio.antenna_response_model.schema register theirs)
 _DATASET_CHECKS = {}
 
 
@@ -973,7 +978,7 @@ def check_datatree(
 
         # Look up schema
         typ = node.attrs.get("type")
-        schema = _DATASET_TYPES.get(typ)
+        schema = _DATASET_TYPES.get(typ) if isinstance(typ, str) else None
         if schema is None and is_extension_type(typ):
             # Unregistered extension dataset: not ours to check
             warnings.warn(

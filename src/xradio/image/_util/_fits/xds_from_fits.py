@@ -1079,8 +1079,8 @@ def _create_coords(
         for i, c in enumerate(["l", "m"]):
             idx = sphr_dims[i]
             cdelt_rad = helpers["cdelt"][idx] * u.Unit(_get_unit(helpers["cunit"][idx]))
-            # Keep the sign of CDELT: l increases to the east and m to the
-            # north (AIPS Memo 27), so l follows the RA axis and m the Dec
+            # Keep the sign of CDELT: l increases with the longitude and m with
+            # the latitude of the frame, so l follows the RA axis and m the Dec
             # axis whichever way the pixels run (CDELT1 < 0, the usual sky
             # orientation, gives a decreasing l)
             cdelt_rad = cdelt_rad.to("rad").value

@@ -101,13 +101,13 @@ documentation's schema versioning section). Image datasets carry it in their
 
 # Dimensions
 L = Literal["l"]
-""" Projection plane coordinate towards the east, measured from the reference
-direction (the direction cosine l of AIPS Memo #27 for the SIN projection,
-see :py:class:`LCoordArray`). """
+""" Projection plane coordinate towards increasing longitude of the frame,
+measured from the reference direction (the direction cosine l of AIPS Memo
+#27 for the SIN projection, see :py:class:`LCoordArray`). """
 M = Literal["m"]
-""" Projection plane coordinate towards the north, measured from the reference
-direction (the direction cosine m of AIPS Memo #27 for the SIN projection,
-see :py:class:`MCoordArray`). """
+""" Projection plane coordinate towards increasing latitude of the frame,
+measured from the reference direction (the direction cosine m of AIPS Memo
+#27 for the SIN projection, see :py:class:`MCoordArray`). """
 U = Literal["u"]
 """ Aperture plane dimension conjugate to l. """
 V = Literal["v"]
@@ -355,9 +355,12 @@ class LCoordArray:
     """The l coordinate of the image dataset.
 
     l is the projection plane coordinate (the FITS WCS intermediate world
-    coordinate) towards the east, measured from the reference direction:
-    l = x*cdelt, where x is the pixel offset from the reference pixel and
-    cdelt the pixel increment in radians. For the SIN projection without
+    coordinate) towards increasing longitude of the frame of the reference
+    direction, measured from the reference direction: l = x*cdelt, where x is
+    the pixel offset from the reference pixel and cdelt the pixel increment in
+    radians. The longitude is the right ascension in an equatorial frame,
+    where l increases towards the east, the galactic longitude in the galactic
+    frame and the azimuth in the ``altaz`` frame. For the SIN projection without
     projection parameters, the usual projection of interferometric images, l
     is the direction cosine l of AIPS Memo #27 (Section III). For other
     projections l is neither the direction cosine nor the angular offset (for
@@ -366,8 +369,8 @@ class LCoordArray:
     """
 
     data: Data[L, float]
-    """ Projection plane coordinate towards the east, in radians (the
-    dimensionless direction cosine for the SIN projection). """
+    """ Projection plane coordinate towards increasing longitude of the frame,
+    in radians (the dimensionless direction cosine for the SIN projection). """
 
     note: Attr[str] | None = None
     """ Explanatory note on the definition of l. """
@@ -378,9 +381,12 @@ class MCoordArray:
     """The m coordinate of the image dataset.
 
     m is the projection plane coordinate (the FITS WCS intermediate world
-    coordinate) towards the north, measured from the reference direction:
-    m = y*cdelt, where y is the pixel offset from the reference pixel and
-    cdelt the pixel increment in radians. For the SIN projection without
+    coordinate) towards increasing latitude of the frame of the reference
+    direction, measured from the reference direction: m = y*cdelt, where y is
+    the pixel offset from the reference pixel and cdelt the pixel increment in
+    radians. The latitude is the declination in an equatorial frame, where m
+    increases towards the north, the galactic latitude in the galactic frame
+    and the elevation in the ``altaz`` frame. For the SIN projection without
     projection parameters, the usual projection of interferometric images, m
     is the direction cosine m of AIPS Memo #27 (Section III). For other
     projections m is neither the direction cosine nor the angular offset; the
@@ -388,8 +394,8 @@ class MCoordArray:
     """
 
     data: Data[M, float]
-    """ Projection plane coordinate towards the north, in radians (the
-    dimensionless direction cosine for the SIN projection). """
+    """ Projection plane coordinate towards increasing latitude of the frame,
+    in radians (the dimensionless direction cosine for the SIN projection). """
 
     note: Attr[str] | None = None
     """ Explanatory note on the definition of m. """
@@ -1539,11 +1545,11 @@ class ImageXds:
     of weights of MT-MFS (see
     :py:class:`FrequencyPolynomialMomentCoordArray`). """
     l: Coordof[LCoordArray] | None = None  # noqa: E741
-    """ Projection plane coordinate towards the east (sky plane images; the
-    direction cosine for the SIN projection). """
+    """ Projection plane coordinate towards increasing longitude of the frame
+    (sky plane images; the direction cosine for the SIN projection). """
     m: Coordof[MCoordArray] | None = None
-    """ Projection plane coordinate towards the north (sky plane images; the
-    direction cosine for the SIN projection). """
+    """ Projection plane coordinate towards increasing latitude of the frame
+    (sky plane images; the direction cosine for the SIN projection). """
     u: Coordof[UCoordArray] | None = None
     """ Aperture plane coordinate conjugate to l. """
     v: Coordof[VCoordArray] | None = None

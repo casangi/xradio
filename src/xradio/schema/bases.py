@@ -333,17 +333,12 @@ def _dataset_new(cls, *args, data_vars=None, coords=None, attrs=None, **kwargs):
         val = _set_parameter(data_vars.get(data_var.name), mapping.arguments, data_var)
 
         # Determine dimensions / convert to Variable
-        dims = None
-        if val is None:
-            dims = None
-        elif isinstance(val, xarray.Variable):
-            dims = val.dims
+        if val is None or isinstance(val, xarray.Variable):
+            pass
         elif isinstance(val, xarray.DataArray):
             val = val.variable
-            dims = val.dims
         elif isinstance(val, tuple):
             val = xarray.Variable(*val)
-            dims = val.dims
         else:
             # We are dealing with a plain value. Try to convert it to numpy first
             val = _np_convert(val, data_var)
@@ -370,20 +365,6 @@ def _dataset_new(cls, *args, data_vars=None, coords=None, attrs=None, **kwargs):
 
             # Replace by variable
             val = xarray.Variable(dims, val, default_attrs)
-
-        # Default coordinates used by this data variable to numpy arange. We
-        # can only do this now because we need an example to determine the
-        # intended size of the coordinate
-        if dims is not None:
-            for coord in schema.coordinates:
-                if coord.name in dims and coords.get(coord.name) is None:
-                    dim_ix = dims.index(coord.name)
-                    if dim_ix is not None and dim_ix < len(val.shape):
-                        dtype = coord.dtypes[0]
-                        if numpy.issubdtype(dtype, numpy.number):
-                            coords[coord.name] = numpy.arange(
-                                val.shape[dim_ix], dtype=dtype
-                            )
 
         if val is not None:
             data_vars[data_var.name] = val

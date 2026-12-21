@@ -1147,8 +1147,8 @@ def test_check_dataset_constructor_dataclass_style():
     )
 
 
-def test_check_dataset_constructor_auto_coords():
-    """Test that coordinates get automatically filled"""
+def test_check_dataset_constructor_does_not_fill_coords():
+    """Test that the constructor leaves a coordinate that is not given out"""
 
     attrs = {"attr1": "str", "attr2": 123, "attr3": 345}
     dataset = _TestDatasetSchema(
@@ -1160,7 +1160,6 @@ def test_check_dataset_constructor_auto_coords():
             ),
             attrs=attrs,
         ),
-        # Can't default "coord" because of the attributes...
         coord=xarray.DataArray(
             numpy.arange(10, dtype=float), dims=("coord",), attrs=attrs
         ),
@@ -1173,7 +1172,8 @@ def test_check_dataset_constructor_auto_coords():
     assert not issues
     assert isinstance(dataset["data_var"].data, dask.array.Array)
     assert isinstance(dataset["data_var_simple"].data, dask.array.Array)
-    numpy.testing.assert_equal(dataset["coord2"], numpy.arange(25, dtype=int))
+    assert dataset.sizes["coord2"] == 25
+    assert "coord2" not in dataset.coords
 
 
 def test_check_dataset_required_coord_without_values():
@@ -1189,6 +1189,8 @@ def test_check_dataset_required_coord_without_values():
     (issue,) = check_dataset(dataset, _IntCoordDataset)
     assert issue.path == [("coords", "index")]
     assert issue.message == "Required coordinate 'index' is missing!"
+    with pytest.raises(SchemaIssues, match="Required coordinate 'index'"):
+        _IntCoordDataset(values=numpy.zeros(3))
     assert not check_dataset(
         dataset.assign_coords(index=numpy.arange(3)), _IntCoordDataset
     )

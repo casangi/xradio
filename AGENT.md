@@ -86,8 +86,9 @@ xradio/
 │   │       ├── _blocks.py     #     RegionReader: batched dask computation of the writers' pixel regions
 │   │       └── _casacore/, _fits/, _zarr/, casacore.py, fits.py, zarr.py, image_factory.py, common.py
 │   ├── antenna_response_model/  # Antenna response models (.arm.zarr): a DataTree with one model Dataset per node
-│   │   ├── __init__.py        #   open_antenna_response_model, check_arm, check_zpc, dataset schemas
+│   │   ├── __init__.py        #   open_antenna_response_model, read_zpc_csv, check_arm, check_zpc, dataset schemas
 │   │   ├── open_antenna_response_model.py
+│   │   ├── read_zpc_csv.py    #   Reader of the coefficient tables of Sekhar et al. (2022)
 │   │   └── schema.py          #   ZPC_SCHEMA_VERSION, AntennaResponseModelXdsBase, ZernikePolynomialCoefficientsXds, value checks
 │   ├── schema/               # Home-grown xarray-dataclasses reimpl (Data/Coord/Attr + decorators + check.py)
 │   │   ├── coordinates.py     #   coordinate bases (time, frequency, antenna, baseline, scan, receptor label)

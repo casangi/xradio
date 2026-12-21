@@ -385,7 +385,12 @@ def create_gain_curve_xds(
         "receptor_label": ant_xds.coords["receptor_label"],
         "polarization_type": ant_xds.coords["polarization_type"],
     }
-    gain_curve_xds = gain_curve_xds.assign_coords(ant_borrowed_coords)
+    gain_curve_xds = gain_curve_xds.assign_coords(
+        {
+            **ant_borrowed_coords,
+            "poly_term": np.arange(gain_curve_xds.sizes["poly_term"]),
+        }
+    )
 
     gain_curve_xds.attrs.update(
         {

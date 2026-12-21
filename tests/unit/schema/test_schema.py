@@ -1176,6 +1176,24 @@ def test_check_dataset_constructor_auto_coords():
     numpy.testing.assert_equal(dataset["coord2"], numpy.arange(25, dtype=int))
 
 
+def test_check_dataset_required_coord_without_values():
+    """A dimension without coordinate, which xarray presents as an integer
+    range, is not a required coordinate"""
+
+    @xarray_dataset_schema
+    class _IntCoordDataset:
+        index: Coord[Literal["index"], int]
+        values: Data[Literal["index"], float]
+
+    dataset = xarray.Dataset({"values": ("index", numpy.zeros(3))})
+    (issue,) = check_dataset(dataset, _IntCoordDataset)
+    assert issue.path == [("coords", "index")]
+    assert issue.message == "Required coordinate 'index' is missing!"
+    assert not check_dataset(
+        dataset.assign_coords(index=numpy.arange(3)), _IntCoordDataset
+    )
+
+
 def test_check_dataset():
     attrs = {"attr1": "str", "attr2": 123, "attr3": 345}
     coords = {

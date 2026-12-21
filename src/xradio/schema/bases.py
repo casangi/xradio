@@ -170,9 +170,7 @@ def _dataarray_new(
         # Coordinates that are not dimensions (e.g. optional non-dimension
         # coordinates) or that have a non-numeric type (e.g. string labels
         # such as polarization, which no range can fill) are not filled in,
-        # and the schema check below reports a missing required one (xarray
-        # presents a dimension without coordinate as an integer range, so for
-        # a string coordinate the issue is a dtype mismatch).
+        # and the schema check below reports a missing required one.
         if val is None and dims is not None and coord.name in dims:
             dim_ix = dims.index(coord.name)
             if dim_ix is not None and dim_ix < len(data.shape):

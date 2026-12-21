@@ -476,13 +476,9 @@ def check_data_vars(
             data_vars_names = [data_var_schema.name]
 
         for data_var_name in data_vars_names:
-            # coords.get() gives a dimension without coordinate an index
-            if data_var_schema.optional and data_var_name not in data_vars:
-                continue
-
-            data_var = data_vars.get(data_var_name)
-
-            if data_var is None:
+            # Not coords.get(), which gives a dimension without coordinate an
+            # index
+            if data_var_name not in data_vars:
                 if not data_var_schema.optional:
                     if data_var_kind == "coords":
                         message = (
@@ -500,6 +496,7 @@ def check_data_vars(
                         )
                     )
                 continue
+            data_var = data_vars[data_var_name]
 
             # Check array schema (of several alternatives, the one the type
             # attribute selects). Report issues under the name of the

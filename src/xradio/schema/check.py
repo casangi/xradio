@@ -34,10 +34,12 @@ class SchemaIssue:
 
     path: list[tuple[str, str]]
     """Path to offending data item, using pairs of (entity type, entity name).
-    Entity types can be ``data_var``, ``coord`` or ``attr``.
+    Entity types can be ``data_vars``, ``coords`` or ``attrs``, or ``dims`` or
+    ``dtype`` with the name ``None``. The entity type is empty for a node of a
+    data tree, a key of a dictionary and an element of a list.
 
-    Example: ``[('data_var', 'foo'), ('coord','bar'), ('attr', 'asd')]``
-    refers to ``obj.data_vars['foo'].cords['bar'].attrs['asd']``
+    Example: ``[('data_vars', 'foo'), ('coords', 'bar'), ('attrs', 'asd')]``
+    refers to ``obj.data_vars['foo'].coords['bar'].attrs['asd']``
     """
     message: str
     """

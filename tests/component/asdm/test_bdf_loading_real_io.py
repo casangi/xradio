@@ -302,20 +302,31 @@ def test_bdf_non_zero_slices_and_integer_selection(case):
     if not case["full_read"]:
         pytest.skip("full read is too large for this case")
 
-    full = _load_vis(case, FULL_SLICE)
+    selections = [
+        (slice(0, 1), slice(1, 3), slice(1, 3), slice(0, 1)),
+        (slice(0, 1), 0, 0, 0),
+        (0, slice(0, 1), 0, 0),
+    ]
 
-    baseline_and_frequency = _load_vis(
-        case, (slice(0, 1), slice(1, 3), slice(1, 3), slice(0, 1))
-    )
-    np.testing.assert_array_equal(baseline_and_frequency, full[0:1, 1:3, 1:3, 0:1])
+    for loader in (_load_vis, _load_flags):
+        full = loader(case, FULL_SLICE)
+        if full.shape[0] >= 3:
+            selections_for_loader = [
+                *selections,
+                (slice(1, 3), slice(None), slice(None), slice(None)),
+            ]
+        else:
+            selections_for_loader = selections
 
-    integer_selection = _load_vis(case, (slice(0, 1), 0, 0, 0))
-    np.testing.assert_array_equal(
-        np.squeeze(integer_selection), np.squeeze(full[0:1, 0, 0, 0])
-    )
-
-    if full.shape[0] >= 3:
-        time_selection = _load_vis(
-            case, (slice(1, 3), slice(None), slice(None), slice(None))
-        )
-        np.testing.assert_array_equal(time_selection, full[1:3])
+        for selection in selections_for_loader:
+            clamped = _clamp_slice(selection, full.shape)
+            if any(
+                isinstance(item, slice) and item.start == item.stop for item in clamped
+            ):
+                continue
+            selected = loader(case, clamped)
+            expected = full[clamped]
+            if any(isinstance(item, int) for item in clamped):
+                selected = np.squeeze(selected)
+                expected = np.squeeze(expected)
+            np.testing.assert_array_equal(selected, expected)

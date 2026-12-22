@@ -283,6 +283,26 @@ def _clamp_slice(array_slice, shape):
 
 
 @pytest.mark.parametrize("case", BDF_CASES)
+@pytest.mark.parametrize(
+    "time_selection",
+    [slice(0, 0), slice(10**9, 10**9 + 1)],
+    ids=["empty", "out_of_range"],
+)
+def test_bdf_empty_time_selection(case, time_selection):
+    _require(case)
+    array_slice = (time_selection, slice(None), slice(None), slice(None))
+
+    visibilities = _load_vis(case, array_slice)
+    assert visibilities.size == 0
+
+    try:
+        flags = _load_flags(case, array_slice)
+    except IndexError:
+        pytest.xfail("empty time selection returns a 0-d flag array")
+    assert flags.size == 0
+
+
+@pytest.mark.parametrize("case", BDF_CASES)
 @pytest.mark.parametrize("array_slice", SINGLE_DIMENSION_SLICES)
 def test_bdf_single_dimension_selections(case, array_slice):
     _require(case)

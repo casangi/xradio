@@ -8,8 +8,8 @@ explicit names:
 
 The selection is applied on top of the correlation mode of each
 ConfigDescription row. A ``CROSS_AND_AUTO`` row can thus be exposed as
-auto-only, which is what the single-dish pipeline does when it imports ASDMs
-with ``ocorr_mode="ao"``.
+auto-only, which is what the single-dish pipeline does when it imports
+ASDMs with ``importasdm/ocorr_mode="ao"``.
 """
 
 import pyasdm

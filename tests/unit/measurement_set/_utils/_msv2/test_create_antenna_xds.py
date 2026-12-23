@@ -190,5 +190,12 @@ def test_create_gain_curve_xds_minimal(ms_minimal_required):
     )
     gain_curve_xds = create_gain_curve_xds(ms_minimal_required.fname, 0, antenna_xds)
 
-    check_dataset(gain_curve_xds, GainCurveXds)
+    # The synthetic table has no units for the interval and the sensitivity
+    issues = check_dataset(gain_curve_xds, GainCurveXds)
+    assert {issue.path_str() for issue in issues} == {
+        f"data_vars['{name}'].attrs['{attr}']"
+        for name in ("GAIN_CURVE_INTERVAL", "GAIN_CURVE_SENSITIVITY")
+        for attr in ("type", "units")
+    }
+    np.testing.assert_array_equal(gain_curve_xds.coords["poly_term"], [0, 1])
     assert gain_curve_xds.attrs["measured_date"].startswith("2025-05-01T01:01")

@@ -46,8 +46,9 @@ Schema Layout
 -------------
 
 Sky images have the dimensions ``(time, frequency, polarization, l, m)``,
-where ``l`` and ``m`` are the projection plane coordinates towards the east
-and the north, measured from the reference direction (the direction cosines
+where ``l`` and ``m`` are the projection plane coordinates towards increasing
+longitude and latitude of the image's frame (in an equatorial frame, the east
+and the north), measured from the reference direction (the direction cosines
 for the SIN projection). Aperture plane data have the dimensions
 ``(time, frequency, polarization, u, v)``, where ``u`` and ``v`` are the
 Fourier conjugates of ``l`` and ``m``, in wavelengths. The polarization axis

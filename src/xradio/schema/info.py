@@ -27,10 +27,10 @@ that its roles name, :py:func:`matching_data_var_names` gives the data
 variables that :py:func:`~xradio.schema.check.check_dataset` checks against a
 data variable of a dataset schema, and :py:func:`check_schema_version` checks
 the ``schema_version`` attribute against the version of the schema in this
-xradio. :py:func:`~xradio.image.schema.check_image` uses the first two, and
+xradio. :py:func:`~xradio.image.schema.check_image` uses the first two,
 check_dataset runs :py:func:`check_data_groups` for the main datasets of the
-measurement set v4 schema; no check calls :py:func:`check_schema_version`
-yet.
+measurement set v4 schema, and the check of the antenna response models uses
+all three.
 """
 
 from __future__ import annotations

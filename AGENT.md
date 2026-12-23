@@ -58,7 +58,7 @@ xradio/
 ├── Makefile                  # python-format (legacy Black target), schema-export
 ├── MANIFEST.in               # sdist include list
 ├── .readthedocs.yaml         # RTD build (installs docs/sphinx.txt + .[casacore])
-├── schemas/                  # JSON exports of VisibilityXds, SpectrumXds, ImageXds (`make schema-export`)
+├── schemas/                  # JSON exports of VisibilityXds, SpectrumXds, ImageXds, ZernikePolynomialCoefficientsXds (`make schema-export`)
 ├── src/xradio/
 │   ├── __init__.py           # ONLY suppresses Zarr v3 warnings (UnstableSpecificationWarning, consolidated-meta). No __version__.
 │   (src/_xradio_xarray_backends.py, a top level module next to xradio/: xarray backend
@@ -85,6 +85,11 @@ xradio/
 │   │       ├── legacy.py      #     upgrade of image zarr stores written by xradio <= 1.2.3 or of older schema versions
 │   │       ├── _blocks.py     #     RegionReader: batched dask computation of the writers' pixel regions
 │   │       └── _casacore/, _fits/, _zarr/, casacore.py, fits.py, zarr.py, image_factory.py, common.py
+│   ├── antenna_response_model/  # Antenna response models (.arm.zarr): a DataTree with one model Dataset per node
+│   │   ├── __init__.py        #   open_antenna_response_model, read_zpc_csv, check_arm, check_zpc, dataset schemas
+│   │   ├── open_antenna_response_model.py
+│   │   ├── read_zpc_csv.py    #   Reader of the coefficient tables of Sekhar et al. (2022)
+│   │   └── schema.py          #   ZPC_SCHEMA_VERSION, AntennaResponseModelXdsBase, ZernikePolynomialCoefficientsXds, value checks
 │   ├── schema/               # Home-grown xarray-dataclasses reimpl (Data/Coord/Attr + decorators + check.py)
 │   │   ├── coordinates.py     #   coordinate bases (time, frequency, antenna, baseline, scan, receptor label)
 │   │   ├── dimensions.py      #   shared dimension literals (time, frequency, polarization, antenna_name, ...)
@@ -98,7 +103,7 @@ xradio/
 ├── tests/
 │   ├── unit/                 # mirrors src/ tree; per-area conftest.py
 │   └── stakeholder/          # higher-level integration tests
-├── docs/source/             # Sphinx docs (RTD); overview.rst, measurement_set/, image_data/, notebooks
+├── docs/source/             # Sphinx docs (RTD); overview.rst, conventions.rst, measurement_set/, image_data/, antenna_response_model/, notebooks
 └── scripts/export_schema.py # CLI: export a dataset schema to JSON (used by `make schema-export`)
 ```
 
@@ -268,7 +273,7 @@ xr.open_dataset(path, engine="xradio_casa_image" | "xradio_fits_image", chunks=.
 check_dataset(ds, schema, allow_superflous_dims=frozenset()) -> SchemaIssues   # .expect() raises iff issues
 check_array(arr, schema) -> SchemaIssues       # dims order-sensitive
 check_dict(d, schema) -> SchemaIssues
-check_datatree(dt) -> SchemaIssues             # dispatches per-node via attrs["type"] (incl. "image_dataset")
+check_datatree(dt) -> SchemaIssues             # dispatches per-node via attrs["type"] (incl. "image_dataset", "zernike_polynomial_coefficients")
 @schema_checked                                # validate annotated params/return
 # Define schemas with @xarray_dataarray_schema / @xarray_dataset_schema / @dict_schema + Data/Coord/Attr annotations.
 # Shared measure schemas (TimeArray, SpectralCoordArray, SkyCoordArray, ...) live in xradio.schema.measures.
@@ -431,10 +436,10 @@ grep -rn "zarr_format=ZARR_FORMAT\|consolidate_metadata\|consolidated=" src/xrad
 ```bash
 conda run -n zinc python -m pytest                 # full suite (testpaths=[tests], --strict-markers, --import-mode=importlib)
 conda run -n zinc python -m pytest tests/unit      # unit only
-PATH=<env>/bin:$PATH PYTHONPATH=src make schema-export   # regenerate schemas/{VisibilityXds,SpectrumXds,ImageXds}.json
+PATH=<env>/bin:$PATH PYTHONPATH=src make schema-export   # regenerate schemas/{VisibilityXds,SpectrumXds,ImageXds,ZernikePolynomialCoefficientsXds}.json
 ```
 
-- `make schema-export` uses the `python` on `PATH`. Re-run it after any change to a schema class or schema docstring (image, MS, and `schema/measures.py`, `schema/coordinates.py` and `schema/info.py`, whose base field docstrings feed the MSv4 JSON): `tests/unit/schema/test_export.py` fails when `schemas/*.json` are out of date.
+- `make schema-export` uses the `python` on `PATH`. Re-run it after any change to a schema class or schema docstring (image, MS, antenna response model, and `schema/measures.py`, `schema/coordinates.py` and `schema/info.py`, whose base field docstrings feed the MSv4 and antenna response model JSON): `tests/unit/schema/test_export.py` fails when `schemas/*.json` are out of date.
 
 - **Public testing helpers** live in `xradio.testing` (pytest-free, reused by external projects / benchviper ASV benchmarks):
   - `assert_xarray_datasets_equal(test, true, *, rtol=1e-7, atol=0.0, check_attrs=True, check_encoding=False)`

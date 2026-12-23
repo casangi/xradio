@@ -198,7 +198,7 @@ def test_check_array_constructor_dataclass_style():
 def test_check_array_constructor_from_dataarray():
     # Create schema-conformant DataArray
     data = numpy.zeros(10, dtype=complex)
-    coords = [("coord", numpy.arange(10, dtype=float))]
+    coords = [("coord", 3 + numpy.arange(10, dtype=float))]
     attrs = {"attr1": "str", "attr2": 1234, "attr3": 345}
     array = xarray.DataArray(data, coords, attrs=attrs)
 
@@ -208,7 +208,7 @@ def test_check_array_constructor_from_dataarray():
     check_array(array, TEST_ARRAY_SCHEMA).expect()
 
     # Check contents
-    assert numpy.allclose(array.coord, numpy.arange(10, dtype=float))
+    assert numpy.allclose(array.coord, 3 + numpy.arange(10, dtype=float))
     assert numpy.allclose(array.data, numpy.zeros(10, dtype=complex))
     assert set(array.attrs.keys()) == {"attr1", "attr2", "attr3"}
     assert array.attr1 == "str"
@@ -242,22 +242,23 @@ def test_check_array_constructor_from_dataarray_override():
     assert array.attr3 == 345
 
 
-def test_check_array_constructor_auto_coords():
-    # Check that we can omit "coords", which should result in them getting
-    # filled in by a "numpy.arange" automatically
-    array = _TestArraySchema(
-        data=numpy.zeros(10, dtype=complex), attr1="str", attr2=1234, attr3=345
-    )
-    assert isinstance(array, xarray.DataArray)
-    check_array(array, TEST_ARRAY_SCHEMA).expect()
+def test_check_array_constructor_does_not_fill_coords():
+    """Test that the constructor does not invent a coordinate that is not given"""
+    with pytest.raises(SchemaIssues, match="Required coordinate 'coord' is missing!"):
+        _TestArraySchema(data=numpy.zeros(10, dtype=complex), attr1="str", attr2=1234)
 
-    # Check contents
-    assert numpy.allclose(array.coord, numpy.arange(10, dtype=float))
-    assert numpy.allclose(array.data, numpy.zeros(10, dtype=complex))
-    assert set(array.attrs.keys()) == {"attr1", "attr2", "attr3"}
-    assert array.attr1 == "str"
-    assert array.attr2 == 1234
-    assert array.attr3 == 345
+
+def test_check_array_constructor_keeps_dims_of_dataarray():
+    """Test that a transposed array is not taken for one in the schema's order"""
+
+    @xarray_dataarray_schema
+    class _Plane:
+        data: Data[tuple[Literal["x"], Literal["y"]], float]
+
+    plane = xarray.DataArray(numpy.arange(4.0).reshape(2, 2), dims=("x", "y"))
+    xarray.testing.assert_identical(_Plane(plane), plane)
+    with pytest.raises(SchemaIssues):
+        _Plane(plane.transpose())
 
 
 def test_check_array_constructor_list():
@@ -1147,8 +1148,47 @@ def test_check_dataset_constructor_dataclass_style():
     )
 
 
-def test_check_dataset_constructor_auto_coords():
-    """Test that coordinates get automatically filled"""
+def test_constructors_do_not_change_the_dictionaries_of_the_caller():
+    """Test that one dictionary can be used for several arrays and datasets"""
+
+    @xarray_dataarray_schema
+    class _Line:
+        data: Data[Literal["x"], float]
+        x: Coord[Literal["x"], float]
+
+    @xarray_dataset_schema
+    class _Lines:
+        LINE: Dataof[_Line]
+        x: Coord[Literal["x"], float]
+        name: Attr[str]
+
+    coords, data_vars, attrs = {}, {}, {"note": "common"}
+    for x in ([1.0, 2.0], [3.0, 4.0]):
+        line = xarray.DataArray([0.0, 0.0], {"x": x}, ("x",))
+        line = _Line(line, coords=coords, attrs=attrs)
+        numpy.testing.assert_array_equal(line.x, x)
+        parameters = {"coords": coords, "data_vars": data_vars, "attrs": attrs}
+        lines = _Lines(LINE=line, x=x, name="a", **parameters)
+        numpy.testing.assert_array_equal(lines.x, x)
+    assert (coords, data_vars, attrs) == ({}, {}, {"note": "common"})
+
+
+def test_check_dataset_constructor_compares_the_coordinates_of_a_dataarray():
+    """Test that a data array in another order is not taken for one in order"""
+
+    @xarray_dataset_schema
+    class _Lines:
+        LINE: Data[Literal["x"], float]
+        x: Coord[Literal["x"], float]
+
+    line = xarray.DataArray([1.0, 2.0], {"x": [3.0, 4.0]}, ("x",))
+    numpy.testing.assert_array_equal(_Lines(LINE=line, x=[3.0, 4.0]).LINE, line)
+    with pytest.raises(ValueError, match="LINE and the dataset have different coord"):
+        _Lines(LINE=line[::-1], x=[3.0, 4.0])
+
+
+def test_check_dataset_constructor_does_not_fill_coords():
+    """Test that the constructor leaves a coordinate that is not given out"""
 
     attrs = {"attr1": "str", "attr2": 123, "attr3": 345}
     dataset = _TestDatasetSchema(
@@ -1160,7 +1200,6 @@ def test_check_dataset_constructor_auto_coords():
             ),
             attrs=attrs,
         ),
-        # Can't default "coord" because of the attributes...
         coord=xarray.DataArray(
             numpy.arange(10, dtype=float), dims=("coord",), attrs=attrs
         ),
@@ -1173,7 +1212,36 @@ def test_check_dataset_constructor_auto_coords():
     assert not issues
     assert isinstance(dataset["data_var"].data, dask.array.Array)
     assert isinstance(dataset["data_var_simple"].data, dask.array.Array)
-    numpy.testing.assert_equal(dataset["coord2"], numpy.arange(25, dtype=int))
+    assert dataset.sizes["coord2"] == 25
+    assert "coord2" not in dataset.coords
+
+
+@pytest.mark.parametrize("values", [1.0, numpy.zeros((2, 3))])
+def test_check_dataset_constructor_wrong_number_of_dimensions(values):
+    """The message gives the number of dimensions and those of the schema"""
+    message = rf"shape has {numpy.ndim(values)} dimensions, expected \[coord2\]!"
+    with pytest.raises(ValueError, match=message):
+        _TestDatasetSchema(data_var_simple=values)
+
+
+def test_check_dataset_required_coord_without_values():
+    """A dimension without coordinate, which xarray presents as an integer
+    range, is not a required coordinate"""
+
+    @xarray_dataset_schema
+    class _IntCoordDataset:
+        index: Coord[Literal["index"], int]
+        values: Data[Literal["index"], float]
+
+    dataset = xarray.Dataset({"values": ("index", numpy.zeros(3))})
+    (issue,) = check_dataset(dataset, _IntCoordDataset)
+    assert issue.path == [("coords", "index")]
+    assert issue.message == "Required coordinate 'index' is missing!"
+    with pytest.raises(SchemaIssues, match="Required coordinate 'index'"):
+        _IntCoordDataset(values=numpy.zeros(3))
+    assert not check_dataset(
+        dataset.assign_coords(index=numpy.arange(3)), _IntCoordDataset
+    )
 
 
 def test_check_dataset():
@@ -1650,6 +1718,13 @@ def test_schema_issue_repr_no_found():
     result = repr(issue)
     assert "expected:" in result
     assert "found:" not in result
+
+
+def test_schema_issue_repr_no_expected_but_found():
+    issue = SchemaIssue(
+        path=[("attrs", "attr1")], message="Value must be positive!", found=-1.0
+    )
+    assert repr(issue).endswith("Value must be positive! (found: -1.0)")
 
 
 def test_schema_issue_repr_multiple_expected():
@@ -2322,10 +2397,10 @@ def test_check_datatree_no_data_nodes():
     assert not check_datatree(xarray.DataTree())
 
 
-def test_check_datatree_unknown_type():
+@pytest.mark.parametrize("dataset_type", ["nonexistent_schema_type_xyz", ["antenna"]])
+def test_check_datatree_unknown_type(dataset_type):
     dataset = xarray.Dataset(
-        {"x": ("coord", numpy.arange(5))},
-        attrs={"type": "nonexistent_schema_type_xyz"},
+        {"x": ("coord", numpy.arange(5))}, attrs={"type": dataset_type}
     )
     issues = check_datatree(xarray.DataTree(dataset=dataset))
     assert issues

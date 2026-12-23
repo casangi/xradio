@@ -35,15 +35,29 @@ from xradio.schema.info import _semantic_version
 
 #: astropy time scales (astropy.time.Time.SCALES)
 _ASTROPY_TIME_SCALES = ("tai", "tcb", "tcg", "tdb", "tt", "ut1", "utc", "local")
-#: The ``note`` attributes of the l and m coordinates written by xradio <= 1.2.3,
-#: which described l and m as angles (they are projection plane coordinates).
+#: Earlier ``note`` attributes of the l and m coordinates. Those written by
+#: xradio <= 1.2.4 described l and m as angles (they are projection plane
+#: coordinates), those written by xradio <= 1.4.0 as towards the east and the
+#: north in every frame (they increase with the longitude and latitude).
 _LEGACY_L_M_NOTES = {
-    "l": "l is the angle measured from the reference direction to the east. "
-    "So l = x*cdelt, where x is the number of pixels from the reference direction. "
-    "See AIPS Memo #27, Section III.",
-    "m": "m is the angle measured from the reference direction to the north. "
-    "So m = y*cdelt, where y is the number of pixels from the reference direction. "
-    "See AIPS Memo #27, Section III.",
+    "l": (
+        "l is the angle measured from the reference direction to the east. "
+        "So l = x*cdelt, where x is the number of pixels from the reference direction. "
+        "See AIPS Memo #27, Section III.",
+        "l is the projection plane coordinate towards the east, measured from "
+        "the reference direction: l = x*cdelt, where x is the pixel offset from the "
+        "reference pixel. For the SIN projection without projection parameters it "
+        "is the direction cosine l of AIPS Memo #27, Section III.",
+    ),
+    "m": (
+        "m is the angle measured from the reference direction to the north. "
+        "So m = y*cdelt, where y is the number of pixels from the reference direction. "
+        "See AIPS Memo #27, Section III.",
+        "m is the projection plane coordinate towards the north, measured from "
+        "the reference direction: m = y*cdelt, where y is the pixel offset from the "
+        "reference pixel. For the SIN projection without projection parameters it "
+        "is the direction cosine m of AIPS Memo #27, Section III.",
+    ),
 }
 #: Attributes of the frequency coordinate that hold frequency quantities.
 _FREQUENCY_QUANTITY_ATTRS = (
@@ -97,8 +111,8 @@ def upgrade_legacy_image_attrs(xds: xr.Dataset) -> xr.Dataset:
     * ``u`` and ``v`` coordinates without ``units`` (as
       ``xr_img.add_uv_coordinates`` added them, in wavelengths) get the
       ``units`` ``"lambda"``;
-    * the ``note`` of the ``l`` and ``m`` coordinates, which described them as
-      angles, is replaced by the current one (projection plane coordinates);
+    * an earlier ``note`` of the ``l`` and ``m`` coordinates (see
+      ``_LEGACY_L_M_NOTES``) is replaced by the current one;
     * the fk4 reference direction of a ``make_empty_*`` image (dataset type
       ``"image"``), which those factories gave the equinox ``"j2000.0"``, gets
       the FK4 equinox ``"b1950.0"``;
@@ -185,8 +199,8 @@ def upgrade_legacy_image_attrs(xds: xr.Dataset) -> xr.Dataset:
                 changes.append(f"{name} units 'lambda' added")
 
     notes = _l_m_attr_notes()
-    for name, legacy_note in _LEGACY_L_M_NOTES.items():
-        if name in xds.coords and xds[name].attrs.get("note") == legacy_note:
+    for name, legacy_notes in _LEGACY_L_M_NOTES.items():
+        if name in xds.coords and xds[name].attrs.get("note") in legacy_notes:
             coord_attrs[name] = {**xds[name].attrs, "note": notes[name]}
             changes.append(f"{name} note updated")
 

@@ -1,0 +1,679 @@
+{
+  "$class": "DatasetSchema",
+  "schema_name": "xradio.antenna_response_model.schema.ZernikePolynomialCoefficientsXds",
+  "dimensions": [
+    [
+      "frequency",
+      "polarization",
+      "coefficient"
+    ]
+  ],
+  "optional_dimensions": [
+    "elevation"
+  ],
+  "coordinates": [
+    {
+      "$class": "ArraySchemaRef",
+      "schema_name": "xradio.antenna_response_model.schema.FrequencyCoordArray",
+      "dimensions": [
+        [
+          "frequency"
+        ]
+      ],
+      "dtypes": [
+        "<f8"
+      ],
+      "coordinates": [],
+      "attributes": [
+        {
+          "$class": "AttrSchemaRef",
+          "type": "str",
+          "literal": [
+            "spectral_coord"
+          ],
+          "name": "type",
+          "default": "spectral_coord",
+          "docstring": "Coordinate type. Should be ``\"spectral_coord\"``. "
+        },
+        {
+          "$class": "AttrSchemaRef",
+          "type": "str",
+          "optional": true,
+          "name": "long_name",
+          "default": "Frequency",
+          "docstring": "Long-form name to use for axis"
+        },
+        {
+          "$class": "AttrSchemaRef",
+          "type": "str",
+          "literal": [
+            "Hz"
+          ],
+          "name": "units",
+          "default": "Hz",
+          "docstring": "Units to associate with axis"
+        },
+        {
+          "$class": "AttrSchemaRef",
+          "type": "str",
+          "literal": [
+            "TOPO"
+          ],
+          "name": "observer",
+          "default": "TOPO",
+          "docstring": "Spectral reference frame. Should be ``\"TOPO\"``, the rest frame of the\nantenna. "
+        },
+        {
+          "$class": "AttrSchemaRef",
+          "type": "dataarray",
+          "array_schema": {
+            "$class": "ArraySchema",
+            "schema_name": "xradio.schema.measures.QuantityInHertzArray",
+            "dimensions": [
+              []
+            ],
+            "dtypes": [
+              "<f8"
+            ],
+            "coordinates": [],
+            "attributes": [
+              {
+                "$class": "AttrSchemaRef",
+                "type": "str",
+                "literal": [
+                  "Hz"
+                ],
+                "name": "units",
+                "docstring": null
+              },
+              {
+                "$class": "AttrSchemaRef",
+                "type": "str",
+                "literal": [
+                  "quantity"
+                ],
+                "name": "type",
+                "default": "quantity",
+                "docstring": null
+              }
+            ],
+            "class_docstring": "Quantity with units of Hertz",
+            "data_docstring": null
+          },
+          "optional": true,
+          "name": "channel_width",
+          "docstring": "The nominal channel bandwidth. Same units as data array (see units key). "
+        }
+      ],
+      "class_docstring": "Frequency coordinate of the antenna response models, in the rest frame\nof the antenna.",
+      "data_docstring": "Frequencies of the rows of the model, positive and strictly increasing.\nA frequency without a model is left out. ",
+      "name": "frequency",
+      "optional": false,
+      "docstring": "Frequencies of the model, in Hz, in the rest frame of the antenna\n(observer 'TOPO'). Before you evaluate the model at a frequency in another\nframe, for example of an LSRK image, convert that frequency to TOPO (see\n:ref:`Conventions <antenna response model conventions>`). "
+    },
+    {
+      "$class": "ArraySchemaRef",
+      "schema_name": "xradio.schema.measures.PolarizationArray",
+      "dimensions": [
+        [
+          "polarization"
+        ]
+      ],
+      "dtypes": [
+        "<U0"
+      ],
+      "coordinates": [],
+      "attributes": [
+        {
+          "$class": "AttrSchemaRef",
+          "type": "str",
+          "optional": true,
+          "name": "long_name",
+          "default": "Polarization",
+          "docstring": "Long-form name to use for axis. Should be ``\"Polarization\"``"
+        }
+      ],
+      "class_docstring": "Possible correlations that can be formed from polarised receptors. Possible\nvalues, taken from `Measures/Stokes.h\n<https://github.com/casacore/casacore/blob/5a8df94738bdc36be27e695d7b14fe949a1cc2df/measures/Measures/Stokes.h>`_:\n\n* ``I``, ``Q``, ``U``, ``V`` (standard stokes parameters)\n* ``RR``, ``RL``, ``LR``, ``LL`` (circular correlation products)\n* ``XX``, ``XY``, ``YX``, ``YY`` (linear correlation products)\n* ``RX``, ``RY``, ``LX``, ``LY``, ``XR``, ``XL``, ``YR``, ``YL`` (mixed correlation products)\n* ``PP``, ``PQ``, ``QP``, ``QQ`` (general quasi-orthogonal correlation products)\n* ``RCircular``, ``LCircular``, ``Linear`` (single dish polarization types)\n* ``Ptotal`` (polarized intensity: ``sqrt(Q²+U²+V²)``)\n* ``Plinear`` (linearly polarized intensity: ``sqrt(Q²+U²)``)\n* ``PFtotal`` (polarization fraction: ``Ptotal/I``)\n* ``PFlinear`` (linear polarization fraction: ``Plinear/I``)\n* ``Pangle`` (linear polarization angle: ``0.5 arctan(U/Q)`` in radians)",
+      "data_docstring": "Polarization names. ",
+      "name": "polarization",
+      "optional": false,
+      "docstring": "Elements of the Jones matrix in row order: RR, RL, LR, LL or XX, XY,\nYX, YY, or one or both parallel hands. The plane pq is the response of\nreceptor p to polarization q, in the basis of the receptors, which is fixed\nto the antenna. These are not correlations. "
+    },
+    {
+      "$class": "ArraySchemaRef",
+      "schema_name": "xradio.antenna_response_model.schema.CoefficientCoordArray",
+      "dimensions": [
+        [
+          "coefficient"
+        ]
+      ],
+      "dtypes": [
+        "<i8"
+      ],
+      "coordinates": [],
+      "attributes": [],
+      "class_docstring": "Index of each term of the Zernike basis.",
+      "data_docstring": "OSA/ANSI single index j = (n (n + 2) + m) / 2. The indices are not\nnegative, strictly increase and include 0. ",
+      "name": "coefficient",
+      "optional": false,
+      "docstring": "OSA/ANSI single index j of each term: 0 and the other indices of the\nfit, in increasing order. An index that is absent has the coefficient 0. "
+    },
+    {
+      "$class": "ArraySchemaRef",
+      "schema_name": "xradio.antenna_response_model.schema.ElevationCoordArray",
+      "dimensions": [
+        [
+          "elevation"
+        ]
+      ],
+      "dtypes": [
+        "<f8"
+      ],
+      "coordinates": [],
+      "attributes": [
+        {
+          "$class": "AttrSchemaRef",
+          "type": "str",
+          "literal": [
+            "quantity"
+          ],
+          "name": "type",
+          "default": "quantity",
+          "docstring": "Coordinate type. Should be ``\"quantity\"``. "
+        },
+        {
+          "$class": "AttrSchemaRef",
+          "type": "str",
+          "literal": [
+            "rad"
+          ],
+          "name": "units",
+          "default": "rad",
+          "docstring": "Units to associate with axis. "
+        }
+      ],
+      "class_docstring": "Pointing elevations of a model that depends on the elevation.",
+      "data_docstring": "Pointing elevation of each set of coefficients, in radians, strictly\nincreasing, 0 < elevation <= pi/2. ",
+      "name": "elevation",
+      "optional": true,
+      "docstring": "Pointing elevation of each set of coefficients. A model without this\ndimension is used at all elevations. "
+    },
+    {
+      "$class": "ArraySchemaRef",
+      "schema_name": null,
+      "dimensions": [
+        [
+          "coefficient"
+        ]
+      ],
+      "dtypes": [
+        "<i8"
+      ],
+      "coordinates": [],
+      "attributes": [],
+      "class_docstring": null,
+      "data_docstring": null,
+      "name": "radial_order",
+      "optional": true,
+      "docstring": "Radial order n of each term. Optional, together with\n``azimuthal_frequency``. "
+    },
+    {
+      "$class": "ArraySchemaRef",
+      "schema_name": null,
+      "dimensions": [
+        [
+          "coefficient"
+        ]
+      ],
+      "dtypes": [
+        "<i8"
+      ],
+      "coordinates": [],
+      "attributes": [],
+      "class_docstring": null,
+      "data_docstring": null,
+      "name": "azimuthal_frequency",
+      "optional": true,
+      "docstring": "Azimuthal frequency m of each term: ``m >= 0`` for ``cos(m theta)``,\n``m < 0`` for ``sin(|m| theta)``. Optional, together with\n``radial_order``. "
+    }
+  ],
+  "data_vars": [
+    {
+      "$class": "ArraySchemaRef",
+      "schema_name": "xradio.antenna_response_model.schema.ZernikePolynomialCoefficientsArray",
+      "dimensions": [
+        [
+          "frequency",
+          "polarization",
+          "coefficient"
+        ],
+        [
+          "elevation",
+          "frequency",
+          "polarization",
+          "coefficient"
+        ]
+      ],
+      "dtypes": [
+        "<c16"
+      ],
+      "coordinates": [],
+      "attributes": [
+        {
+          "$class": "AttrSchemaRef",
+          "type": "bool",
+          "optional": true,
+          "name": "allow_multiple_versions",
+          "default": true,
+          "docstring": null
+        }
+      ],
+      "class_docstring": "Coefficients of the illumination of the aperture in the Zernike basis,\nfor each frequency and each element of the Jones matrix.",
+      "data_docstring": "Complex coefficients c_j, all finite. The attribute ``normalization``\nof the dataset gives the scale. The voltage on the beam axis is pi c_0. ",
+      "name": "ZERNIKE_POLYNOMIAL_COEFFICIENTS",
+      "optional": false,
+      "docstring": "Complex coefficients of the illumination of the aperture (multiple\nversions allowed). "
+    },
+    {
+      "$class": "ArraySchemaRef",
+      "schema_name": "xradio.antenna_response_model.schema.ZernikeRadiusArray",
+      "dimensions": [
+        [
+          "frequency"
+        ],
+        [
+          "elevation",
+          "frequency"
+        ]
+      ],
+      "dtypes": [
+        "<f8"
+      ],
+      "coordinates": [],
+      "attributes": [
+        {
+          "$class": "AttrSchemaRef",
+          "type": "bool",
+          "optional": true,
+          "name": "allow_multiple_versions",
+          "default": true,
+          "docstring": null
+        },
+        {
+          "$class": "AttrSchemaRef",
+          "type": "str",
+          "literal": [
+            "quantity"
+          ],
+          "name": "type",
+          "default": "quantity",
+          "docstring": "Array type. Should be ``\"quantity\"``. "
+        },
+        {
+          "$class": "AttrSchemaRef",
+          "type": "str",
+          "literal": [
+            "m"
+          ],
+          "name": "units",
+          "default": "m",
+          "docstring": "Units to associate with the radius. "
+        }
+      ],
+      "class_docstring": "Radius of the unit disc of the Zernike basis on the aperture.",
+      "data_docstring": "Distance from the centre of the disc to rho = 1, along x, in meters. ",
+      "name": "ZERNIKE_RADIUS",
+      "optional": false,
+      "docstring": "Radius of the unit disc of the polynomials on the aperture, along x, in\nmeters (multiple versions allowed). It can differ from half the dish\ndiameter. A published scale eta of the diameter gives\neta dish_diameter / 2. "
+    },
+    {
+      "$class": "ArraySchemaRef",
+      "schema_name": "xradio.antenna_response_model.schema.ZernikeAxisRatioArray",
+      "dimensions": [
+        [
+          "frequency"
+        ],
+        [
+          "elevation",
+          "frequency"
+        ]
+      ],
+      "dtypes": [
+        "<f8"
+      ],
+      "coordinates": [],
+      "attributes": [
+        {
+          "$class": "AttrSchemaRef",
+          "type": "bool",
+          "optional": true,
+          "name": "allow_multiple_versions",
+          "default": true,
+          "docstring": null
+        }
+      ],
+      "class_docstring": "Axis ratio of the disc of the Zernike basis on the aperture.",
+      "data_docstring": "Radius of the disc along y (elevation) divided by the radius along x\n(azimuth), without unit. ",
+      "name": "ZERNIKE_AXIS_RATIO",
+      "optional": true,
+      "docstring": "Radius of the disc along y (elevation) divided by the radius along x\n(azimuth) (multiple versions allowed). Without it the disc is a circle. A\nconsumer that ignores it gets a wrong beam. "
+    }
+  ],
+  "attributes": [
+    {
+      "$class": "AttrSchemaRef",
+      "type": "str",
+      "name": "schema_version",
+      "docstring": "Semantic version (MAJOR.MINOR.PATCH) of the schema that the dataset\nconforms to."
+    },
+    {
+      "$class": "AttrSchemaRef",
+      "type": "str",
+      "name": "telescope_name",
+      "docstring": "Name of the telescope as its measurement sets give it, for example\n'EVLA' or 'ALMA'. "
+    },
+    {
+      "$class": "AttrSchemaRef",
+      "type": "dict",
+      "dict_schema": {
+        "$class": "DictSchema",
+        "schema_name": "xradio.antenna_response_model.schema.CreatorDict",
+        "attributes": [
+          {
+            "$class": "AttrSchemaRef",
+            "type": "str",
+            "name": "software_name",
+            "docstring": "Name of the software that wrote the dataset. "
+          },
+          {
+            "$class": "AttrSchemaRef",
+            "type": "str",
+            "name": "version",
+            "docstring": "Version of the software. "
+          }
+        ],
+        "class_docstring": "Software that wrote the dataset."
+      },
+      "name": "creator",
+      "docstring": "Software that wrote the dataset, and its version. "
+    },
+    {
+      "$class": "AttrSchemaRef",
+      "type": "dict",
+      "dict_schema": {
+        "$class": "DictSchema",
+        "schema_name": "xradio.antenna_response_model.schema.ZernikeDataGroupsDict",
+        "attributes": [
+          {
+            "$class": "AttrSchemaRef",
+            "type": "dict",
+            "dict_schema": {
+              "$class": "DictSchema",
+              "schema_name": "xradio.antenna_response_model.schema.ZernikeDataGroupDict",
+              "attributes": [
+                {
+                  "$class": "AttrSchemaRef",
+                  "type": "str",
+                  "optional": true,
+                  "name": "description",
+                  "docstring": "More details about the data group. "
+                },
+                {
+                  "$class": "AttrSchemaRef",
+                  "type": "str",
+                  "optional": true,
+                  "name": "date",
+                  "docstring": "Creation date-time, in ISO 8601 format: 'YYYY-MM-DDTHH:mm:ss.SSS'. "
+                },
+                {
+                  "$class": "AttrSchemaRef",
+                  "type": "str",
+                  "name": "coefficients",
+                  "docstring": "Name of the coefficients variable of the group, for example\n'ZERNIKE_POLYNOMIAL_COEFFICIENTS'. "
+                },
+                {
+                  "$class": "AttrSchemaRef",
+                  "type": "str",
+                  "name": "zernike_radius",
+                  "docstring": "Name of the radius variable of the group, for example\n'ZERNIKE_RADIUS'. "
+                },
+                {
+                  "$class": "AttrSchemaRef",
+                  "type": "str",
+                  "optional": true,
+                  "name": "zernike_axis_ratio",
+                  "docstring": "Name of the axis ratio variable of the group, for example\n'ZERNIKE_AXIS_RATIO'. Without it the ratio is 1. "
+                }
+              ],
+              "class_docstring": "Defines one version of a Zernike model. Keys are the roles, values are\nthe names of the data variables that fill them. Keys that the schema does\nnot list are not allowed."
+            },
+            "name": "base",
+            "docstring": "The default version of the model. "
+          }
+        ],
+        "class_docstring": "Dictionary of the data group dictionaries of a Zernike model. A 'base'\ndata group is mandatory. Additional data groups can be added with different\nnames. All groups share the coordinates and the attributes of the dataset.\n\nA data variable can have several versions, named with an underscore and a\nsuffix, for example ``ZERNIKE_RADIUS_HOLOGRAPHY``. At least one group must\nname each of them. Give other data, for example the errors of the\ncoefficients, a name that does not start with the name of a data variable of\nthe schema."
+      },
+      "name": "data_groups",
+      "docstring": "Versions of the model on the same coordinates. The group 'base' is\nrequired. "
+    },
+    {
+      "$class": "AttrSchemaRef",
+      "type": "str",
+      "literal": [
+        "zernike_polynomial_coefficients"
+      ],
+      "name": "type",
+      "default": "zernike_polynomial_coefficients",
+      "docstring": "Dataset type. Should be ``\"zernike_polynomial_coefficients\"``. "
+    },
+    {
+      "$class": "AttrSchemaRef",
+      "type": "str",
+      "literal": [
+        "aperture"
+      ],
+      "name": "domain",
+      "default": "aperture",
+      "docstring": "Where the functions of the basis are defined. Should be ``\"aperture\"``:\nthe coefficients describe the illumination of the aperture. Coefficients of\na fit to the beam on the sky, for example those of eidos, are not of this\ntype. "
+    },
+    {
+      "$class": "AttrSchemaRef",
+      "type": "str",
+      "literal": [
+        "zernike_osa"
+      ],
+      "name": "basis",
+      "default": "zernike_osa",
+      "docstring": "Functions of the expansion. Should be ``\"zernike_osa\"``: the normalized\nZernike polynomials of the Conventions page, with theta from +x towards\n+y. "
+    },
+    {
+      "$class": "AttrSchemaRef",
+      "type": "dict",
+      "dict_schema": {
+        "$class": "DictSchema",
+        "schema_name": "xradio.antenna_response_model.schema.ProvenanceDict",
+        "attributes": [],
+        "class_docstring": "Source and processing of the model in free form, with JSON values: source\ndata and their elevation, method, steps to the antenna frame and to the\nbasis of the receptors, receptor angle, offsets of the beam centre and of\nthe centre of the disc, rule of the valid radius, and what was not verified.\nNo key is required."
+      },
+      "optional": true,
+      "name": "provenance",
+      "docstring": "Source and processing of the model in free form. "
+    },
+    {
+      "$class": "AttrSchemaRef",
+      "type": "str",
+      "literal": [
+        "jones_beam_center",
+        "first_parallel_hand",
+        "none"
+      ],
+      "name": "normalization",
+      "docstring": "Scale of the coefficients (see :py:data:`AllowedNormalizations`).\n``jones_beam_center``: the Jones matrix on the beam axis is the identity, by\nmultiplication with its inverse from the left. ``first_parallel_hand``: the\nfirst parallel hand is 1 on the axis, with one factor for all planes.\n``none``: one unknown matrix, multiplied from the left. "
+    },
+    {
+      "$class": "AttrSchemaRef",
+      "type": "dataarray",
+      "array_schema": {
+        "$class": "ArraySchema",
+        "schema_name": "xradio.schema.measures.QuantityInMetersArray",
+        "dimensions": [
+          []
+        ],
+        "dtypes": [
+          "<f8"
+        ],
+        "coordinates": [],
+        "attributes": [
+          {
+            "$class": "AttrSchemaRef",
+            "type": "str",
+            "literal": [
+              "m"
+            ],
+            "name": "units",
+            "docstring": null
+          },
+          {
+            "$class": "AttrSchemaRef",
+            "type": "str",
+            "literal": [
+              "quantity"
+            ],
+            "name": "type",
+            "default": "quantity",
+            "docstring": null
+          }
+        ],
+        "class_docstring": "Quantity with units of meters",
+        "data_docstring": null
+      },
+      "name": "dish_diameter",
+      "docstring": "Nominal diameter of the main reflector, in meters. The transform to the\nbeam uses ``ZERNIKE_RADIUS`` and not this value. "
+    },
+    {
+      "$class": "AttrSchemaRef",
+      "type": "dataarray",
+      "array_schema": {
+        "$class": "ArraySchema",
+        "schema_name": "xradio.schema.measures.QuantityInRadiansArray",
+        "dimensions": [
+          []
+        ],
+        "dtypes": [
+          "<f8"
+        ],
+        "coordinates": [],
+        "attributes": [
+          {
+            "$class": "AttrSchemaRef",
+            "type": "str",
+            "literal": [
+              "rad"
+            ],
+            "name": "units",
+            "docstring": null
+          },
+          {
+            "$class": "AttrSchemaRef",
+            "type": "str",
+            "literal": [
+              "quantity"
+            ],
+            "name": "type",
+            "default": "quantity",
+            "docstring": null
+          }
+        ],
+        "class_docstring": "Quantity with units of radians",
+        "data_docstring": null
+      },
+      "name": "max_radius_1ghz",
+      "docstring": "Radius from the beam centre, in radians at 1 GHz, out to which the\nmodel describes the beam. It scales as 1 / frequency. The model says\nnothing beyond it. For data with the same angular size at all frequencies\nit is the smallest product of their radius and the frequency in GHz. The\nproducer records in ``provenance`` how it was found. "
+    },
+    {
+      "$class": "AttrSchemaRef",
+      "type": "str",
+      "optional": true,
+      "name": "antenna_type",
+      "docstring": "Type of the antennas that the model describes, for a telescope with\nseveral types, for example 'DA' for the antennas DA41 to DA65 of ALMA.\nWithout it the model holds for all antennas of the telescope. "
+    },
+    {
+      "$class": "AttrSchemaRef",
+      "type": "list[str]",
+      "optional": true,
+      "name": "antenna_names",
+      "docstring": "Names of the antennas that the model describes, for a model of single\nantennas, for example from holography. A name has no station: 'ea25' and not\n'ea25_W08'. "
+    },
+    {
+      "$class": "AttrSchemaRef",
+      "type": "dataarray",
+      "array_schema": {
+        "$class": "ArraySchema",
+        "schema_name": "xradio.schema.measures.QuantityInMetersArray",
+        "dimensions": [
+          []
+        ],
+        "dtypes": [
+          "<f8"
+        ],
+        "coordinates": [],
+        "attributes": [
+          {
+            "$class": "AttrSchemaRef",
+            "type": "str",
+            "literal": [
+              "m"
+            ],
+            "name": "units",
+            "docstring": null
+          },
+          {
+            "$class": "AttrSchemaRef",
+            "type": "str",
+            "literal": [
+              "quantity"
+            ],
+            "name": "type",
+            "default": "quantity",
+            "docstring": null
+          }
+        ],
+        "class_docstring": "Quantity with units of meters",
+        "data_docstring": null
+      },
+      "optional": true,
+      "name": "blockage_diameter",
+      "docstring": "Diameter of the central blockage that the model assumes, in meters. The\ncoefficients already contain its effect: its shadow and that of the support\nlegs are part of the illumination. "
+    },
+    {
+      "$class": "AttrSchemaRef",
+      "type": "str",
+      "optional": true,
+      "name": "band",
+      "docstring": "Receiver band: the letters that the telescope uses, for example 'Ku', or\n``band`` and the number, for example 'band3' for Band 3 of ALMA. "
+    },
+    {
+      "$class": "AttrSchemaRef",
+      "type": "str",
+      "literal": [
+        "ray_traced",
+        "physical_optics",
+        "holography"
+      ],
+      "optional": true,
+      "name": "model_method",
+      "docstring": "How the model was made (see :py:data:`AllowedModelMethods`). "
+    },
+    {
+      "$class": "AttrSchemaRef",
+      "type": "str",
+      "literal": [
+        "altaz"
+      ],
+      "name": "aperture_frame",
+      "default": "altaz",
+      "docstring": "Axes of x and y. Should be ``\"altaz\"``, the frame of a voltage pattern\nimage: +x towards increasing azimuth, +y towards increasing elevation,\nparallel to l and m. The origin of x and y is the centre of the disc, the\norigin of l and m the beam centre. "
+    }
+  ],
+  "class_docstring": "Zernike polynomial coefficients of the complex illumination of the\naperture of one antenna type, or of single antennas, for each frequency and\neach element of the Jones matrix. The Fourier transform of the illumination\nis the voltage pattern of the antenna (see\n:ref:`Conventions <antenna response model conventions>`)."
+}

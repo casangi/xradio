@@ -508,7 +508,7 @@
         "none"
       ],
       "name": "normalization",
-      "docstring": "Scale of the coefficients (see :py:data:`AllowedNormalizations`). "
+      "docstring": "Scale of the coefficients (see :py:data:`AllowedNormalizations`).\n``jones_beam_center``: the Jones matrix on the beam axis is the identity, by\nmultiplication with its inverse from the left. ``first_parallel_hand``: the\nfirst parallel hand is 1 on the axis, with one factor for all planes.\n``none``: one unknown matrix, multiplied from the left. "
     },
     {
       "$class": "AttrSchemaRef",

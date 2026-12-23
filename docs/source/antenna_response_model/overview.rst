@@ -56,6 +56,35 @@ A data group of the dataset names the variables that belong together:
    radius = zpc_xds[group["zernike_radius"]]
    axis_ratio = zpc_xds[group["zernike_axis_ratio"]] if group.get("zernike_axis_ratio") else 1.0
 
+To make a dataset, call its class. The class sets the attributes that have only one value, and raises an error when the
+dataset breaks a rule of the schema:
+
+.. code-block:: python
+
+   from xradio.antenna_response_model import ZernikePolynomialCoefficientsXds
+   from xradio.antenna_response_model.schema import ZPC_SCHEMA_VERSION
+
+   zpc_xds = ZernikePolynomialCoefficientsXds(
+       frequency=[1.0e9, 1.1e9],
+       polarization=["RR", "RL", "LR", "LL"],
+       coefficient=[0, 3, 4, 5],
+       ZERNIKE_POLYNOMIAL_COEFFICIENTS=coefficients,  # complex, shape (2, 4, 4)
+       ZERNIKE_RADIUS=[12.5, 12.5],
+       data_groups={
+           "base": {
+               "coefficients": "ZERNIKE_POLYNOMIAL_COEFFICIENTS",
+               "zernike_radius": "ZERNIKE_RADIUS",
+           }
+       },
+       normalization="jones_beam_center",
+       telescope_name="EVLA",
+       dish_diameter={"data": 25.0, "dims": [], "attrs": {"units": "m", "type": "quantity"}},
+       max_radius_1ghz={"data": 0.033, "dims": [], "attrs": {"units": "rad", "type": "quantity"}},
+       schema_version=ZPC_SCHEMA_VERSION,
+       creator={"software_name": "my_fit.py", "version": "1.0"},
+       origin={"method": "fit to holography", "max_radius_1ghz": "largest radius of the raster"},
+   )
+
 To write a store:
 
 .. code-block:: python

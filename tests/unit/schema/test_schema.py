@@ -1216,6 +1216,14 @@ def test_check_dataset_constructor_does_not_fill_coords():
     assert "coord2" not in dataset.coords
 
 
+@pytest.mark.parametrize("values", [1.0, numpy.zeros((2, 3))])
+def test_check_dataset_constructor_wrong_number_of_dimensions(values):
+    """The message gives the number of dimensions and those of the schema"""
+    message = rf"shape has {numpy.ndim(values)} dimensions, expected \[coord2\]!"
+    with pytest.raises(ValueError, match=message):
+        _TestDatasetSchema(data_var_simple=values)
+
+
 def test_check_dataset_required_coord_without_values():
     """A dimension without coordinate, which xarray presents as an integer
     range, is not a required coordinate"""

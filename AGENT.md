@@ -103,7 +103,7 @@ xradio/
 ├── tests/
 │   ├── unit/                 # mirrors src/ tree; per-area conftest.py
 │   └── stakeholder/          # higher-level integration tests
-├── docs/source/             # Sphinx docs (RTD); overview.rst, measurement_set/, image_data/, notebooks
+├── docs/source/             # Sphinx docs (RTD); overview.rst, conventions.rst, measurement_set/, image_data/, antenna_response_model/, notebooks
 └── scripts/export_schema.py # CLI: export a dataset schema to JSON (used by `make schema-export`)
 ```
 

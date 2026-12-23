@@ -493,7 +493,7 @@ def check_data_vars(
                     else:
                         message = (
                             f"Required data variable '{data_var_schema.name}' is missing "
-                            f"(have {','.join(data_vars)})!"
+                            f"(have {','.join(map(str, data_vars))})!"
                         )
                     issues.add(
                         SchemaIssue(
@@ -870,10 +870,7 @@ def _check_value(val: typing.Any, schema: metamodel.ValueSchema):
 
 _DATASET_TYPES = {}
 
-# Checks that check_dataset runs after its structural checks, by the
-# schema_name of the dataset schema: functions of the dataset that return
-# SchemaIssues (xradio.measurement_set.schema and
-# xradio.antenna_response_model.schema register theirs)
+# Checks of register_dataset_check, by the schema_name of the dataset schema
 _DATASET_CHECKS = {}
 
 
@@ -948,6 +945,28 @@ def register_dataset_type(schema: metamodel.DatasetSchema):
                 "names of schema!"
             )
             _DATASET_TYPES[typ] = schema
+
+
+def register_dataset_check(
+    schema: type,
+    dataset_check: typing.Callable[[xarray.Dataset], SchemaIssues],
+):
+    """
+    Registers a check that :py:func:`check_dataset` runs after its structural
+    checks, for rules that the schema cannot express
+
+    The check gets every dataset that is checked against ``schema``, also one
+    with structural issues, which it should not report again. A class derived
+    from ``schema`` does not inherit the check: register it for that class too.
+
+    :param schema: Dataset schema (a class decorated with
+       :py:func:`~xradio.schema.bases.xarray_dataset_schema`)
+    :param dataset_check: Function of the dataset that returns the
+       :py:class:`SchemaIssues` found
+    """
+
+    name = xarray_dataclass_to_dataset_schema(schema).schema_name
+    _DATASET_CHECKS[name] = dataset_check
 
 
 def check_datatree(

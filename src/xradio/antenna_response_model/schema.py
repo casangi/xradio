@@ -31,13 +31,16 @@ from xradio.schema.bases import (
     xarray_dataset_schema,
 )
 from xradio.schema.check import (
-    _DATASET_CHECKS,
     SchemaIssue,
     SchemaIssues,
     check_dataset,
+    register_dataset_check,
 )
 from xradio.schema.coordinates import FrequencyCoordArrayBase
-from xradio.schema.dataclass import xarray_dataclass_to_dataset_schema
+from xradio.schema.dataclass import (
+    xarray_dataclass_to_dataset_schema,
+    xarray_dataclass_to_dict_schema,
+)
 from xradio.schema.dimensions import Frequency, Polarization
 from xradio.schema.info import (
     CreatorDictBase,
@@ -296,7 +299,11 @@ class ZernikePolynomialCoefficientsXds(AntennaResponseModelXdsBase):
     # --- Required Attributes ---
     data_groups: Attr[ZernikeDataGroupsDict]
     normalization: Attr[AllowedNormalizations]
-    """ Scale of the coefficients (see :py:data:`AllowedNormalizations`). """
+    """ Scale of the coefficients (see :py:data:`AllowedNormalizations`).
+    ``jones_beam_center``: the Jones matrix on the beam axis is the identity, by
+    multiplication with its inverse from the left. ``first_parallel_hand``: the
+    first parallel hand is 1 on the axis, with one factor for all planes.
+    ``none``: one unknown matrix, multiplied from the left. """
     dish_diameter: Attr[QuantityInMetersArray]
     """ Nominal diameter of the main reflector, in meters. The transform to the
     beam uses ``ZERNIKE_RADIUS`` and not this value. """
@@ -389,9 +396,10 @@ _POLARIZATION_LABELS = [
 
 #: Schemas of the models that a node of a store can hold, by dataset type. A
 #: further type derives from AntennaResponseModelXdsBase, adds its roles to the
-#: dictionaries of the data groups and gets an entry here, a value check in
-#: _DATASET_CHECKS, a section for its basis on the Conventions page and an entry
-#: in scripts/export_schema.py, the Makefile and tests/unit/schema/test_export.py.
+#: dictionaries of the data groups and gets an entry here, a value check
+#: (register_dataset_check), a section for its basis on the Conventions page and
+#: an entry in scripts/export_schema.py, the Makefile and
+#: tests/unit/schema/test_export.py.
 _MODEL_SCHEMAS = {
     ZernikePolynomialCoefficientsXds.type: ZernikePolynomialCoefficientsXds
 }
@@ -727,10 +735,14 @@ def _check_data_group_names(zpc_xds: xarray.Dataset) -> SchemaIssues:
         if isinstance(group, dict)
     }
 
+    group_schema = xarray_dataclass_to_dict_schema(ZernikeDataGroupDict)
+    required_roles = {
+        attr.name for attr in group_schema.attributes if not attr.optional
+    }
     for role, (canonical_name, _) in _DATA_GROUP_ROLES.items():
         named = [group.get(role) for group in groups.values()]
         # The group or the required role that is absent has been reported
-        if role != "zernike_axis_ratio" and ("base" not in groups or None in named):
+        if role in required_roles and ("base" not in groups or None in named):
             continue
         versions = _versions(zpc_xds, canonical_name)
         for name in versions:
@@ -768,7 +780,7 @@ def _check_data_group_names(zpc_xds: xarray.Dataset) -> SchemaIssues:
         coefficients = group.get("coefficients")
         if coefficients not in zpc_xds.data_vars or depends_on_elevation(coefficients):
             continue
-        for role in ("zernike_radius", "zernike_axis_ratio"):
+        for role in _DATA_GROUP_ROLES:
             if depends_on_elevation(name := group.get(role)):
                 issues.add(
                     _issue(
@@ -945,6 +957,4 @@ def _check_data_var_values(zpc_xds: xarray.Dataset) -> SchemaIssues:
 
 
 # check_dataset, check_datatree and the constructor run the value checks
-_DATASET_CHECKS[
-    xarray_dataclass_to_dataset_schema(ZernikePolynomialCoefficientsXds).schema_name
-] = _check_zpc_values
+register_dataset_check(ZernikePolynomialCoefficientsXds, _check_zpc_values)

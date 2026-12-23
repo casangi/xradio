@@ -92,5 +92,3 @@ Info dictionaries
    .. xradio_dict_schema_table:: xradio.antenna_response_model.schema.CreatorDict
 
 .. autoclass:: xradio.antenna_response_model.schema.OriginDict()
-
-   .. xradio_dict_schema_table:: xradio.antenna_response_model.schema.OriginDict

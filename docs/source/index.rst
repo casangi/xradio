@@ -42,7 +42,7 @@ The Measurement Set |MSV4_SCHEMA_VERSION| is described in the section :doc:`Meas
 .. toctree::
    :hidden:
    :maxdepth: 5
-   :caption: Antenna response models (under development)
+   :caption: Antenna response models
 
    antenna_response_model/overview
    antenna_response_model/schema

@@ -334,6 +334,8 @@ def _dataset_new(cls, *args, data_vars=None, coords=None, attrs=None, **kwargs):
         else:
             # We are dealing with a plain value. Try to convert it to numpy first
             val = _np_convert(val, data_var)
+            if not hasattr(val, "shape"):
+                val = numpy.asarray(val)
 
             # Then identify dimensions by matching against dimensionality
             dims = None
@@ -342,9 +344,9 @@ def _dataset_new(cls, *args, data_vars=None, coords=None, attrs=None, **kwargs):
                     dims = ds
                     break
             if dims is None:
-                options = ["[" + dims.join(",") + "]" for dims in data_var.dimensions]
+                options = ["[" + ",".join(ds) + "]" for ds in data_var.dimensions]
                 raise ValueError(
-                    f"Data variable {data_var.name} shape has {len(dims)} dimensions,"
+                    f"Data variable {data_var.name} shape has {len(val.shape)} dimensions,"
                     f" expected {' or '.join(options)}!"
                 )
 

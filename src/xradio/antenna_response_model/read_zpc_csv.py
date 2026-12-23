@@ -236,7 +236,7 @@ def read_zpc_csv(
             "version": importlib.metadata.version("xradio"),
         },
         data_groups={"base": data_group},
-        origin={
+        provenance={
             "file": os.path.basename(csv_name),
             "format": "CSV table of Sekhar et al. 2022, AJ 163, 87",
             "polynomials": polynomials,

@@ -491,13 +491,13 @@
       "type": "dict",
       "dict_schema": {
         "$class": "DictSchema",
-        "schema_name": "xradio.antenna_response_model.schema.OriginDict",
+        "schema_name": "xradio.antenna_response_model.schema.ProvenanceDict",
         "attributes": [],
-        "class_docstring": "Provenance of the model in free form, with JSON values: source data and\ntheir elevation, method, steps to the antenna frame and to the basis of the\nreceptors, receptor angle, offsets of the beam centre and of the centre of\nthe disc, rule of the valid radius, and what was not verified. No key is\nrequired. It is not the origin of a coordinate system."
+        "class_docstring": "Source and processing of the model in free form, with JSON values: source\ndata and their elevation, method, steps to the antenna frame and to the\nbasis of the receptors, receptor angle, offsets of the beam centre and of\nthe centre of the disc, rule of the valid radius, and what was not verified.\nNo key is required."
       },
       "optional": true,
-      "name": "origin",
-      "docstring": "Provenance of the model in free form. "
+      "name": "provenance",
+      "docstring": "Source and processing of the model in free form. "
     },
     {
       "$class": "AttrSchemaRef",
@@ -588,7 +588,7 @@
         "data_docstring": null
       },
       "name": "max_radius_1ghz",
-      "docstring": "Radius from the beam centre, in radians at 1 GHz, out to which the\nmodel describes the beam. It scales as 1 / frequency. The model says\nnothing beyond it. For data with the same angular size at all frequencies\nit is the smallest product of their radius and the frequency in GHz. The\nproducer records in ``origin`` how it was found. "
+      "docstring": "Radius from the beam centre, in radians at 1 GHz, out to which the\nmodel describes the beam. It scales as 1 / frequency. The model says\nnothing beyond it. For data with the same angular size at all frequencies\nit is the smallest product of their radius and the frequency in GHz. The\nproducer records in ``provenance`` how it was found. "
     },
     {
       "$class": "AttrSchemaRef",

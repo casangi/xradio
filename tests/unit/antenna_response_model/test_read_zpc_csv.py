@@ -218,7 +218,7 @@ def test_radius(tmp_path, names, scales, arguments, radius, axis_ratio, source):
     assert ("ZERNIKE_AXIS_RATIO" in zpc_xds) == (axis_ratio is not None)
     if axis_ratio is not None:
         np.testing.assert_allclose(zpc_xds.ZERNIKE_AXIS_RATIO, axis_ratio)
-    assert zpc_xds.attrs["origin"]["zernike_radius"] == source
+    assert zpc_xds.attrs["provenance"]["zernike_radius"] == source
 
 
 def test_attributes(tmp_path):
@@ -228,7 +228,7 @@ def test_attributes(tmp_path):
         "software_name": "xradio",
         "version": importlib.metadata.version("xradio"),
     }
-    assert zpc_xds.attrs["origin"] == {
+    assert zpc_xds.attrs["provenance"] == {
         "file": "table.csv",
         "format": "CSV table of Sekhar et al. 2022, AJ 163, 87",
         "polynomials": "textbook",

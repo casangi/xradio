@@ -82,7 +82,7 @@ dataset breaks a rule of the schema:
        max_radius_1ghz={"data": 0.033, "dims": [], "attrs": {"units": "rad", "type": "quantity"}},
        schema_version=ZPC_SCHEMA_VERSION,
        creator={"software_name": "my_fit.py", "version": "1.0"},
-       origin={"method": "fit to holography", "max_radius_1ghz": "largest radius of the raster"},
+       provenance={"method": "fit to holography", "max_radius_1ghz": "largest radius of the raster"},
    )
 
 To write a store:

@@ -274,7 +274,7 @@ pointing model was applied. Where this direction is not known, for example in a 
 centres of the two parallel hands over the frequencies, at each elevation. It is one direction for all frequencies and
 for all planes of the Jones matrix, so a motion of the beam with the frequency and a squint between the two receptors
 stay in the model. A producer that fits a pattern with another zero point moves it to the beam centre and records the
-offset in the attribute ``origin``, the provenance of the model. The coefficients no longer contain this offset.
+offset in the attribute ``provenance``. The coefficients no longer contain this offset.
 
 The frame is defined for altitude azimuth mounts with an elevation of up to 90 degrees. Models for other mounts need
 another value of ``aperture_frame``.
@@ -300,7 +300,7 @@ The phase of ``V`` belongs to the centre of the disc. If this centre lies ``(d_x
 the antenna position (``ANTENNA_POSITION`` in a Measurement Set v4) in the pointing direction, as in an offset dish, the
 antenna measures ``V exp(+2 pi i (d_x l + d_y m) / lambda)``. The factor cancels between equal antennas with the same
 pointing and the same parallactic angle. A producer removes it from a measured beam and records ``(d_x, d_y)`` in
-``origin``.
+``provenance``.
 
 - On the axis ``V(0, 0) = pi c_0``, for each radius and each ratio. All other terms are 0 there.
 - The transform of the function with the orders ``n`` and ``m`` is ``2 pi i^n N J_{n+1}(k) / k`` times ``cos(m phi)``
@@ -369,7 +369,7 @@ to the receptors, and ``^H`` is the conjugate transpose. Linear receptors have `
 source plus the receptor angle, ``ANTENNA_RECEPTOR_ANGLE`` in a Measurement Set v4. The receptor angle is the direction
 of receptor ``X`` on the antenna: 0 along ``+y`` and positive towards ``-x``, so -90 degrees along ``+x``. For circular
 receptors it is the direction of the linear polarization whose ``R`` and ``L`` components are equal. The planes of a
-model belong to one receptor angle, which the producer records in ``origin``.
+model belong to one receptor angle, which the producer records in ``provenance``.
 
 Data that were corrected for ``psi`` keep the labels of the receptors. The correction uses one angle ``psi_c`` for each
 antenna and time, the same for all sources, for example that of the phase centre. The data then contain ``P^-1 J F`` in
@@ -385,7 +385,7 @@ opposite to that of the offset of the antenna from the source. The producer
 - takes back a correction for ``psi``, with the angles ``psi_c`` of this correction: ``P_1 V_12 P_2^H``;
 - multiplies from the right with ``S^-1``, which gives ``J_1(l, m)``. ``S`` is not constant: ``psi_1`` and ``psi_2``
   change with the time, and ``psi_1`` also with the direction, by about ``-l tan(elevation)``;
-- records in ``origin`` what it did and what was not known.
+- records in ``provenance`` what it did and what was not known.
 
 ``S`` follows from ``B`` and ``J_2(0)``. Without ``B`` it follows from ``J_1(0)`` and the value ``V_12(0)`` measured at
 the same time: ``S(l, m) = F_1(l, m) F_1(0)^-1 J_1(0)^-1 V_12(0)``. ``J_1(0)`` and ``J_2(0)`` are the identity after a
@@ -415,7 +415,7 @@ not allow.
 - ``first_parallel_hand``: ``pi c_0 = 1`` for the first plane (``RR`` or ``XX``, or the only plane). One complex factor
   scales all planes. The ratio of the hands and the leakage on the axis stay in the model.
 - ``none``: the model is ``G J(l, m)`` with one unknown matrix ``G`` at each frequency and elevation, for example the
-  gains of the receptors. ``origin`` gives the details. ``C_j := (pi C_0)^-1 C_j`` removes ``G`` and gives
+  gains of the receptors. ``provenance`` gives the details. ``C_j := (pi C_0)^-1 C_j`` removes ``G`` and gives
   ``jones_beam_center``. Do this before you interpolate such a model, because ``G`` can jump. This step does not remove
   other unknown factors, for example one on the right or one for each of four planes, so these are not allowed.
 
@@ -430,7 +430,7 @@ A model that changes with the elevation has the leading dimension ``elevation``,
 radians. The radius and the axis ratio can have it too, but not without the coefficients. A consumer selects or
 interpolates with the elevation of the antenna at the time of the data. A model without this dimension, also one from
 data at a single elevation, is used at all elevations. The producer then records the elevation of its data in
-``origin``, if it is known.
+``provenance``, if it is known.
 
 The frequency of a model is the frequency in the rest frame of the antenna, ``observer`` ``TOPO``. No other frame is
 allowed, because the factor to another frame depends on time, place and direction, and a model has none of them. A

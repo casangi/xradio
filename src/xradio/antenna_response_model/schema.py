@@ -86,7 +86,7 @@ AllowedModelMethods = Literal["ray_traced", "physical_optics", "holography"]
 ``ray_traced``: geometrical optics of the reflectors with a model of the feed.
 ``physical_optics``: simulation of the currents on the reflectors.
 ``holography``: fit to holography data. For coefficients from a publication
-give the method of the publication, and cite it in ``origin``. """
+give the method of the publication, and cite it in ``provenance``. """
 
 
 # Coordinates / Axes
@@ -138,12 +138,12 @@ class CreatorDict(CreatorDictBase):
 
 
 @dict_schema
-class OriginDict:
-    """Provenance of the model in free form, with JSON values: source data and
-    their elevation, method, steps to the antenna frame and to the basis of the
-    receptors, receptor angle, offsets of the beam centre and of the centre of
-    the disc, rule of the valid radius, and what was not verified. No key is
-    required. It is not the origin of a coordinate system."""
+class ProvenanceDict:
+    """Source and processing of the model in free form, with JSON values: source
+    data and their elevation, method, steps to the antenna frame and to the
+    basis of the receptors, receptor angle, offsets of the beam centre and of
+    the centre of the disc, rule of the valid radius, and what was not verified.
+    No key is required."""
 
 
 @dict_schema
@@ -264,8 +264,8 @@ class AntennaResponseModelXdsBase(SchemaVersionAttrs):
     aperture or on the sky, fixed by each type of model. """
     basis: Attr[str] = None
     """ Functions of the expansion, fixed by each type of model. """
-    origin: Attr[OriginDict] | None = None
-    """ Provenance of the model in free form. """
+    provenance: Attr[ProvenanceDict] | None = None
+    """ Source and processing of the model in free form. """
 
 
 @xarray_dataset_schema
@@ -312,7 +312,7 @@ class ZernikePolynomialCoefficientsXds(AntennaResponseModelXdsBase):
     model describes the beam. It scales as 1 / frequency. The model says
     nothing beyond it. For data with the same angular size at all frequencies
     it is the smallest product of their radius and the frequency in GHz. The
-    producer records in ``origin`` how it was found. """
+    producer records in ``provenance`` how it was found. """
 
     # --- Optional Coordinates ---
     elevation: Coordof[ElevationCoordArray] | None = None
@@ -426,8 +426,8 @@ def check_zpc(zpc_xds: xarray.Dataset) -> SchemaIssues:
     The same as :py:func:`~xradio.schema.check.check_dataset` with
     :py:class:`ZernikePolynomialCoefficientsXds`. Besides the structure it
     checks the data groups, the order and the range of the values, that
-    ``creator`` and ``origin`` hold JSON values, and that the response on the
-    beam axis is the one that ``normalization`` states. For this it reads the
+    ``creator`` and ``provenance`` hold JSON values, and that the response on
+    the beam axis is the one that ``normalization`` states. For this it reads the
     data variables. It cannot find a wrong frame, a wrong basis, a
     multiplication from the right, a factor that ``none`` does not allow, or a
     value in another unit than it states.
@@ -833,7 +833,7 @@ def _check_attribute_values(zpc_xds: xarray.Dataset) -> SchemaIssues:
                 antenna_names,
             )
         )
-    for name in ("creator", "origin"):
+    for name in ("creator", "provenance"):
         issues += _check_json(_attribute_value(zpc_xds, name, dict)).at_path(
             "attrs", name
         )

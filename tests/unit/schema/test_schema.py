@@ -2349,10 +2349,10 @@ def test_check_datatree_no_data_nodes():
     assert not check_datatree(xarray.DataTree())
 
 
-def test_check_datatree_unknown_type():
+@pytest.mark.parametrize("dataset_type", ["nonexistent_schema_type_xyz", ["antenna"]])
+def test_check_datatree_unknown_type(dataset_type):
     dataset = xarray.Dataset(
-        {"x": ("coord", numpy.arange(5))},
-        attrs={"type": "nonexistent_schema_type_xyz"},
+        {"x": ("coord", numpy.arange(5))}, attrs={"type": dataset_type}
     )
     issues = check_datatree(xarray.DataTree(dataset=dataset))
     assert issues

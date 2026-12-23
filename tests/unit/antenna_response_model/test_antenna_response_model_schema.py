@@ -179,7 +179,7 @@ def test_constructor():
     ],
 )
 def test_missing_attribute(name):
-    zpc_xds = make_zpc_xds()
+    zpc_xds = make_zpc_xds(blockage_diameter=make_quantity(0.75, "m"))
     del zpc_xds.attrs[name]
     (issue,) = check_zpc(zpc_xds)
     assert issue.path == [("attrs", name)]
@@ -216,6 +216,7 @@ def test_missing_variable(kind, name):
         ("model_method", "guess", [], "Disallowed literal value!"),
         ("dish_diameter", make_quantity(0.0, "m"), [], "finite and positive!"),
         ("max_radius_1ghz", make_quantity(np.nan, "rad"), [], "finite and positive!"),
+        ("max_radius_1ghz", make_quantity(np.inf, "rad"), [], "finite and positive!"),
         ("blockage_diameter", make_quantity(12.0, "m"), [], "smaller than dish_diam"),
         ("blockage_diameter", make_quantity(-0.75, "m"), [], "must not be negative"),
         ("dish_diameter", make_quantity(np.array(-1.0), "m"), [], "and positive!"),
@@ -264,6 +265,7 @@ def test_frequency_attribute_fault(name, value):
     "name, values, message",
     [
         ("frequency", [1.5e9, 1.0e9], "strictly increasing"),
+        ("frequency", [1.0e9, 1.0e9], "strictly increasing"),
         ("frequency", [0.0, 1.0e9], "positive"),
         ("frequency", [1.0e9, np.inf], "finite"),
         ("frequency", [], "with at least one!"),
@@ -273,6 +275,7 @@ def test_frequency_attribute_fault(name, value):
         ("polarization", ["XY"], "elements of one Jones matrix"),
         ("polarization", ["I", "Q", "U", "V"], "elements of one Jones matrix"),
         ("coefficient", [0, 2, 1, 4, 12], "must strictly increase!"),
+        ("coefficient", [0, 1, 1, 4, 12], "must strictly increase!"),
         ("coefficient", [-1, 0, 1, 2, 3], "must not be negative"),
         ("coefficient", [1, 2, 3, 4, 5], "Index 0 is missing"),
         ("elevation", [0.5, 0.5, 0.9], "must strictly increase"),
@@ -334,7 +337,7 @@ def test_order_fault(n, m, name, message):
             "references a missing data variable!",
         ),
         (
-            {"base": {**BASE, "zernike_axis_ratio": RADIUS}},
+            {"base": BASE, "second": {**BASE, "zernike_axis_ratio": RADIUS}},
             [("data_vars", RADIUS)],
             "names this data variable as its 'zernike_axis_ratio', but it is not a "
             "version of ZERNIKE_AXIS_RATIO!",
@@ -411,6 +414,19 @@ def with_axis_ratio(values):
             "No data group names this data variable as its 'zernike_radius'!",
         ),
         (
+            lambda xds: xds.transpose(..., "coefficient", "polarization"),
+            [("data_vars", COEFFICIENTS), ("dims", None)],
+            "Dimensions are in the wrong order!",
+        ),
+        (
+            lambda xds: with_axis_ratio(np.ones((3, 2)))(xds).assign(
+                {name: xds[name][0].variable for name in (COEFFICIENTS, RADIUS)}
+            ),
+            [("data_vars", AXIS_RATIO)],
+            "Data variable depends on the elevation, but the coefficients of data "
+            "group 'base' do not!",
+        ),
+        (
             lambda xds: xds.assign({COEFFICIENTS: xds[COEFFICIENTS][0].variable}),
             [("data_vars", RADIUS)],
             "Data variable depends on the elevation, but the coefficients of data "
@@ -434,12 +450,12 @@ def with_axis_ratio(values):
             "Values must be finite and positive!",
         ),
         (
-            with_version(RADIUS, "zernike_radius", np.nan),
+            with_version(RADIUS, "zernike_radius", np.inf),
             [("data_vars", RADIUS + "_B")],
             "Values must be finite and positive!",
         ),
         (
-            with_value(COEFFICIENTS, (0, 0, 0, 1), np.nan),
+            with_value(COEFFICIENTS, (0, 0, 0, 1), np.inf),
             [("data_vars", COEFFICIENTS)],
             "Coefficients must be finite: leave out a frequency without a model!",
         ),
@@ -468,12 +484,12 @@ def with_axis_ratio(values):
         ),
         (
             with_value(
-                COEFFICIENTS, (0, 0, 0, 0), 2 / pi, normalization="first_parallel_hand"
+                COEFFICIENTS, (2, 1, 0, 0), -1 / pi, normalization="first_parallel_hand"
             ),
             [("data_vars", COEFFICIENTS)],
             "First parallel hand on the beam axis must be 1 for normalization "
             "'first_parallel_hand': pi times the coefficients of index 0 are off by "
-            "up to 1.0e+00, allowed are 1e-09!",
+            "up to 2.0e+00, allowed are 1e-09!",
         ),
     ],
 )

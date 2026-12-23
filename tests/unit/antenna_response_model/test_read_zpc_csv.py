@@ -91,13 +91,14 @@ def test_coordinates(tmp_path, codes, labels):
             {},
         ),
         (lambda row: row[::-1], "#eta,imag,real,ind,freq,stokes", {}),
+        (lambda row: row, f"# Table 2\n\n{COLUMNS},eta\n# one row, one term", {}),
         (
             lambda row: (row[0], row[1] * 1e6, *row[2:]),
             COLUMNS + ",eta",
             {"frequency_unit": 1.0},
         ),
     ],
-    ids=["no header", "spaces", "order of the columns", "Hz"],
+    ids=["no header", "spaces", "order of the columns", "other comments", "Hz"],
 )
 def test_forms(tmp_path, change, header, arguments):
     rows = table()
@@ -241,9 +242,10 @@ def test_attributes(tmp_path):
     optional = {"antenna_type", "antenna_names", "blockage_diameter", "band"}
     assert not (optional | {"model_method"}) & set(zpc_xds.attrs)
 
-    zpc_xds = read(tmp_path, table(), antenna_type="DV", blockage_diameter=1)
-    assert zpc_xds.attrs["antenna_type"] == "DV"
-    assert zpc_xds.attrs["blockage_diameter"] == make_quantity(1.0, "m")
+    for diameter in (0, 1):
+        zpc_xds = read(tmp_path, table(), antenna_type="DV", blockage_diameter=diameter)
+        assert zpc_xds.attrs["antenna_type"] == "DV"
+        assert zpc_xds.attrs["blockage_diameter"] == make_quantity(diameter, "m")
 
 
 def changed(row, column, value):
@@ -255,6 +257,7 @@ def changed(row, column, value):
 
 NO_SCALE = table(scales=((), ()))
 TWO_SCALES = table(scales=((1.0, 1.0), (1.0, 1.0)))
+SCALE_BY_HAND = [(*row[:5], 1.0 + 0.1 * (row[0] == 8)) for row in table()]
 
 
 @pytest.mark.parametrize(
@@ -282,8 +285,10 @@ TWO_SCALES = table(scales=((1.0, 1.0), (1.0, 1.0)))
         (table(index=(1, 4)), None, {}, "has no polynomial 0, which sets the response"),
         (table(), COLUMNS + ",etay", {}, "has only one of the etax and etay columns"),
         (table(), COLUMNS + ",real", {}, "names a column twice, or both eta and etax"),
+        (TWO_SCALES, COLUMNS + ",eta,etax", {}, "twice, or both eta and etax"),
         ([COLUMNS[1:].split(",")], None, {}, "table.csv, line 1: could not convert"),
         (changed(1, 5, 1.5), None, {}, "has an aperture scale that varies within a fr"),
+        (SCALE_BY_HAND, None, {}, "has an aperture scale that varies within a freque"),
         (NO_SCALE, None, {}, "has no aperture scale; give zernike_radius"),
         (
             table(),

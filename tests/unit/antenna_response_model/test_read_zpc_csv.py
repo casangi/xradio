@@ -95,7 +95,7 @@ def test_coordinates(tmp_path, codes, labels):
         (
             lambda row: (row[0], row[1] * 1e6, *row[2:]),
             COLUMNS + ",eta",
-            {"frequency_unit": 1.0},
+            {"frequency_unit_to_hertz": 1.0},
         ),
     ],
     ids=["no header", "spaces", "order of the columns", "other comments", "Hz"],

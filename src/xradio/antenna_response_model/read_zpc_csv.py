@@ -60,7 +60,7 @@ def read_zpc_csv(
     polynomials: str,
     x_axis: str,
     zernike_radius: float | Sequence[float] | None = None,
-    frequency_unit: float = 1.0e6,
+    frequency_unit_to_hertz: float = 1.0e6,
     antenna_type: str | None = None,
     blockage_diameter: float | None = None,
 ) -> xarray.Dataset:
@@ -106,7 +106,7 @@ def read_zpc_csv(
         times ``dish_diameter / 2``. A table without a scale needs this argument. If
         ``etax`` and ``etay`` differ, their ratio is ``ZERNIKE_AXIS_RATIO``, also with
         this argument.
-    frequency_unit : float, optional
+    frequency_unit_to_hertz : float, optional
         Hz per unit of the ``freq`` column. By default 1e6, for a table in MHz.
     antenna_type : str | None, optional
         Type of the antennas that the model describes.
@@ -223,7 +223,7 @@ def read_zpc_csv(
     if axis_ratio is not None:
         data_group["zernike_axis_ratio"] = "ZERNIKE_AXIS_RATIO"
     return ZernikePolynomialCoefficientsXds(
-        frequency=frequency * frequency_unit,
+        frequency=frequency * frequency_unit_to_hertz,
         polarization=polarization,
         coefficient=index,
         ZERNIKE_POLYNOMIAL_COEFFICIENTS=coefficients,

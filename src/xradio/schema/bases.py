@@ -119,13 +119,9 @@ def _dataarray_new(
     indexes=None,
     **kwargs,
 ):
-    # Convert parameters
-    if coords is not None and isinstance(coords, list):
-        coords = dict(coords)
-    if coords is None:
-        coords = {}
-    if attrs is None:
-        attrs = {}
+    # Copy the parameters: the dictionaries of the caller must not change
+    coords = dict(coords or {})
+    attrs = dict(attrs or {})
 
     # Get signature of __init__, map parameters and apply defaults. This
     # will raise an exception if there are any extra parameters.
@@ -144,6 +140,21 @@ def _dataarray_new(
     # and v for the aperture plane alternative of a flag array)
     schema = dataclass.xarray_dataclass_to_array_schema(cls)
     data = _np_convert(data, schema)
+
+    # If we are constructing from a data array / variable, take over its
+    # dimensions, attributes and coordinates. Explicit parameters take
+    # precedence though
+    if isinstance(data, xarray.DataArray | xarray.Variable):
+        if dims is None:
+            dims = data.dims
+        for attr, attr_val in data.attrs.items():
+            if attr not in attrs:
+                attrs[attr] = attr_val
+    if isinstance(data, xarray.DataArray):
+        for coord_name, coord in data.coords.items():
+            if coord_name not in coords and mapping.arguments.get(coord_name) is None:
+                coords[coord_name] = coord
+
     if dims is None:
         given = set(coords) | {
             name for name, value in mapping.arguments.items() if value is not None
@@ -152,32 +163,12 @@ def _dataarray_new(
         if candidates:
             dims = max(candidates, key=lambda d: sum(1 for name in d if name in given))
 
-    # If we are constructing from a data array / variable, take over attributes
-    if isinstance(data, xarray.DataArray | xarray.Variable):
-        for attr, attr_val in data.attrs.items():
-            # Explicit parameters take precedence though
-            if attr not in attrs:
-                attrs[attr] = attr_val
-
     # Get any coordinates or attributes and add them to the appropriate lists
     for coord in schema.coordinates:
         val = _np_convert(
             _set_parameter(coords.get(coord.name), mapping.arguments, coord), coord
         )
-
-        # Default to simple range of specified dtype if part of dimensions
-        # (that's roughly the behaviour of the xarray constructor as well).
-        # Coordinates that are not dimensions (e.g. optional non-dimension
-        # coordinates) or that have a non-numeric type (e.g. string labels
-        # such as polarization, which no range can fill) are not filled in,
-        # and the schema check below reports a missing required one.
-        if val is None and dims is not None and coord.name in dims:
-            dim_ix = dims.index(coord.name)
-            if dim_ix is not None and dim_ix < len(data.shape):
-                dtype = coord.dtypes[0]
-                if numpy.issubdtype(dtype, numpy.number):
-                    val = numpy.arange(data.shape[dim_ix], dtype=dtype)
-
+        # The schema check below reports a required coordinate that is missing
         if val is not None:
             coords[coord.name] = val
     for attr in schema.attributes:
@@ -232,11 +223,11 @@ def xarray_dataarray_schema(cls):
     this class cannot actually be constructed, instead you will get an appropriate
     :py:class:`xarray.DataArray` object::
 
-        >>> TestArray(data=[1,2,3], attr1="foo")
+        >>> TestArray(data=[1,2,3], coo=[3,4,5], attr1="foo")
         <xarray.DataArray (coo: 3)>
         array([1.+0.j, 2.+0.j, 3.+0.j])
         Coordinates:
-          * coo      (coo) float64 0.0 1.0 2.0
+          * coo      (coo) float64 3.0 4.0 5.0
         Attributes:
             attr1:    foo
             attr2:    123
@@ -245,8 +236,9 @@ def xarray_dataarray_schema(cls):
 
     * The constructor uses the annotations to identify the role of every parameter
     * The data was automatically converted into a :py:class:`numpy.ndarray`
-    * As there was no coordinate given, it was automatically filled with an
-      enumeration of the type specified in the annotation
+    * A coordinate that is not given is left out, and the constructor raises
+      :py:class:`~xradio.schema.check.SchemaIssues` if the schema requires it.
+      xradio 1.4.0 and earlier filled in 0, 1, 2, ... for a numeric coordinate
     * Default attribute values were assigned. A value of `None` is interpreted
       as the value attribute being missing.
     * For the returned :py:class:`~xarray.DataArray` object ``data``, ``coo``,
@@ -287,13 +279,11 @@ def is_dataarray_schema(val: typing.Any):
 
 def _dataset_new(cls, *args, data_vars=None, coords=None, attrs=None, **kwargs):
     # Get standard xarray parameters (data_vars, coords, attrs)
-    # Note that we only support these as keyword arguments for now
-    if data_vars is None:
-        data_vars = {}
-    if coords is None:
-        coords = {}
-    if attrs is None:
-        attrs = {}
+    # Note that we only support these as keyword arguments for now. The
+    # dictionaries of the caller must not change
+    data_vars = dict(data_vars or {})
+    coords = dict(coords or {})
+    attrs = dict(attrs or {})
 
     # Get signature of __init__, map parameters and apply defaults. This
     # will raise an exception if there are any extra parameters.
@@ -329,6 +319,7 @@ def _dataset_new(cls, *args, data_vars=None, coords=None, attrs=None, **kwargs):
                     break
         if val is not None:
             coords[coord.name] = val
+    given_indexes = []
     for data_var in schema.data_vars:
         val = _set_parameter(data_vars.get(data_var.name), mapping.arguments, data_var)
 
@@ -336,6 +327,7 @@ def _dataset_new(cls, *args, data_vars=None, coords=None, attrs=None, **kwargs):
         if val is None or isinstance(val, xarray.Variable):
             pass
         elif isinstance(val, xarray.DataArray):
+            given_indexes += [(data_var.name, *item) for item in val.indexes.items()]
             val = val.variable
         elif isinstance(val, tuple):
             val = xarray.Variable(*val)
@@ -377,6 +369,14 @@ def _dataset_new(cls, *args, data_vars=None, coords=None, attrs=None, **kwargs):
     # Redirect to xradio.Dataset constructor
     instance = xarray.Dataset(data_vars, coords, attrs)
 
+    # The values of a data array belong to its own coordinates
+    for data_var_name, dim, index in given_indexes:
+        if dim in instance.indexes and not index.equals(instance.indexes[dim]):
+            raise ValueError(
+                f"Data variable {data_var_name} and the dataset have different "
+                f"coordinates '{dim}'!"
+            )
+
     # Finally check schema
     check.check_dataset(instance, schema).expect()
 
@@ -402,7 +402,8 @@ def xarray_dataset_schema(cls):
     given, and raises :py:class:`~xradio.schema.check.SchemaIssues` if the schema
     requires it. xradio 1.4.0 and earlier filled in 0, 1, 2, ... for a numeric
     coordinate. From a :py:class:`xarray.DataArray` that is given for a data
-    variable it takes the values and the attributes, not the coordinates.
+    variable it takes the values and the attributes, not the coordinates, and
+    raises an error if a coordinate differs from that of the dataset.
     """
 
     # Make into a dataclass (might not even be needed at some point?)

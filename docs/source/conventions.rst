@@ -387,10 +387,11 @@ opposite to that of the offset of the antenna from the source. The producer
   change with the time, and ``psi_1`` also with the direction, by about ``-l tan(elevation)``;
 - records in ``origin`` what it did and what was not known.
 
-To find ``S``, the producer needs ``J_2(0)``, or ``J_1(0)`` and ``V_12(0) = J_1(0) S``. ``J_1(0)`` and ``J_2(0)`` are
-the identity after a calibration that includes the gains, the leakage and the phase between the receptors. A producer
-that knows neither of them stores only the two parallel hands, from ``V_12(l, m) V_12(0)^-1``. They are correct to first
-order in the leakage if ``S`` is constant over the map.
+``S`` follows from ``B`` and ``J_2(0)``. Without ``B`` it follows from ``J_1(0)`` and the value ``V_12(0)`` measured at
+the same time: ``S(l, m) = F_1(l, m) F_1(0)^-1 J_1(0)^-1 V_12(0)``. ``J_1(0)`` and ``J_2(0)`` are the identity after a
+calibration that includes the gains, the leakage and the phase between the receptors. A producer that knows neither of
+them stores only the two parallel hands, from ``V_12(l, m) V_12(0)^-1``. They are correct to first order in the leakage
+if ``S`` is constant over the map.
 
 For many feeds ``J_XY`` and ``J_YX`` have opposite signs in a model with the normalization ``jones_beam_center``. This
 is not a rule: the relation depends on the optics and on the phase between the receptors, and it can change with the

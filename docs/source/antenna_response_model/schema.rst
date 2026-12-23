@@ -31,6 +31,14 @@ Data groups
 
    .. xradio_dict_schema_table:: xradio.antenna_response_model.schema.DataGroupDict
 
+.. autoclass:: xradio.antenna_response_model.schema.ZernikeDataGroupsDict()
+
+   .. xradio_dict_schema_table:: xradio.antenna_response_model.schema.ZernikeDataGroupsDict
+
+.. autoclass:: xradio.antenna_response_model.schema.ZernikeDataGroupDict()
+
+   .. xradio_dict_schema_table:: xradio.antenna_response_model.schema.ZernikeDataGroupDict
+
 .. _antenna response model data arrays:
 
 Data Arrays

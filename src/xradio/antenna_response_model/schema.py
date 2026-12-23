@@ -32,12 +32,9 @@ from xradio.schema.bases import (
 )
 from xradio.schema.check import (
     _DATASET_CHECKS,
-    _DATASET_TYPES,
     SchemaIssue,
     SchemaIssues,
     check_dataset,
-    check_datatree,
-    is_extension_type,
 )
 from xradio.schema.coordinates import FrequencyCoordArrayBase
 from xradio.schema.dataclass import xarray_dataclass_to_dataset_schema
@@ -96,7 +93,8 @@ class FrequencyCoordArray(FrequencyCoordArrayBase):
     of the antenna."""
 
     data: Data[Frequency, float]
-    """ Frequencies of the rows of the model. """
+    """ Frequencies of the rows of the model, positive and strictly increasing.
+    A frequency without a model is left out. """
 
     _: KW_ONLY
     observer: Attr[Literal["TOPO"]] = "TOPO"
@@ -118,8 +116,8 @@ class ElevationCoordArray:
     """Pointing elevations of a model that depends on the elevation."""
 
     data: Data[Elevation, float]
-    """ Pointing elevation of each set of coefficients, in radians,
-    0 < elevation <= pi/2. """
+    """ Pointing elevation of each set of coefficients, in radians, strictly
+    increasing, 0 < elevation <= pi/2. """
 
     type: Attr[Quantity] = "quantity"
     """ Coordinate type. Should be ``"quantity"``. """
@@ -146,17 +144,11 @@ class OriginDict:
 @dict_schema
 class DataGroupDict(GenericDataGroupDict):
     """Defines one version of a model. Keys are the roles, values are the names
-    of the data variables that fill them."""
+    of the data variables that fill them. Each type of model adds its roles."""
 
     coefficients: str
     """ Name of the coefficients variable of the group, for example
     'ZERNIKE_POLYNOMIAL_COEFFICIENTS'. """
-    zernike_radius: str
-    """ Name of the radius variable of the group, for example
-    'ZERNIKE_RADIUS'. """
-    zernike_axis_ratio: str | None
-    """ Name of the axis ratio variable of the group, for example
-    'ZERNIKE_AXIS_RATIO'. Without it the ratio is 1. """
 
 
 @dict_schema
@@ -166,6 +158,36 @@ class DataGroupsDict:
     the coordinates and the attributes of the dataset."""
 
     base: DataGroupDict
+    """ The default version of the model. """
+
+
+@dict_schema
+class ZernikeDataGroupDict(DataGroupDict):
+    """Defines one version of a Zernike model. Keys are the roles, values are
+    the names of the data variables that fill them. Keys that the schema does
+    not list are not allowed."""
+
+    zernike_radius: str
+    """ Name of the radius variable of the group, for example
+    'ZERNIKE_RADIUS'. """
+    zernike_axis_ratio: str | None
+    """ Name of the axis ratio variable of the group, for example
+    'ZERNIKE_AXIS_RATIO'. Without it the ratio is 1. """
+
+
+@dict_schema
+class ZernikeDataGroupsDict(DataGroupsDict):
+    """Dictionary of the data group dictionaries of a Zernike model. A 'base'
+    data group is mandatory. Additional data groups can be added with different
+    names. All groups share the coordinates and the attributes of the dataset.
+
+    A data variable can have several versions, named with an underscore and a
+    suffix, for example ``ZERNIKE_RADIUS_HOLOGRAPHY``. At least one group must
+    name each of them. Give other data, for example the errors of the
+    coefficients, a name that does not start with the name of a data variable of
+    the schema."""
+
+    base: ZernikeDataGroupDict
     """ The default version of the model. """
 
 
@@ -180,8 +202,8 @@ class ZernikePolynomialCoefficientsArray(VersionedArrayBase):
         | tuple[Elevation, Frequency, Polarization, Coefficient],
         numpy.complex128,
     ]
-    """ Complex coefficients c_j. The attribute ``normalization`` of the
-    dataset gives the scale. The voltage on the beam axis is pi c_0. """
+    """ Complex coefficients c_j, all finite. The attribute ``normalization``
+    of the dataset gives the scale. The voltage on the beam axis is pi c_0. """
 
 
 @xarray_dataarray_schema
@@ -274,6 +296,7 @@ class ZernikePolynomialCoefficientsXds(AntennaResponseModelXdsBase):
     eta dish_diameter / 2. """
 
     # --- Required Attributes ---
+    data_groups: Attr[ZernikeDataGroupsDict]
     normalization: Attr[AllowedNormalizations]
     """ Scale of the coefficients (see :py:data:`AllowedNormalizations`). """
     dish_diameter: Attr[float]
@@ -351,8 +374,14 @@ _POLARIZATION_LABELS = [
     ["XX", "YY"],
 ]
 
-#: Dataset types that a node of a store can have
-_ARM_TYPES = ("zernike_polynomial_coefficients",)
+#: Schemas of the models that a node of a store can hold, by dataset type. A
+#: further type derives from AntennaResponseModelXdsBase, adds its roles to the
+#: dictionaries of the data groups and gets an entry here, a value check in
+#: _DATASET_CHECKS, a section for its basis on the Conventions page and an entry
+#: in scripts/export_schema.py, the Makefile and tests/unit/schema/test_export.py.
+_MODEL_SCHEMAS = {
+    ZernikePolynomialCoefficientsXds.type: ZernikePolynomialCoefficientsXds
+}
 
 #: Largest allowed error of the response on the beam axis
 _NORMALIZATION_TOLERANCE = 1e-9
@@ -392,13 +421,18 @@ def check_arm(arm_xdt: xarray.DataTree) -> SchemaIssues:
     """Check an antenna response model store.
 
     The root must hold no data, and its attribute ``default_node`` must name
-    one of the nodes. Each node must be one model dataset. The datasets are
-    checked with :py:func:`~xradio.schema.check.check_datatree`.
+    one of the nodes. Each node must be one model dataset, which is checked
+    with :py:func:`~xradio.schema.check.check_dataset`.
 
     :param arm_xdt: Store to check
     :returns: :py:class:`~xradio.schema.check.SchemaIssues` found
+    :raises TypeError: If ``arm_xdt`` is not a DataTree
     """
 
+    if not isinstance(arm_xdt, xarray.DataTree):
+        raise TypeError(
+            f"check_arm: Expected xarray.DataTree, but got {type(arm_xdt)}!"
+        )
     issues = SchemaIssues()
     names = list(arm_xdt.children)
     if arm_xdt.has_data:
@@ -408,6 +442,7 @@ def check_arm(arm_xdt: xarray.DataTree) -> SchemaIssues:
     if not names:
         issues.add(_issue("", "/", "The store holds no model!"))
     for name, node in arm_xdt.children.items():
+        dataset_type = node.attrs.get("type")
         if not node.has_data or node.children:
             issues.add(
                 _issue(
@@ -416,21 +451,21 @@ def check_arm(arm_xdt: xarray.DataTree) -> SchemaIssues:
                     "A node must be one model dataset, without child nodes!",
                 )
             )
-        # check_datatree reports a type that is not registered
-        elif (
-            isinstance(typ := node.attrs.get("type"), str)
-            and typ not in _ARM_TYPES
-            and (typ in _DATASET_TYPES or is_extension_type(typ))
-        ):
+        elif not isinstance(dataset_type, str) or dataset_type not in _MODEL_SCHEMAS:
             issues.add(
                 _issue(
                     "",
                     f"/{name}",
                     "A node must be an antenna response model!",
-                    typ,
-                    list(_ARM_TYPES),
+                    dataset_type,
+                    list(_MODEL_SCHEMAS),
                 )
             )
+        else:
+            # The dimensions of the root have been reported
+            issues += check_dataset(
+                node.dataset, _MODEL_SCHEMAS[dataset_type], set(arm_xdt.dims)
+            ).at_path("", f"/{name}")
     default_node = arm_xdt.attrs.get("default_node")
     if names and not (isinstance(default_node, str) and default_node in names):
         issues.add(
@@ -442,7 +477,7 @@ def check_arm(arm_xdt: xarray.DataTree) -> SchemaIssues:
                 names,
             )
         )
-    return issues + check_datatree(arm_xdt)
+    return issues
 
 
 def _check_zpc_values(zpc_xds: xarray.Dataset) -> SchemaIssues:
@@ -834,8 +869,19 @@ def _check_data_var_values(zpc_xds: xarray.Dataset) -> SchemaIssues:
         ):
             continue
         on_axis = math.pi * values[..., 0]
+        parallel = numpy.array([label[0] == label[1] for label in labels])
+        if (on_axis[..., parallel] == 0).any():
+            issues.add(
+                _issue(
+                    "data_vars",
+                    name,
+                    "A parallel hand is 0 on the beam axis: leave out a frequency "
+                    "without a model!",
+                )
+            )
+            continue
         if normalization == "jones_beam_centre":
-            error = on_axis - [float(label[0] == label[1]) for label in labels]
+            error = on_axis - parallel
             rule = "Jones matrix on the beam axis must be the identity"
         elif normalization == "first_parallel_hand":
             error = on_axis[..., 0] - 1

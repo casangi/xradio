@@ -32,7 +32,7 @@ class SchemaIssue:
     source of the issue.
     """
 
-    path: list[tuple[str, str]]
+    path: list[tuple[str, str | None]]
     """Path to offending data item, using pairs of (entity type, entity name).
     Entity types can be ``data_vars``, ``coords`` or ``attrs``, or ``dims`` or
     ``dtype`` with the name ``None``. The entity type is empty for a node of a
@@ -71,6 +71,8 @@ class SchemaIssue:
                 err += f" (expected: {options} found: {repr(self.found)})"
             else:
                 err += f" (expected: {options})"
+        elif self.found is not None:
+            err += f" (found: {self.found!r})"
         return err
 
 
@@ -958,7 +960,9 @@ def check_datatree(
     registed with Xradio.
     This works by looking for a ``type`` attribute in the :py:class:`~xarray.Dataset`, which
     must have a :py:class:`typing.Literal` type annotation specifying
-    the name of the dataset schema.
+    the name of the dataset schema. A schema is registered when its module is
+    imported, for example by ``import xradio.antenna_response_model``: without
+    the import its type is reported as unknown.
 
     Datasets with an extension type (see :py:func:`is_extension_type`) are
     checked if a schema has been registered for that type, and skipped

@@ -231,6 +231,8 @@ def test_attributes(tmp_path):
         "polynomials": "textbook",
         "x_axis": "azimuth",
         "zernike_radius": "eta of the table",
+        "normalization": "scale of the table",
+        "max_radius_1ghz": "argument of the reader",
     }
     optional = {"antenna_type", "blockage_diameter", "band", "model_kind"}
     assert not optional & set(zpc_xds.attrs)

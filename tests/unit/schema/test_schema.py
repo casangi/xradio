@@ -1672,6 +1672,13 @@ def test_schema_issue_repr_no_found():
     assert "found:" not in result
 
 
+def test_schema_issue_repr_no_expected_but_found():
+    issue = SchemaIssue(
+        path=[("attrs", "attr1")], message="Value must be positive!", found=-1.0
+    )
+    assert repr(issue).endswith("Value must be positive! (found: -1.0)")
+
+
 def test_schema_issue_repr_multiple_expected():
     issue = SchemaIssue(
         path=[("attrs", "attr1")],

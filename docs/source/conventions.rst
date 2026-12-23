@@ -355,8 +355,8 @@ Normalization of the coefficients
 
 The attribute ``normalization`` states the scale of the coefficients. At one frequency and elevation the coefficients of
 an index ``j`` are a matrix ``C_j = [[c_pp, c_pq], [c_qp, c_qq]]``, and the Jones matrix on the beam axis is
-``J(0) = pi C_0``. The check tests this value. It cannot find a multiplication from the wrong side, or different factors
-for the planes of a model with ``none``.
+``J(0) = pi C_0``. The check tests this value with a tolerance of 1e-9. For ``none`` it tests only that no parallel hand
+is 0. It cannot find a multiplication from the wrong side, or different factors for the planes of a model with ``none``.
 
 - ``jones_beam_centre``: ``J(0)`` is the identity at each frequency. The model holds ``J(0)^-1 J(l, m)``, multiplied
   **from the left**. A producer gets it exactly after a fit with ``C_j := (pi C_0)^-1 C_j`` for each ``j``. For a model

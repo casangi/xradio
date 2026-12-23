@@ -54,7 +54,7 @@ A data group of the dataset names the variables that belong together:
    group = zpc_xds.attrs["data_groups"]["base"]
    coefficients = zpc_xds[group["coefficients"]]
    radius = zpc_xds[group["zernike_radius"]]
-   axis_ratio = zpc_xds[group["zernike_axis_ratio"]] if "zernike_axis_ratio" in group else 1.0
+   axis_ratio = zpc_xds[group["zernike_axis_ratio"]] if group.get("zernike_axis_ratio") else 1.0
 
 To write a store:
 

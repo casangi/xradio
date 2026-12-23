@@ -398,7 +398,11 @@ def xarray_dataset_schema(cls):
     :py:func:`~xradio.schema.check.check_dataset` for checking
     :py:class:`xarray.Dataset` objects against the schema. Furthermore, the
     class constructor will be overwritten to generate schema-confirming
-    :py:class:`xarray.Dataset` objects.
+    :py:class:`xarray.Dataset` objects. It leaves out a coordinate that is not
+    given, and raises :py:class:`~xradio.schema.check.SchemaIssues` if the schema
+    requires it. xradio 1.4.0 and earlier filled in 0, 1, 2, ... for a numeric
+    coordinate. From a :py:class:`xarray.DataArray` that is given for a data
+    variable it takes the values and the attributes, not the coordinates.
     """
 
     # Make into a dataclass (might not even be needed at some point?)

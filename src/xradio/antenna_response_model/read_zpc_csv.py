@@ -237,6 +237,8 @@ def read_zpc_csv(
             "polynomials": polynomials,
             "x_axis": x_axis,
             "zernike_radius": radius_source,
+            "normalization": "scale of the table",
+            "max_radius_1ghz": "argument of the reader",
         },
         normalization="none",
         dish_diameter=float(dish_diameter),

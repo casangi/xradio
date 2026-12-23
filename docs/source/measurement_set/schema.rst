@@ -80,6 +80,12 @@ gain_curve_xds
 
    .. xradio_dataset_schema_table:: xradio.measurement_set.schema.GainCurveXds
 
+.. note::
+
+   Datasets that xradio 1.4.0 and earlier converted do not store ``poly_term``, and the check reports it as missing.
+   Their data are correct. Add the coordinate with
+   ``gain_curve_xds.assign_coords(poly_term=numpy.arange(gain_curve_xds.sizes["poly_term"]))``.
+
 phase_calibration_xds
 ~~~~~~~~~~~~~~~~~~~~~
 .. autoclass:: xradio.measurement_set.schema.PhaseCalibrationXds()

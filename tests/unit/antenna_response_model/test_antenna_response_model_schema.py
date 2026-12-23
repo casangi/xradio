@@ -1,14 +1,16 @@
 """Unit tests for the antenna response model schema."""
 
 import json
+from dataclasses import KW_ONLY
 from math import factorial, pi, sqrt
+from typing import Literal
 
 import numpy as np
 import pytest
 import xarray as xr
 
-import xradio.measurement_set.schema  # noqa: F401 -- registers the type antenna
 from xradio.antenna_response_model import (
+    AntennaResponseModelXdsBase,
     ZernikePolynomialCoefficientsXds,
     check_arm,
     check_zpc,
@@ -20,7 +22,9 @@ from xradio.antenna_response_model.schema import (
     ZernikeRadiusArray,
     _zernike_nm,
 )
+from xradio.schema.bases import xarray_dataset_schema
 from xradio.schema.check import SchemaIssues, check_datatree
+from xradio.schema.typing import Attr, Data
 
 COEFFICIENTS = "ZERNIKE_POLYNOMIAL_COEFFICIENTS"
 RADIUS = "ZERNIKE_RADIUS"
@@ -118,6 +122,29 @@ def on_axis(xx, xy, yx, yy) -> np.ndarray:
 )
 def test_valid(changes):
     assert not check_zpc(make_zpc_xds(**changes))
+
+
+def test_further_type_without_the_zernike_roles():
+    """The base class asks for the role that all types share, not for a radius"""
+
+    @xarray_dataset_schema
+    class _ModelXds(AntennaResponseModelXdsBase):
+        TERMS: Data[Literal["frequency"], float]
+        _: KW_ONLY
+        type: Attr[Literal["extension:model.test"]] = "extension:model.test"
+        domain: Attr[Literal["test"]] = "test"
+        basis: Attr[Literal["test"]] = "test"
+
+    arguments = {
+        "frequency": [1.0e9],
+        "TERMS": [1.0],
+        "schema_version": "0.0.1",
+        "telescope_name": "ALMA",
+        "creator": {"software_name": "test", "version": "0.0.0"},
+    }
+    _ModelXds(**arguments, data_groups={"base": {"coefficients": "TERMS"}})
+    with pytest.raises(SchemaIssues, match="'coefficients'.*missing"):
+        _ModelXds(**arguments, data_groups={"base": {}})
 
 
 def test_constructor():
@@ -400,6 +427,11 @@ def with_axis_ratio(values):
             [("data_vars", COEFFICIENTS)],
             "Coefficients must be finite: leave out a frequency without a model!",
         ),
+        (
+            with_value(COEFFICIENTS, (0, 1, 3), 0.0, normalization="none"),
+            [("data_vars", COEFFICIENTS)],
+            "A parallel hand is 0 on the beam axis",
+        ),
         # A parallel hand at one frequency, a cross hand at one elevation
         (
             with_value(COEFFICIENTS, (slice(None), 1, 3, 0), -1 / pi),
@@ -493,18 +525,17 @@ def test_check_arm():
     (issue,) = check_arm(arm_xdt)
     assert issue.path == [("", "/alma_band3_sparse"), ("attrs", "domain")]
 
-    arm_xdt["alma_band3_sparse"].attrs["type"] = "unknown"
-    (issue,) = check_arm(arm_xdt)
-    assert issue.path == [("", "/alma_band3_sparse")]
-    assert issue.message == "Unknown dataset type!"
+    with pytest.raises(TypeError, match="Expected xarray.DataTree"):
+        check_arm(make_zpc_xds())
 
 
-@pytest.mark.filterwarnings("ignore::xradio.schema.check.ExtensionTypeWarning")
-@pytest.mark.parametrize("dataset_type", ["antenna", "extension:gains.quartical"])
+@pytest.mark.parametrize(
+    "dataset_type", ["antenna", "extension:gains.quartical", "unknown", ["list"], None]
+)
 def test_node_of_another_type(dataset_type):
     arm_xdt = make_arm_xdt()
     arm_xdt["alma_band3_sparse"].attrs["type"] = dataset_type
-    issue = next(iter(check_arm(arm_xdt)))
+    (issue,) = check_arm(arm_xdt)
     assert issue.path == [("", "/alma_band3_sparse")]
     assert issue.message == "A node must be an antenna response model!"
 

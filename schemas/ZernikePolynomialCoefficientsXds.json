@@ -106,7 +106,7 @@
         }
       ],
       "class_docstring": "Frequency coordinate of the antenna response models, in the rest frame\nof the antenna.",
-      "data_docstring": "Frequencies of the rows of the model. ",
+      "data_docstring": "Frequencies of the rows of the model, positive and strictly increasing.\nA frequency without a model is left out. ",
       "name": "frequency",
       "optional": false,
       "docstring": "Frequency of each row of the model, in Hz, in the rest frame of the\nantenna (observer 'TOPO'). The response of an antenna depends only on this\nfrequency, so the model has no other spectral frame and is the same for all\nobservations. Before you evaluate the model at a frequency in another frame\n(for example an LSRK image channel), convert that frequency to TOPO for the\ntime, the observatory and the direction of the data: f_TOPO = f_LSRK / D,\nwith D the Doppler factor. If you use the LSRK frequency directly, the beam\nscale is wrong by up to 1.5e-4. "
@@ -193,7 +193,7 @@
         }
       ],
       "class_docstring": "Pointing elevations of a model that depends on the elevation.",
-      "data_docstring": "Pointing elevation of each set of coefficients, in radians,\n0 < elevation <= pi/2. ",
+      "data_docstring": "Pointing elevation of each set of coefficients, in radians, strictly\nincreasing, 0 < elevation <= pi/2. ",
       "name": "elevation",
       "optional": true,
       "docstring": "Pointing elevation of each set of coefficients. Without this dimension\nthe model does not depend on the elevation. "
@@ -269,7 +269,7 @@
         }
       ],
       "class_docstring": "Coefficients of the illumination of the aperture in the Zernike basis,\nfor each frequency and each element of the Jones matrix.",
-      "data_docstring": "Complex coefficients c_j. The attribute ``normalization`` of the\ndataset gives the scale. The voltage on the beam axis is pi c_0. ",
+      "data_docstring": "Complex coefficients c_j, all finite. The attribute ``normalization``\nof the dataset gives the scale. The voltage on the beam axis is pi c_0. ",
       "name": "ZERNIKE_POLYNOMIAL_COEFFICIENTS",
       "optional": false,
       "docstring": "Complex coefficients of the illumination of the aperture (multiple\nversions allowed). "
@@ -402,14 +402,14 @@
       "type": "dict",
       "dict_schema": {
         "$class": "DictSchema",
-        "schema_name": "xradio.antenna_response_model.schema.DataGroupsDict",
+        "schema_name": "xradio.antenna_response_model.schema.ZernikeDataGroupsDict",
         "attributes": [
           {
             "$class": "AttrSchemaRef",
             "type": "dict",
             "dict_schema": {
               "$class": "DictSchema",
-              "schema_name": "xradio.antenna_response_model.schema.DataGroupDict",
+              "schema_name": "xradio.antenna_response_model.schema.ZernikeDataGroupDict",
               "attributes": [
                 {
                   "$class": "AttrSchemaRef",
@@ -445,13 +445,13 @@
                   "docstring": "Name of the axis ratio variable of the group, for example\n'ZERNIKE_AXIS_RATIO'. Without it the ratio is 1. "
                 }
               ],
-              "class_docstring": "Defines one version of a model. Keys are the roles, values are the names\nof the data variables that fill them."
+              "class_docstring": "Defines one version of a Zernike model. Keys are the roles, values are\nthe names of the data variables that fill them. Keys that the schema does\nnot list are not allowed."
             },
             "name": "base",
             "docstring": "The default version of the model. "
           }
         ],
-        "class_docstring": "Dictionary of data group dictionaries. A 'base' data group is mandatory.\nAdditional data groups can be added with different names. All groups share\nthe coordinates and the attributes of the dataset."
+        "class_docstring": "Dictionary of the data group dictionaries of a Zernike model. A 'base'\ndata group is mandatory. Additional data groups can be added with different\nnames. All groups share the coordinates and the attributes of the dataset.\n\nA data variable can have several versions, named with an underscore and a\nsuffix, for example ``ZERNIKE_RADIUS_HOLOGRAPHY``. At least one group must\nname each of them. Give other data, for example the errors of the\ncoefficients, a name that does not start with the name of a data variable of\nthe schema."
       },
       "name": "data_groups",
       "docstring": "Versions of the model on the same coordinates. The group 'base' is\nrequired. "

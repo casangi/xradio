@@ -293,8 +293,8 @@ elevation. An ellipse with turned axes needs a circle that covers it, with ``A =
 
 The transform holds for an aperture that is perpendicular to the pointing direction. For a station on the ground, with
 the sine of the elevation as axis ratio, it leaves out a phase that grows with the square of the distance from the beam
-centre. For a station with a diameter of 31 m, at 150 MHz and 30 degrees elevation, the error inside half power is up to
-0.03 of the peak.
+centre. For a station with a diameter of 31 m, at 150 MHz and 30 degrees elevation, the error of ``V`` inside half power
+is up to 0.03 of the peak.
 
 The phase of ``V`` belongs to the centre of the disc. If this centre lies ``(d_x, d_y)`` meters from the line through
 the antenna position (``ANTENNA_POSITION`` in a Measurement Set v4) in the pointing direction, as in an offset dish, the

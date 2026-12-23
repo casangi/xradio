@@ -236,6 +236,10 @@ def xarray_dataarray_schema(cls):
 
     * The constructor uses the annotations to identify the role of every parameter
     * The data was automatically converted into a :py:class:`numpy.ndarray`
+    * From a :py:class:`~xarray.DataArray` given as ``data`` the constructor also
+      takes the dimensions, the coordinates and the attributes. Parameters that
+      are given take precedence. xradio 1.4.0 and earlier renamed the dimensions
+      to those of the schema and did not take the coordinates
     * A coordinate that is not given is left out, and the constructor raises
       :py:class:`~xradio.schema.check.SchemaIssues` if the schema requires it.
       xradio 1.4.0 and earlier filled in 0, 1, 2, ... for a numeric coordinate
@@ -404,8 +408,9 @@ def xarray_dataset_schema(cls):
     given, and raises :py:class:`~xradio.schema.check.SchemaIssues` if the schema
     requires it. xradio 1.4.0 and earlier filled in 0, 1, 2, ... for a numeric
     coordinate. From a :py:class:`xarray.DataArray` that is given for a data
-    variable it takes the values and the attributes, not the coordinates, and
-    raises an error if a coordinate differs from that of the dataset.
+    variable it takes the values and the attributes, not the coordinates. It
+    raises an error if the coordinate of a dimension differs from that of the
+    dataset. xradio 1.4.0 and earlier ignored such a difference.
     """
 
     # Make into a dataclass (might not even be needed at some point?)

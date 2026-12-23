@@ -27,6 +27,8 @@ BDF_CASES = [
             "spw": 0,
             "full_read": True,
             "flags_absent": False,
+            "expected_full_vis_shape": (24, 78, 1, 2),
+            "expected_full_flag_shape": (24, 78, 1, 2),
         },
         id="x119c_cross_auto_1chan",
     ),
@@ -36,6 +38,8 @@ BDF_CASES = [
             "spw": 0,
             "full_read": True,
             "flags_absent": False,
+            "expected_full_vis_shape": (6, 3, 128, 2),
+            "expected_full_flag_shape": (6, 3, 128, 2),
         },
         id="x9bb85e_cross_auto_128chan",
     ),
@@ -45,6 +49,8 @@ BDF_CASES = [
             "spw": 0,
             "full_read": True,
             "flags_absent": False,
+            "expected_full_vis_shape": (22, 12, 4, 1),
+            "expected_full_flag_shape": (22, 12, 4, 1),
         },
         id="x119e_packed_wvr",
     ),
@@ -54,6 +60,8 @@ BDF_CASES = [
             "spw": 0,
             "full_read": True,
             "flags_absent": False,
+            "expected_full_vis_shape": (34, 43, 4, 1),
+            "expected_full_flag_shape": (34, 43, 4, 1),
         },
         id="x4089_packed_wvr_many_ant",
     ),
@@ -63,6 +71,8 @@ BDF_CASES = [
             "spw": 0,
             "full_read": True,
             "flags_absent": True,
+            "expected_full_vis_shape": (150, 5, 1, 2),
+            "expected_full_flag_shape": (150, 5, 1, 2),
         },
         id="x2ea_packed_autocorr_no_flags",
     ),
@@ -81,6 +91,8 @@ BDF_CASES = [
             "spw": 0,
             "full_read": True,
             "flags_absent": False,
+            "expected_full_vis_shape": (5, 12, 1, 2),
+            "expected_full_flag_shape": (5, 12, 1, 2),
         },
         id="x120f_auto_only_multispw",
     ),
@@ -99,6 +111,8 @@ BDF_CASES = [
             "spw": 0,
             "full_read": True,
             "flags_absent": False,
+            "expected_full_vis_shape": (9, 3, 1, 4),
+            "expected_full_flag_shape": (9, 3, 1, 4),
         },
         id="xdd9420_3pol",
     ),
@@ -232,6 +246,8 @@ def test_bdf_visibilities(case):
 
     if case["full_read"]:
         full = _load_vis(case, FULL_SLICE)
+        if "expected_full_vis_shape" in case:
+            assert full.shape == case["expected_full_vis_shape"]
         np.testing.assert_array_equal(visibilities, full[PARTIAL_SLICE])
 
 
@@ -247,6 +263,8 @@ def test_bdf_flags(case):
         assert not flags.any()
     if case["full_read"]:
         full = _load_flags(case, FULL_SLICE)
+        if "expected_full_flag_shape" in case:
+            assert full.shape == case["expected_full_flag_shape"]
         np.testing.assert_array_equal(flags, full[FLAG_PARTIAL_SLICE])
 
 

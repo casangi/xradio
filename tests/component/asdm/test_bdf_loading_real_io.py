@@ -29,6 +29,7 @@ BDF_CASES = [
             "flags_absent": False,
             "expected_full_vis_shape": (24, 78, 1, 2),
             "expected_full_flag_shape": (24, 78, 1, 2),
+            "covers": "regular cross+auto, 4 basebands, 1 channel",
         },
         id="x119c_cross_auto_1chan",
     ),
@@ -40,6 +41,7 @@ BDF_CASES = [
             "flags_absent": False,
             "expected_full_vis_shape": (6, 3, 128, 2),
             "expected_full_flag_shape": (6, 3, 128, 2),
+            "covers": "multi-channel cross+auto (one-SPW seek path)",
         },
         id="x9bb85e_cross_auto_128chan",
     ),
@@ -51,6 +53,7 @@ BDF_CASES = [
             "flags_absent": False,
             "expected_full_vis_shape": (22, 12, 4, 1),
             "expected_full_flag_shape": (22, 12, 4, 1),
+            "covers": "packed multi-time WVR",
         },
         id="x119e_packed_wvr",
     ),
@@ -62,6 +65,7 @@ BDF_CASES = [
             "flags_absent": False,
             "expected_full_vis_shape": (34, 43, 4, 1),
             "expected_full_flag_shape": (34, 43, 4, 1),
+            "covers": "packed multi-time WVR, many antennas",
         },
         id="x4089_packed_wvr_many_ant",
     ),
@@ -73,6 +77,7 @@ BDF_CASES = [
             "flags_absent": True,
             "expected_full_vis_shape": (150, 5, 1, 2),
             "expected_full_flag_shape": (150, 5, 1, 2),
+            "covers": "packed autocorrelation, BIN axis, flags absent",
         },
         id="x2ea_packed_autocorr_no_flags",
     ),
@@ -82,6 +87,7 @@ BDF_CASES = [
             "spw": 0,
             "full_read": False,
             "flags_absent": False,
+            "covers": "BIN axis, radiometer, 1 antenna",
         },
         id="x105b2f1_radiometer_bin_axis",
     ),
@@ -93,6 +99,7 @@ BDF_CASES = [
             "flags_absent": False,
             "expected_full_vis_shape": (5, 12, 1, 2),
             "expected_full_flag_shape": (5, 12, 1, 2),
+            "covers": "auto-only multi-SPW",
         },
         id="x120f_auto_only_multispw",
     ),
@@ -102,6 +109,7 @@ BDF_CASES = [
             "spw": 0,
             "full_read": False,
             "flags_absent": False,
+            "covers": "mixed channel lengths, auto-only",
         },
         id="xae4720_mixed_channels_auto",
     ),
@@ -113,6 +121,7 @@ BDF_CASES = [
             "flags_absent": False,
             "expected_full_vis_shape": (9, 3, 1, 4),
             "expected_full_flag_shape": (9, 3, 1, 4),
+            "covers": "3-pol auto, 4-pol cross",
         },
         id="xdd9420_3pol",
     ),
@@ -122,6 +131,7 @@ BDF_CASES = [
             "spw": 4,
             "full_read": False,
             "flags_absent": False,
+            "covers": "multi-SPW cross+auto, per-baseband flags",
         },
         id="xb08ef9_multispw_per_baseband_flags",
     ),
@@ -176,6 +186,11 @@ PARTIAL_SLICE = (slice(0, 2), slice(0, 2), slice(0, 2), slice(0, 1))
 # the first channel.
 FLAG_PARTIAL_SLICE = (slice(0, 2), slice(0, 2), slice(0, 1), slice(0, 1))
 FULL_SLICE = (slice(None), slice(None), slice(None), slice(None))
+
+
+@pytest.mark.parametrize("case", BDF_CASES)
+def test_case_documents_coverage(case):
+    assert case["covers"]
 
 
 def _bdf_path(case):

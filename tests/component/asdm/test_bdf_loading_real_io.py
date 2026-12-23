@@ -268,6 +268,18 @@ def test_bdf_flags(case):
         np.testing.assert_array_equal(flags, full[FLAG_PARTIAL_SLICE])
 
 
+@pytest.mark.xfail(
+    strict=True, reason="legacy byteOrder string is not supported by pyasdm"
+)
+def test_bdf_legacy_byte_order():
+    case = {
+        "path": "b/casatestdata/sdm/uid___X54_X1418_X1/ASDMBinary/uid___X54_X1419_X1",
+        "spw": 0,
+    }
+    _require(case)
+    _load_vis(case, TINY_SLICE)
+
+
 @pytest.mark.parametrize("path, spw", MULTI_SPW_CASES)
 def test_bdf_all_spws(path, spw):
     from xradio.measurement_set._utils._asdm._utils._bdf.robust_load_data_flags import (

@@ -426,11 +426,11 @@ def check_zpc(zpc_xds: xarray.Dataset) -> SchemaIssues:
     The same as :py:func:`~xradio.schema.check.check_dataset` with
     :py:class:`ZernikePolynomialCoefficientsXds`. Besides the structure it
     checks the data groups, the order and the range of the values, that
-    ``creator`` and ``origin`` hold JSON values, and that the response on the beam axis is the
-    one that ``normalization`` states. For this it reads the data variables. It
-    cannot find a wrong frame, a wrong basis, a multiplication from the right,
-    a factor that ``none`` does not allow, or a value in another unit than it
-    states.
+    ``creator`` and ``origin`` hold JSON values, and that the response on the
+    beam axis is the one that ``normalization`` states. For this it reads the
+    data variables. It cannot find a wrong frame, a wrong basis, a
+    multiplication from the right, a factor that ``none`` does not allow, or a
+    value in another unit than it states.
 
     :param zpc_xds: Dataset to check
     :returns: :py:class:`~xradio.schema.check.SchemaIssues` found

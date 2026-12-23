@@ -7,6 +7,7 @@ from collections.abc import Sequence
 import numpy
 import xarray
 
+from xradio._utils.dict_helpers import make_quantity
 from xradio.antenna_response_model.schema import (
     _POLARIZATION_LABELS,
     ZPC_SCHEMA_VERSION,
@@ -67,7 +68,7 @@ def read_zpc_csv(
 
     The coefficients are converted exactly to the basis ``zernike_osa`` and to the antenna
     frame (see :ref:`Conventions <antenna response model conventions>`). Their scale stays
-    as published (``normalization='none'``): change it to ``jones_beam_centre``, as described
+    as published (``normalization='none'``): change it to ``jones_beam_center``, as described
     there, before you interpolate the model. The cross hands of a table can also hold a phase
     between the receptors, which this step does not remove. A table does not record its
     polynomials, its axes and, in some cases, its aperture scale, so these are arguments.
@@ -91,9 +92,11 @@ def read_zpc_csv(
     polynomials : str
         Functions of the table, with ``x_t = rho sin(t)`` and ``y_t = rho cos(t)``.
         ``'textbook'``: ``R(rho) cos(m t)`` for ``m >= 0`` and ``R(rho) sin(|m| t)`` for
-        ``m < 0``, with the ``R`` and the index of ``zernike_osa``. ``'published'``: the
-        same, but the functions 23, 39 and 53 are sums of several of these, as in the tables
-        of plumber and SIRIUS.
+        ``m < 0``, with the ``R`` and the index of ``zernike_osa``, as in the tables of
+        AstroVIPER 0.0.42 and later. ``'published'``: the same, but the functions 23, 39 and
+        53 are sums of several of these, as in the tables of plumber, SIRIUS and AstroVIPER
+        up to 0.0.41. The files have the same names, and the check cannot find a wrong
+        choice.
     x_axis : str
         Direction of ``x_t``: ``'azimuth'`` (EVLA S band) or ``'elevation'`` (EVLA L band,
         MeerKAT L band). The other axis is ``y_t``. Both increase with their angle.
@@ -151,7 +154,7 @@ def read_zpc_csv(
     if polarization not in _POLARIZATION_LABELS:
         raise ValueError(
             f"{csv_name} has Stokes codes {codes.tolist()}; expected 5 to 8 or 9 to 12, "
-            "or the two parallel hands of one set"
+            "or one or both parallel hands of one set"
         )
     if index[0] < 0:
         raise ValueError(f"{csv_name} has negative polynomial indices")
@@ -243,11 +246,13 @@ def read_zpc_csv(
             "max_radius_1ghz": "argument of the reader",
         },
         normalization="none",
-        dish_diameter=float(dish_diameter),
-        max_radius_1ghz=float(max_radius_1ghz),
+        dish_diameter=make_quantity(float(dish_diameter), "m"),
+        max_radius_1ghz=make_quantity(float(max_radius_1ghz), "rad"),
         antenna_type=antenna_type,
         blockage_diameter=(
-            None if blockage_diameter is None else float(blockage_diameter)
+            None
+            if blockage_diameter is None
+            else make_quantity(float(blockage_diameter), "m")
         ),
     )
 

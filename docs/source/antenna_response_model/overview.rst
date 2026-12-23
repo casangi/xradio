@@ -1,9 +1,9 @@
 Overview
 ========
 
-An antenna response model (short name ``arm``) describes the complex voltage response of one type of antenna, for
-simulation and imaging. The first type of model holds the illumination of the aperture as coefficients of Zernike
-polynomials, for each frequency and each element of the Jones matrix (``zpc_xds``, see
+An antenna response model (short name ``arm``) describes the complex voltage response of one type of antenna, or of
+single antennas, for simulation and imaging. The first type of model holds the illumination of the aperture as
+coefficients of Zernike polynomials, for each frequency and each element of the Jones matrix (``zpc_xds``, see
 :py:class:`~xradio.antenna_response_model.schema.ZernikePolynomialCoefficientsXds`). The Fourier transform of the
 illumination is the voltage pattern of the antenna. Other types can follow. They share the fields of
 :py:class:`~xradio.antenna_response_model.schema.AntennaResponseModelXdsBase`.
@@ -23,7 +23,7 @@ Schema Layout
    Dimensions:   ([elevation,] frequency, polarization, coefficient)
    Coordinates:
        frequency     (frequency)     float64      Hz, observer TOPO
-       polarization  (polarization)  str          RR, RL, LR, LL or XX, XY, YX, YY, or the two
+       polarization  (polarization)  str          RR, RL, LR, LL or XX, XY, YX, YY, or one or both
                                                   parallel hands: elements of the Jones matrix
        coefficient   (coefficient)   int64        OSA/ANSI index of each term, any increasing set that includes 0
        elevation     (elevation)     float64      rad, optional
@@ -70,5 +70,12 @@ To write a store:
    arm_xdt.to_zarr("evla_L.arm.zarr", zarr_format=3)
 
 The names of the nodes are labels. The usual form is telescope, antenna type (for a telescope with several types), band,
-kind of the model and variant. To select a model, use the attributes ``telescope_name``, ``antenna_type``, ``band`` and
-``model_kind`` of the datasets.
+method and variant. To find the model of an antenna, use the attributes of the datasets:
+
+- Keep the nodes with the ``telescope_name`` of the antenna and with its type in ``antenna_type``. A node without
+  ``antenna_type`` holds for all antennas of its telescope, and a node with ``antenna_names`` for these antennas only. A
+  Measurement Set does not store the type. For ALMA it is the first two letters of ``antenna_name``, for example ``DV``.
+- Choose the ``band`` and the ``model_method``. Nodes that still agree are variants of one model, for example with all
+  terms and with few. Choose by the number of terms and by ``max_radius_1ghz``.
+- An antenna without such a node has no model in the store. ``default_node`` holds only for the antennas that its node
+  describes.

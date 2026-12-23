@@ -130,6 +130,8 @@ Units and time
   fix are ``s``, ``Hz``, ``m``, ``rad``, ``m/s`` and, for Doppler shifts, ``ratio``, plus ``K``, ``K/Jy``, ``Pa``,
   ``/m^2`` and ``dimensionless`` in the Measurement Set. Image ``u`` and ``v`` are in wavelengths (``lambda``) and
   image times in days (``d``) or seconds. Data values carry their own units, for example ``Jy`` for ``VISIBILITY``.
+- A quantity that is an attribute is a dictionary, for example
+  ``{"data": 25.0, "dims": [], "attrs": {"units": "m", "type": "quantity"}}``.
 - Times are floating point numbers since an epoch, interpreted as :py:class:`astropy.time.Time` with the ``units``,
   ``format`` and ``scale`` attributes: first as a quantity in ``units``, then in ``format``
   (see :py:class:`~xradio.schema.measures.TimeArray`). Measurement Set v4 times are in seconds, by default in format
@@ -228,7 +230,7 @@ Antenna response models
 -----------------------
 
 These rules apply to the datasets of :py:mod:`xradio.antenna_response_model.schema`. A model describes one type of
-antenna, in axes that are fixed to the antenna.
+antenna, or single antennas, in axes that are fixed to the antenna.
 
 Zernike basis
 ~~~~~~~~~~~~~
@@ -262,7 +264,7 @@ disc. ``x`` and ``y`` are positions on the aperture, measured from the centre of
 Antenna frame
 ~~~~~~~~~~~~~
 
-``antenna`` is the frame of an altitude azimuth antenna. ``x`` and ``l`` increase towards increasing azimuth, ``y`` and
+``altaz`` is the frame of an altitude azimuth antenna. ``x`` and ``l`` increase towards increasing azimuth, ``y`` and
 ``m`` towards increasing elevation, as directions on the sky at the pointing centre. ``l`` and ``m`` are direction
 cosines, those of a :py:class:`~xradio.image.schema.VoltagePatternArray` in the alt-az frame with the SIN projection.
 ``x`` and ``y`` are parallel to them, with no change of sign.
@@ -272,10 +274,10 @@ pointing model was applied. Where this direction is not known, for example in a 
 centres of the two parallel hands over the frequencies, at each elevation. It is one direction for all frequencies and
 for all planes of the Jones matrix, so a motion of the beam with the frequency and a squint between the two receptors
 stay in the model. A producer that fits a pattern with another zero point moves it to the beam centre and records the
-offset in ``origin``.
+offset in the attribute ``origin``, the provenance of the model. The coefficients no longer contain this offset.
 
-The frame is defined for altitude azimuth mounts with an elevation of up to 90 degrees. Models for other mounts need a
-further rule.
+The frame is defined for altitude azimuth mounts with an elevation of up to 90 degrees. Models for other mounts need
+another value of ``aperture_frame``.
 
 Beam of the aperture
 ~~~~~~~~~~~~~~~~~~~~
@@ -340,9 +342,10 @@ A model holds the Jones matrix of one antenna, not correlations. The plane ``pq`
 is ``J_pq(l, m)``, the complex voltage of receptor ``p`` for an incident field with the polarization of receptor ``q``.
 Away from the beam axis this is the polarization on the axis, carried along the great circle as above (Ludwig's third
 definition). The planes are the elements of ``J = [[J_pp, J_pq], [J_qp, J_qq]]`` in row order. A model with the two
-parallel hands holds the diagonal and says nothing about the cross hands. The labels ``X``, ``Y``, ``R`` and ``L`` are
-the names that the measurement sets of the telescope give to the receptors. They are not the axes ``x`` and ``y`` of the
-aperture.
+parallel hands holds the diagonal and says nothing about the cross hands. A model with one parallel hand, for example
+from a receiver with one receptor, says nothing about the other receptor either. The labels ``X``, ``Y``, ``R`` and
+``L`` are the names that the measurement sets of the telescope give to the receptors. They are not the axes ``x`` and
+``y`` of the aperture.
 
 ``J`` is given in the basis of the receptors, which is fixed to the antenna. For a source in one direction, and without
 the phase of the baseline, antennas 1 and 2 measure::
@@ -384,7 +387,7 @@ the identity after a calibration that includes the gains, the leakage and the ph
 that knows neither of them stores only the two parallel hands, from ``V_12(l, m) V_12(0)^-1``. They are correct to first
 order in the leakage if ``S`` is constant over the map.
 
-For many feeds ``J_XY`` and ``J_YX`` have opposite signs in a model with the normalization ``jones_beam_centre``. This
+For many feeds ``J_XY`` and ``J_YX`` have opposite signs in a model with the normalization ``jones_beam_center``. This
 is not a rule: the relation depends on the optics and on the phase between the receptors, and it can change with the
 frequency and the direction. In the physical optics models of ALMA the signs are opposite in Bands 4, 6, 7 and 9, and
 there is no fixed relation in Band 3. A model with ideal geometry can have cross hands of zero. The schema does not
@@ -400,14 +403,14 @@ the model on the beam axis is ``pi C_0``. The check tests this value with a tole
 only that no parallel hand is 0. It cannot find a multiplication from the wrong side, or a factor that ``none`` does
 not allow.
 
-- ``jones_beam_centre``: the model is ``J(0)^-1 J(l, m)``, multiplied **from the left**, so ``pi C_0`` is the identity.
+- ``jones_beam_center``: the model is ``J(0)^-1 J(l, m)``, multiplied **from the left**, so ``pi C_0`` is the identity.
   After a fit to ``J(l, m)``, and not to ``V_12``, a producer gets it exactly with ``C_j := (pi C_0)^-1 C_j`` for each
-  ``j``. For a model with two parallel hands this divides each hand by its own value on the axis.
-- ``first_parallel_hand``: ``pi c_0 = 1`` for the first plane (``RR`` or ``XX``). One complex factor scales all planes.
-  The ratio of the hands and the leakage on the axis stay in the model.
+  ``j``. For a model without cross hands this divides each hand by its own value on the axis.
+- ``first_parallel_hand``: ``pi c_0 = 1`` for the first plane (``RR`` or ``XX``, or the only plane). One complex factor
+  scales all planes. The ratio of the hands and the leakage on the axis stay in the model.
 - ``none``: the model is ``G J(l, m)`` with one unknown matrix ``G`` at each frequency and elevation, for example the
   gains of the receptors. ``origin`` gives the details. ``C_j := (pi C_0)^-1 C_j`` removes ``G`` and gives
-  ``jones_beam_centre``. Do this before you interpolate such a model, because ``G`` can jump. This step does not remove
+  ``jones_beam_center``. Do this before you interpolate such a model, because ``G`` can jump. This step does not remove
   other unknown factors, for example one on the right or one for each of four planes, so these are not allowed.
 
 The left is the side of the receptors. Calibrated visibilities contain this form: a calibration that includes ``J(0)``
@@ -444,4 +447,5 @@ Stores
 
 Zarr stores of processing sets end in ``.ps.zarr``, those of images in ``.img.zarr`` and those of antenna response
 models in ``.arm.zarr``. An ``.arm.zarr`` store is an ``xarray.DataTree`` with one model dataset in each node. The root
-attribute ``default_node`` names the node to use when no other is chosen.
+attribute ``default_node`` names the node to use when no other is chosen. It holds only for the antennas that this node
+describes.

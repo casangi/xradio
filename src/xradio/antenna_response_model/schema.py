@@ -2,13 +2,13 @@
 Schema of the antenna response model datasets.
 
 An antenna response model describes the complex voltage response of one type of
-antenna with the coefficients of basis functions. The first type holds the
-illumination of the aperture as coefficients of Zernike polynomials
-(``zpc_xds``). A store is an ``xarray.DataTree`` with one model dataset in each
-node (see :py:func:`check_arm`). The ``data_groups`` attribute of a dataset
-maps roles to data variables, which can appear in several versions with an
-underscore separated suffix. The ``schema_version`` attribute holds the version
-of the schema of the type, ``ZPC_SCHEMA_VERSION``.
+antenna, or of single antennas, with the coefficients of basis functions. The
+first type holds the illumination of the aperture as coefficients of Zernike
+polynomials (``zpc_xds``). A store is an ``xarray.DataTree`` with one model
+dataset in each node (see :py:func:`check_arm`). The ``data_groups`` attribute
+of a dataset maps roles to data variables, which can appear in several versions
+with an underscore separated suffix. The ``schema_version`` attribute holds the
+version of the schema of the type, ``ZPC_SCHEMA_VERSION``.
 
 The rules for the frame, the basis, the Jones matrices, the normalization, the
 elevation and the frequency are on the
@@ -51,6 +51,8 @@ from xradio.schema.info import (
 from xradio.schema.measures import (
     PolarizationArray,
     Quantity,
+    QuantityInMetersArray,
+    QuantityInRadiansArray,
     UnitsMeters,
     UnitsRadians,
 )
@@ -68,22 +70,20 @@ Coefficient = Literal["coefficient"]
 Elevation = Literal["elevation"]
 """ Pointing elevation (see :py:class:`ElevationCoordArray`). """
 
-AllowedNormalizations = Literal["jones_beam_centre", "first_parallel_hand", "none"]
+AllowedNormalizations = Literal["jones_beam_center", "first_parallel_hand", "none"]
 """ Scale of the coefficients at each frequency and elevation.
-``jones_beam_centre``: the Jones matrix on the beam axis is the identity, by
+``jones_beam_center``: the Jones matrix on the beam axis is the identity, by
 multiplication with its inverse from the left. ``first_parallel_hand``: the
 first parallel hand is 1 on the axis, with one factor for all planes. ``none``:
 one unknown matrix, multiplied from the left. See
 :ref:`Conventions <antenna response model conventions>`. """
 
-AllowedModelKinds = Literal[
-    "ray_traced", "physical_optics", "holography", "published_table"
-]
+AllowedModelMethods = Literal["ray_traced", "physical_optics", "holography"]
 """ How a model was made.
 ``ray_traced``: geometrical optics of the reflectors with a model of the feed.
 ``physical_optics``: simulation of the currents on the reflectors.
-``holography``: fit to holography data. ``published_table``: coefficients from
-a publication. """
+``holography``: fit to holography data. For coefficients from a publication
+give the method of the publication, and cite it in ``origin``. """
 
 
 # Coordinates / Axes
@@ -140,7 +140,7 @@ class OriginDict:
     their elevation, method, steps to the antenna frame and to the basis of the
     receptors, receptor angle, offsets of the beam centre and of the centre of
     the disc, rule of the valid radius, and what was not verified. No key is
-    required."""
+    required. It is not the origin of a coordinate system."""
 
 
 @dict_schema
@@ -240,14 +240,10 @@ class AntennaResponseModelXdsBase(SchemaVersionAttrs):
     coordinates and data variables."""
 
     frequency: Coordof[FrequencyCoordArray]
-    """ Frequency of each row of the model, in Hz, in the rest frame of the
-    antenna (observer 'TOPO'). The response of an antenna depends only on this
-    frequency, so the model has no other spectral frame and is the same for all
-    observations. Before you evaluate the model at a frequency in another frame
-    (for example an LSRK image channel), convert that frequency to TOPO for the
-    time, the observatory and the direction of the data: f_TOPO = f_LSRK / D,
-    with D the Doppler factor. If you use the LSRK frequency directly, the beam
-    scale is wrong by up to 1.5e-4. """
+    """ Frequencies of the model, in Hz, in the rest frame of the antenna
+    (observer 'TOPO'). Before you evaluate the model at a frequency in another
+    frame, for example of an LSRK image, convert that frequency to TOPO (see
+    :ref:`Conventions <antenna response model conventions>`). """
     telescope_name: Attr[str]
     """ Name of the telescope as its measurement sets give it, for example
     'EVLA' or 'ALMA'. """
@@ -261,8 +257,8 @@ class AntennaResponseModelXdsBase(SchemaVersionAttrs):
     type: Attr[str] = None
     """ Dataset type, fixed by each type of model. """
     domain: Attr[str] = None
-    """ Plane in which the coefficients describe the antenna, fixed by each
-    type of model. """
+    """ Where the functions of the basis are defined, for example on the
+    aperture or on the sky, fixed by each type of model. """
     basis: Attr[str] = None
     """ Functions of the expansion, fixed by each type of model. """
     origin: Attr[OriginDict] | None = None
@@ -272,17 +268,17 @@ class AntennaResponseModelXdsBase(SchemaVersionAttrs):
 @xarray_dataset_schema
 class ZernikePolynomialCoefficientsXds(AntennaResponseModelXdsBase):
     """Zernike polynomial coefficients of the complex illumination of the
-    aperture of one antenna type, for each frequency and each element of the
-    Jones matrix. The Fourier transform of the illumination is the voltage
-    pattern of the antenna (see
+    aperture of one antenna type, or of single antennas, for each frequency and
+    each element of the Jones matrix. The Fourier transform of the illumination
+    is the voltage pattern of the antenna (see
     :ref:`Conventions <antenna response model conventions>`)."""
 
     # --- Required Coordinates ---
     polarization: Coordof[PolarizationArray]
     """ Elements of the Jones matrix in row order: RR, RL, LR, LL or XX, XY,
-    YX, YY, or the two parallel hands. The plane pq is the response of receptor
-    p to polarization q, in the basis of the receptors, which is fixed to the
-    antenna. These are not correlations. """
+    YX, YY, or one or both parallel hands. The plane pq is the response of
+    receptor p to polarization q, in the basis of the receptors, which is fixed
+    to the antenna. These are not correlations. """
     coefficient: Coordof[CoefficientCoordArray]
     """ OSA/ANSI single index j of each term: 0 and the other indices of the
     fit, in increasing order. An index that is absent has the coefficient 0. """
@@ -301,10 +297,10 @@ class ZernikePolynomialCoefficientsXds(AntennaResponseModelXdsBase):
     data_groups: Attr[ZernikeDataGroupsDict]
     normalization: Attr[AllowedNormalizations]
     """ Scale of the coefficients (see :py:data:`AllowedNormalizations`). """
-    dish_diameter: Attr[float]
+    dish_diameter: Attr[QuantityInMetersArray]
     """ Nominal diameter of the main reflector, in meters. The transform to the
     beam uses ``ZERNIKE_RADIUS`` and not this value. """
-    max_radius_1ghz: Attr[float]
+    max_radius_1ghz: Attr[QuantityInRadiansArray]
     """ Radius from the beam centre, in radians at 1 GHz, out to which the
     model describes the beam. It scales as 1 / frequency. The model says
     nothing beyond it. For data with the same angular size at all frequencies
@@ -332,16 +328,21 @@ class ZernikePolynomialCoefficientsXds(AntennaResponseModelXdsBase):
     # --- Optional Attributes ---
     antenna_type: Attr[str] | None = None
     """ Type of the antennas that the model describes, for a telescope with
-    several types, for example 'DA'. """
-    blockage_diameter: Attr[float] | None = None
-    """ Diameter of the central blockage, in meters. The coefficients already
-    contain its effect: its shadow and that of the support legs are part of the
-    illumination. """
+    several types, for example 'DA' for the antennas DA41 to DA65 of ALMA.
+    Without it the model holds for all antennas of the telescope. """
+    antenna_names: Attr[list[str]] | None = None
+    """ Names of the antennas that the model describes, for a model of single
+    antennas, for example from holography. A name has no station: 'ea25' and not
+    'ea25_W08'. """
+    blockage_diameter: Attr[QuantityInMetersArray] | None = None
+    """ Diameter of the central blockage that the model assumes, in meters. The
+    coefficients already contain its effect: its shadow and that of the support
+    legs are part of the illumination. """
     band: Attr[str] | None = None
-    """ Name of the band as the telescope gives it, for example 'Ku' or
-    'band3'. """
-    model_kind: Attr[AllowedModelKinds] | None = None
-    """ How the model was made (see :py:data:`AllowedModelKinds`). """
+    """ Receiver band: the letters that the telescope uses, for example 'Ku', or
+    ``band`` and the number, for example 'band3' for Band 3 of ALMA. """
+    model_method: Attr[AllowedModelMethods] | None = None
+    """ How the model was made (see :py:data:`AllowedModelMethods`). """
 
     # --- Fixed Attributes ---
     _: KW_ONLY
@@ -350,18 +351,19 @@ class ZernikePolynomialCoefficientsXds(AntennaResponseModelXdsBase):
     )
     """ Dataset type. Should be ``"zernike_polynomial_coefficients"``. """
     domain: Attr[Literal["aperture"]] = "aperture"
-    """ Plane in which the coefficients describe the antenna. Should be
-    ``"aperture"``: the illumination of the aperture. Coefficients of a fit to
-    the beam on the sky, for example those of eidos, are not of this type. """
+    """ Where the functions of the basis are defined. Should be ``"aperture"``:
+    the coefficients describe the illumination of the aperture. Coefficients of
+    a fit to the beam on the sky, for example those of eidos, are not of this
+    type. """
     basis: Attr[Literal["zernike_osa"]] = "zernike_osa"
     """ Functions of the expansion. Should be ``"zernike_osa"``: the normalized
     Zernike polynomials of the Conventions page, with theta from +x towards
     +y. """
-    aperture_frame: Attr[Literal["antenna"]] = "antenna"
-    """ Axes of x and y. Should be ``"antenna"``: +x towards increasing
-    azimuth, +y towards increasing elevation, parallel to l and m of a voltage
-    pattern. The origin of x and y is the centre of the disc, the origin of l
-    and m the beam centre. """
+    aperture_frame: Attr[Literal["altaz"]] = "altaz"
+    """ Axes of x and y. Should be ``"altaz"``, the frame of a voltage pattern
+    image: +x towards increasing azimuth, +y towards increasing elevation,
+    parallel to l and m. The origin of x and y is the centre of the disc, the
+    origin of l and m the beam centre. """
 
 
 # Data variable and its array schema, by data group role
@@ -379,6 +381,10 @@ _POLARIZATION_LABELS = [
     list(LINEAR_CORRELATIONS),
     ["RR", "LL"],
     ["XX", "YY"],
+    ["RR"],
+    ["LL"],
+    ["XX"],
+    ["YY"],
 ]
 
 #: Schemas of the models that a node of a store can hold, by dataset type. A
@@ -415,7 +421,8 @@ def check_zpc(zpc_xds: xarray.Dataset) -> SchemaIssues:
     ``creator`` and ``origin`` hold JSON values, and that the response on the beam axis is the
     one that ``normalization`` states. For this it reads the data variables. It
     cannot find a wrong frame, a wrong basis, a multiplication from the right,
-    or a factor that ``none`` does not allow.
+    a factor that ``none`` does not allow, or a value in another unit than it
+    states.
 
     :param zpc_xds: Dataset to check
     :returns: :py:class:`~xradio.schema.check.SchemaIssues` found
@@ -552,6 +559,24 @@ def _attribute_value(zpc_xds: xarray.Dataset, name: str, types):
     return value if isinstance(value, types) and not isinstance(value, bool) else None
 
 
+def _quantity_value(zpc_xds: xarray.Dataset, name: str) -> float | None:
+    """Value of a quantity attribute, or None if it is absent or check_dataset
+    reports it.
+
+    :param zpc_xds: Dataset
+    :param name: Name of the attribute
+    :returns: Value
+    """
+
+    quantity = zpc_xds.attrs.get(name)
+    if isinstance(quantity, xarray.DataArray):
+        quantity = quantity.to_dict()
+    value = quantity.get("data") if isinstance(quantity, dict) else None
+    if isinstance(value, numpy.ndarray) and value.ndim == 0:
+        value = value.item()
+    return value if isinstance(value, float) else None
+
+
 def _versions(zpc_xds: xarray.Dataset, name: str) -> list[str]:
     """Names of the versions of a data variable that a dataset has.
 
@@ -598,7 +623,7 @@ def _check_coordinates(zpc_xds: xarray.Dataset) -> SchemaIssues:
                 "coords",
                 "polarization",
                 "Polarization labels must be the elements of one Jones matrix, or "
-                "its two parallel hands, in this order!",
+                "one or both of its parallel hands, in this order!",
                 polarization.tolist(),
                 _POLARIZATION_LABELS,
             )
@@ -765,13 +790,13 @@ def _check_attribute_values(zpc_xds: xarray.Dataset) -> SchemaIssues:
 
     issues = SchemaIssues()
     for name in ("dish_diameter", "max_radius_1ghz"):
-        value = _attribute_value(zpc_xds, name, int | float)
+        value = _quantity_value(zpc_xds, name)
         if value is not None and not 0 < value < math.inf:
             issues.add(
                 _issue("attrs", name, "Value must be finite and positive!", value)
             )
-    blockage = _attribute_value(zpc_xds, "blockage_diameter", int | float)
-    dish = _attribute_value(zpc_xds, "dish_diameter", int | float)
+    blockage = _quantity_value(zpc_xds, "blockage_diameter")
+    dish = _quantity_value(zpc_xds, "dish_diameter")
     if blockage is not None and not (
         blockage >= 0 and (dish is None or not dish > 0 or blockage < dish)
     ):
@@ -786,6 +811,16 @@ def _check_attribute_values(zpc_xds: xarray.Dataset) -> SchemaIssues:
     for name in ("telescope_name", "antenna_type", "band"):
         if _attribute_value(zpc_xds, name, str) == "":
             issues.add(_issue("attrs", name, "Value must not be empty!"))
+    antenna_names = _attribute_value(zpc_xds, "antenna_names", list)
+    if antenna_names is not None and (not antenna_names or "" in antenna_names):
+        issues.add(
+            _issue(
+                "attrs",
+                "antenna_names",
+                "Names must not be empty, with at least one!",
+                antenna_names,
+            )
+        )
     for name in ("creator", "origin"):
         issues += _check_json(_attribute_value(zpc_xds, name, dict)).at_path(
             "attrs", name
@@ -887,7 +922,7 @@ def _check_data_var_values(zpc_xds: xarray.Dataset) -> SchemaIssues:
                 )
             )
             continue
-        if normalization == "jones_beam_centre":
+        if normalization == "jones_beam_center":
             error = on_axis - parallel
             rule = "Jones matrix on the beam axis must be the identity"
         elif normalization == "first_parallel_hand":

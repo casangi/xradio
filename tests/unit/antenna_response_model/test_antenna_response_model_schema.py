@@ -9,6 +9,7 @@ import numpy as np
 import pytest
 import xarray as xr
 
+from xradio._utils.dict_helpers import make_quantity
 from xradio.antenna_response_model import (
     AntennaResponseModelXdsBase,
     ZernikePolynomialCoefficientsXds,
@@ -32,6 +33,7 @@ AXIS_RATIO = "ZERNIKE_AXIS_RATIO"
 BASE = {"coefficients": COEFFICIENTS, "zernike_radius": RADIUS}
 ELEVATIONS = [0.5, 0.9, pi / 2]
 N, M = [0, 1, 1, 2, 4], [0, -1, 1, 0, 0]
+PARALLEL_HANDS = ["RR", "LL", "XX", "YY"]
 
 
 def make_zpc_xds(**changes) -> xr.Dataset:
@@ -45,9 +47,9 @@ def make_zpc_xds(**changes) -> xr.Dataset:
         "telescope_name": "ALMA",
         "creator": {"software_name": "test", "version": "0.0.0"},
         "data_groups": {"base": dict(BASE)},
-        "normalization": "jones_beam_centre",
-        "dish_diameter": 12.0,
-        "max_radius_1ghz": 0.068,
+        "normalization": "jones_beam_center",
+        "dish_diameter": make_quantity(12.0, "m"),
+        "max_radius_1ghz": make_quantity(0.068, "rad"),
         **changes,
     }
     if COEFFICIENTS not in arguments:
@@ -71,9 +73,10 @@ def on_axis(xx, xy, yx, yy) -> np.ndarray:
         pytest.param(
             {
                 "antenna_type": "DA",
-                "blockage_diameter": 0.75,
+                "antenna_names": ["DA41", "DA65"],
+                "blockage_diameter": make_quantity(0.75, "m"),
                 "band": "band3",
-                "model_kind": "physical_optics",
+                "model_method": "physical_optics",
                 "origin": {"rows": [1, 2.0, None, {"verified": True}]},
                 "radial_order": N,
                 "azimuthal_frequency": M,
@@ -88,10 +91,11 @@ def on_axis(xx, xy, yx, yy) -> np.ndarray:
         pytest.param({"polarization": ["XX", "YY"]}, id="linear_parallel_hands"),
         pytest.param({"polarization": ["RR", "LL"]}, id="circular_parallel_hands"),
         pytest.param({"polarization": ["RR", "RL", "LR", "LL"]}, id="circular"),
+        *(pytest.param({"polarization": [hand]}, id=hand) for hand in PARALLEL_HANDS),
         pytest.param({"coefficient": [0]}, id="index_0_alone"),
         pytest.param({"coefficient": [0, 66, 230, 1000, 5000]}, id="high_indices"),
         pytest.param({"elevation": ELEVATIONS}, id="elevation_of_coefficients"),
-        pytest.param({"blockage_diameter": 0.0}, id="no_blockage"),
+        pytest.param({"blockage_diameter": make_quantity(0.0, "m")}, id="no_blockage"),
         pytest.param(
             {
                 "coefficient": [0],
@@ -152,7 +156,7 @@ def test_constructor():
     assert zpc_xds.attrs["type"] == "zernike_polynomial_coefficients"
     assert zpc_xds.attrs["domain"] == "aperture"
     assert zpc_xds.attrs["basis"] == "zernike_osa"
-    assert zpc_xds.attrs["aperture_frame"] == "antenna"
+    assert zpc_xds.attrs["aperture_frame"] == "altaz"
     assert zpc_xds.frequency.attrs["observer"] == "TOPO"
     with pytest.raises(SchemaIssues, match="'coefficient' is missing"):
         make_zpc_xds(coefficient=None, **{COEFFICIENTS: zpc_xds[COEFFICIENTS].values})
@@ -209,13 +213,24 @@ def test_missing_variable(kind, name):
         ("basis", "zernike_noll", [], "Disallowed literal value!"),
         ("aperture_frame", "sky", [], "Disallowed literal value!"),
         ("normalization", "peak", [], "Disallowed literal value!"),
-        ("model_kind", "guess", [], "Disallowed literal value!"),
-        ("dish_diameter", 0.0, [], "Value must be finite and positive!"),
-        ("max_radius_1ghz", np.nan, [], "Value must be finite and positive!"),
-        ("blockage_diameter", 12.0, [], "must be smaller than dish_diameter!"),
-        ("blockage_diameter", -0.75, [], "Value must not be negative"),
+        ("model_method", "guess", [], "Disallowed literal value!"),
+        ("dish_diameter", make_quantity(0.0, "m"), [], "finite and positive!"),
+        ("max_radius_1ghz", make_quantity(np.nan, "rad"), [], "finite and positive!"),
+        ("blockage_diameter", make_quantity(12.0, "m"), [], "smaller than dish_diam"),
+        ("blockage_diameter", make_quantity(-0.75, "m"), [], "must not be negative"),
+        ("dish_diameter", make_quantity(np.array(-1.0), "m"), [], "and positive!"),
+        ("dish_diameter", 12.0, [], "float is not an xarray.DataArray!"),
+        (
+            "max_radius_1ghz",
+            make_quantity(3.9, "deg"),
+            [("attrs", "units")],
+            "Disallowed literal value!",
+        ),
         ("telescope_name", "", [], "Value must not be empty!"),
         ("antenna_type", "", [], "Value must not be empty!"),
+        ("antenna_names", "ea25", [], "str is not a list!"),
+        ("antenna_names", [], [], "Names must not be empty, with at least one!"),
+        ("antenna_names", ["ea25", ""], [], "Names must not be empty"),
         ("band", "", [], "Value must not be empty!"),
         ("origin", {"a": [1, np.int64(2)]}, [("", "a"), ("", "1")], "Not a JSON value"),
         ("origin", {"a": (0.0, 0.1)}, [("", "a")], "Not a JSON value"),
@@ -255,6 +270,7 @@ def test_frequency_attribute_fault(name, value):
         ("polarization", ["XX", "YY", "XY", "YX"], "elements of one Jones matrix"),
         ("polarization", ["XX", "XY", "YY"], "elements of one Jones matrix"),
         ("polarization", ["RR", "XX"], "elements of one Jones matrix"),
+        ("polarization", ["XY"], "elements of one Jones matrix"),
         ("polarization", ["I", "Q", "U", "V"], "elements of one Jones matrix"),
         ("coefficient", [0, 2, 1, 4, 12], "must strictly increase!"),
         ("coefficient", [-1, 0, 1, 2, 3], "must not be negative"),
@@ -437,7 +453,7 @@ def with_axis_ratio(values):
             with_value(COEFFICIENTS, (slice(None), 1, 3, 0), -1 / pi),
             [("data_vars", COEFFICIENTS)],
             "Jones matrix on the beam axis must be the identity for normalization "
-            "'jones_beam_centre': pi times the coefficients of index 0 are off by up "
+            "'jones_beam_center': pi times the coefficients of index 0 are off by up "
             "to 2.0e+00, allowed are 1e-09!",
         ),
         (

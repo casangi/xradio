@@ -80,7 +80,7 @@ Vocabularies
 
 .. autodata:: xradio.antenna_response_model.schema.AllowedNormalizations
 
-.. autodata:: xradio.antenna_response_model.schema.AllowedModelKinds
+.. autodata:: xradio.antenna_response_model.schema.AllowedModelMethods
 
 .. _antenna response model info dictionaries:
 

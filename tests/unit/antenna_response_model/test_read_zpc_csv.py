@@ -7,6 +7,7 @@ import numpy as np
 import pytest
 import xarray as xr
 
+from xradio._utils.dict_helpers import make_quantity
 from xradio.antenna_response_model import check_zpc, read_zpc_csv
 
 COLUMNS = "#stokes,freq,ind,real,imag"
@@ -69,6 +70,7 @@ def published_sums(x, y):
         ((9, 10, 11, 12), ["XX", "XY", "YX", "YY"]),
         ((5, 8), ["RR", "LL"]),
         ((9, 12), ["XX", "YY"]),
+        ((12,), ["YY"]),
     ],
 )
 def test_coordinates(tmp_path, codes, labels):
@@ -234,12 +236,14 @@ def test_attributes(tmp_path):
         "normalization": "scale of the table",
         "max_radius_1ghz": "argument of the reader",
     }
-    optional = {"antenna_type", "blockage_diameter", "band", "model_kind"}
-    assert not optional & set(zpc_xds.attrs)
+    assert zpc_xds.attrs["dish_diameter"] == make_quantity(25.0, "m")
+    assert zpc_xds.attrs["max_radius_1ghz"] == make_quantity(0.0149, "rad")
+    optional = {"antenna_type", "antenna_names", "blockage_diameter", "band"}
+    assert not (optional | {"model_method"}) & set(zpc_xds.attrs)
 
     zpc_xds = read(tmp_path, table(), antenna_type="DV", blockage_diameter=1)
     assert zpc_xds.attrs["antenna_type"] == "DV"
-    assert zpc_xds.attrs["blockage_diameter"] == 1.0
+    assert zpc_xds.attrs["blockage_diameter"] == make_quantity(1.0, "m")
 
 
 def changed(row, column, value):

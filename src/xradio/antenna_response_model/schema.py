@@ -69,11 +69,11 @@ Elevation = Literal["elevation"]
 """ Pointing elevation (see :py:class:`ElevationCoordArray`). """
 
 AllowedNormalizations = Literal["jones_beam_centre", "first_parallel_hand", "none"]
-""" Scale of the coefficients.
+""" Scale of the coefficients at each frequency and elevation.
 ``jones_beam_centre``: the Jones matrix on the beam axis is the identity, by
 multiplication with its inverse from the left. ``first_parallel_hand``: the
 first parallel hand is 1 on the axis, with one factor for all planes. ``none``:
-one unknown factor for all planes of a frequency. See
+one unknown matrix, multiplied from the left. See
 :ref:`Conventions <antenna response model conventions>`. """
 
 AllowedModelKinds = Literal[
@@ -136,9 +136,11 @@ class CreatorDict(CreatorDictBase):
 
 @dict_schema
 class OriginDict:
-    """Provenance of the model in free form, with JSON values: source data,
-    method, step to the antenna frame, offset of the beam centre, rule of the
-    valid radius, and what was not verified. No key is required."""
+    """Provenance of the model in free form, with JSON values: source data and
+    their elevation, method, steps to the antenna frame and to the basis of the
+    receptors, receptor angle, offsets of the beam centre and of the centre of
+    the disc, rule of the valid radius, and what was not verified. No key is
+    required."""
 
 
 @dict_schema
@@ -211,7 +213,7 @@ class ZernikeRadiusArray(VersionedArrayBase):
     """Radius of the unit disc of the Zernike basis on the aperture."""
 
     data: Data[Frequency | tuple[Elevation, Frequency], float]
-    """ Distance from the axis at which rho = 1, along x, in meters. """
+    """ Distance from the centre of the disc to rho = 1, along x, in meters. """
 
     _: KW_ONLY
     type: Attr[Quantity] = "quantity"
@@ -282,8 +284,8 @@ class ZernikePolynomialCoefficientsXds(AntennaResponseModelXdsBase):
     p to polarization q, in the basis of the receptors, which is fixed to the
     antenna. These are not correlations. """
     coefficient: Coordof[CoefficientCoordArray]
-    """ OSA/ANSI single index j of each term. It holds only the indices of the
-    fit. An index that is absent has the coefficient 0. """
+    """ OSA/ANSI single index j of each term: 0 and the other indices of the
+    fit, in increasing order. An index that is absent has the coefficient 0. """
 
     # --- Required data variables ---
     ZERNIKE_POLYNOMIAL_COEFFICIENTS: Dataof[ZernikePolynomialCoefficientsArray]
@@ -305,12 +307,14 @@ class ZernikePolynomialCoefficientsXds(AntennaResponseModelXdsBase):
     max_radius_1ghz: Attr[float]
     """ Radius from the beam centre, in radians at 1 GHz, out to which the
     model describes the beam. It scales as 1 / frequency. The model says
-    nothing beyond it. The producer records in ``origin`` how it was found. """
+    nothing beyond it. For data with the same angular size at all frequencies
+    it is the smallest product of their radius and the frequency in GHz. The
+    producer records in ``origin`` how it was found. """
 
     # --- Optional Coordinates ---
     elevation: Coordof[ElevationCoordArray] | None = None
-    """ Pointing elevation of each set of coefficients. Without this dimension
-    the model does not depend on the elevation. """
+    """ Pointing elevation of each set of coefficients. A model without this
+    dimension is used at all elevations. """
     radial_order: Coord[Coefficient, numpy.int64] | None = None
     """ Radial order n of each term. Optional, together with
     ``azimuthal_frequency``. """
@@ -331,7 +335,8 @@ class ZernikePolynomialCoefficientsXds(AntennaResponseModelXdsBase):
     several types, for example 'DA'. """
     blockage_diameter: Attr[float] | None = None
     """ Diameter of the central blockage, in meters. The coefficients already
-    contain its effect. """
+    contain its effect: its shadow and that of the support legs are part of the
+    illumination. """
     band: Attr[str] | None = None
     """ Name of the band as the telescope gives it, for example 'Ku' or
     'band3'. """
@@ -346,7 +351,8 @@ class ZernikePolynomialCoefficientsXds(AntennaResponseModelXdsBase):
     """ Dataset type. Should be ``"zernike_polynomial_coefficients"``. """
     domain: Attr[Literal["aperture"]] = "aperture"
     """ Plane in which the coefficients describe the antenna. Should be
-    ``"aperture"``: the illumination of the aperture. """
+    ``"aperture"``: the illumination of the aperture. Coefficients of a fit to
+    the beam on the sky, for example those of eidos, are not of this type. """
     basis: Attr[Literal["zernike_osa"]] = "zernike_osa"
     """ Functions of the expansion. Should be ``"zernike_osa"``: the normalized
     Zernike polynomials of the Conventions page, with theta from +x towards
@@ -354,7 +360,8 @@ class ZernikePolynomialCoefficientsXds(AntennaResponseModelXdsBase):
     aperture_frame: Attr[Literal["antenna"]] = "antenna"
     """ Axes of x and y. Should be ``"antenna"``: +x towards increasing
     azimuth, +y towards increasing elevation, parallel to l and m of a voltage
-    pattern, with the beam centre as the origin of l and m. """
+    pattern. The origin of x and y is the centre of the disc, the origin of l
+    and m the beam centre. """
 
 
 # Data variable and its array schema, by data group role
@@ -408,7 +415,7 @@ def check_zpc(zpc_xds: xarray.Dataset) -> SchemaIssues:
     ``creator`` and ``origin`` hold JSON values, and that the response on the beam axis is the
     one that ``normalization`` states. For this it reads the data variables. It
     cannot find a wrong frame, a wrong basis, a multiplication from the right,
-    or different factors for the planes under ``none``.
+    or a factor that ``none`` does not allow.
 
     :param zpc_xds: Dataset to check
     :returns: :py:class:`~xradio.schema.check.SchemaIssues` found

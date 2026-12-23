@@ -67,8 +67,10 @@ def read_zpc_csv(
 
     The coefficients are converted exactly to the basis ``zernike_osa`` and to the antenna
     frame (see :ref:`Conventions <antenna response model conventions>`). Their scale stays
-    as published (``normalization='none'``). A table does not record its polynomials, its
-    axes and, in some cases, its aperture scale, so these are arguments.
+    as published (``normalization='none'``): change it to ``jones_beam_centre``, as described
+    there, before you interpolate the model. The cross hands of a table can also hold a phase
+    between the receptors, which this step does not remove. A table does not record its
+    polynomials, its axes and, in some cases, its aperture scale, so these are arguments.
 
     Parameters
     ----------

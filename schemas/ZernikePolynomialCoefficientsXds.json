@@ -156,7 +156,7 @@
       "data_docstring": "OSA/ANSI single index j = (n (n + 2) + m) / 2. The indices are not\nnegative, strictly increase and include 0. ",
       "name": "coefficient",
       "optional": false,
-      "docstring": "OSA/ANSI single index j of each term. It holds only the indices of the\nfit. An index that is absent has the coefficient 0. "
+      "docstring": "OSA/ANSI single index j of each term: 0 and the other indices of the\nfit, in increasing order. An index that is absent has the coefficient 0. "
     },
     {
       "$class": "ArraySchemaRef",
@@ -196,7 +196,7 @@
       "data_docstring": "Pointing elevation of each set of coefficients, in radians, strictly\nincreasing, 0 < elevation <= pi/2. ",
       "name": "elevation",
       "optional": true,
-      "docstring": "Pointing elevation of each set of coefficients. Without this dimension\nthe model does not depend on the elevation. "
+      "docstring": "Pointing elevation of each set of coefficients. A model without this\ndimension is used at all elevations. "
     },
     {
       "$class": "ArraySchemaRef",
@@ -321,7 +321,7 @@
         }
       ],
       "class_docstring": "Radius of the unit disc of the Zernike basis on the aperture.",
-      "data_docstring": "Distance from the axis at which rho = 1, along x, in meters. ",
+      "data_docstring": "Distance from the centre of the disc to rho = 1, along x, in meters. ",
       "name": "ZERNIKE_RADIUS",
       "optional": false,
       "docstring": "Radius of the unit disc of the polynomials on the aperture, along x, in\nmeters (multiple versions allowed). It can differ from half the dish\ndiameter. A published scale eta of the diameter gives\neta dish_diameter / 2. "
@@ -474,7 +474,7 @@
       ],
       "name": "domain",
       "default": "aperture",
-      "docstring": "Plane in which the coefficients describe the antenna. Should be\n``\"aperture\"``: the illumination of the aperture. "
+      "docstring": "Plane in which the coefficients describe the antenna. Should be\n``\"aperture\"``: the illumination of the aperture. Coefficients of a fit to\nthe beam on the sky, for example those of eidos, are not of this type. "
     },
     {
       "$class": "AttrSchemaRef",
@@ -493,7 +493,7 @@
         "$class": "DictSchema",
         "schema_name": "xradio.antenna_response_model.schema.OriginDict",
         "attributes": [],
-        "class_docstring": "Provenance of the model in free form, with JSON values: source data,\nmethod, step to the antenna frame, offset of the beam centre, rule of the\nvalid radius, and what was not verified. No key is required."
+        "class_docstring": "Provenance of the model in free form, with JSON values: source data and\ntheir elevation, method, steps to the antenna frame and to the basis of the\nreceptors, receptor angle, offsets of the beam centre and of the centre of\nthe disc, rule of the valid radius, and what was not verified. No key is\nrequired."
       },
       "optional": true,
       "name": "origin",
@@ -520,7 +520,7 @@
       "$class": "AttrSchemaRef",
       "type": "float",
       "name": "max_radius_1ghz",
-      "docstring": "Radius from the beam centre, in radians at 1 GHz, out to which the\nmodel describes the beam. It scales as 1 / frequency. The model says\nnothing beyond it. The producer records in ``origin`` how it was found. "
+      "docstring": "Radius from the beam centre, in radians at 1 GHz, out to which the\nmodel describes the beam. It scales as 1 / frequency. The model says\nnothing beyond it. For data with the same angular size at all frequencies\nit is the smallest product of their radius and the frequency in GHz. The\nproducer records in ``origin`` how it was found. "
     },
     {
       "$class": "AttrSchemaRef",
@@ -534,7 +534,7 @@
       "type": "float",
       "optional": true,
       "name": "blockage_diameter",
-      "docstring": "Diameter of the central blockage, in meters. The coefficients already\ncontain its effect. "
+      "docstring": "Diameter of the central blockage, in meters. The coefficients already\ncontain its effect: its shadow and that of the support legs are part of the\nillumination. "
     },
     {
       "$class": "AttrSchemaRef",
@@ -564,7 +564,7 @@
       ],
       "name": "aperture_frame",
       "default": "antenna",
-      "docstring": "Axes of x and y. Should be ``\"antenna\"``: +x towards increasing\nazimuth, +y towards increasing elevation, parallel to l and m of a voltage\npattern, with the beam centre as the origin of l and m. "
+      "docstring": "Axes of x and y. Should be ``\"antenna\"``: +x towards increasing\nazimuth, +y towards increasing elevation, parallel to l and m of a voltage\npattern. The origin of x and y is the centre of the disc, the origin of l\nand m the beam centre. "
     }
   ],
   "class_docstring": "Zernike polynomial coefficients of the complex illumination of the\naperture of one antenna type, for each frequency and each element of the\nJones matrix. The Fourier transform of the illumination is the voltage\npattern of the antenna (see\n:ref:`Conventions <antenna response model conventions>`)."

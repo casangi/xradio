@@ -32,12 +32,14 @@ class SchemaIssue:
     source of the issue.
     """
 
-    path: list[tuple[str, str]]
+    path: list[tuple[str, str | None]]
     """Path to offending data item, using pairs of (entity type, entity name).
-    Entity types can be ``data_var``, ``coord`` or ``attr``.
+    Entity types can be ``data_vars``, ``coords`` or ``attrs``, or ``dims`` or
+    ``dtype`` with the name ``None``. The entity type is empty for a node of a
+    data tree, a key of a dictionary and an element of a list.
 
-    Example: ``[('data_var', 'foo'), ('coord','bar'), ('attr', 'asd')]``
-    refers to ``obj.data_vars['foo'].cords['bar'].attrs['asd']``
+    Example: ``[('data_vars', 'foo'), ('coords', 'bar'), ('attrs', 'asd')]``
+    refers to ``obj.data_vars['foo'].coords['bar'].attrs['asd']``
     """
     message: str
     """
@@ -69,6 +71,8 @@ class SchemaIssue:
                 err += f" (expected: {options} found: {repr(self.found)})"
             else:
                 err += f" (expected: {options})"
+        elif self.found is not None:
+            err += f" (found: {self.found!r})"
         return err
 
 
@@ -189,12 +193,16 @@ def check_dataset(
     (:py:class:`~xradio.measurement_set.schema.VisibilityXds` and
     :py:class:`~xradio.measurement_set.schema.SpectrumXds`) this also checks
     every data group and the data variables that it names (see
-    :py:func:`~xradio.schema.info.check_data_groups`). That check is
-    registered when ``xradio.measurement_set.schema`` is imported, as it is
-    wherever its classes are used and by ``import xradio.measurement_set``,
-    and is found by the schema name, so it also runs for these schemas
-    imported from JSON. It is not part of the JSON schemas: software that
-    checks against them without xradio does not run it.
+    :py:func:`~xradio.schema.info.check_data_groups`), and for
+    :py:class:`~xradio.antenna_response_model.schema.ZernikePolynomialCoefficientsXds`
+    the values too (see
+    :py:func:`~xradio.antenna_response_model.schema.check_zpc`). These checks
+    are registered when the module of the schema is imported, as it is
+    wherever its classes are used and by ``import xradio.measurement_set`` or
+    ``import xradio.antenna_response_model``. They are found by the schema
+    name, so they also run for these schemas imported from JSON. They are not
+    part of the JSON schemas: software that checks against them without xradio
+    does not run them.
 
     :param dataset: Dataset to check
     :param schema: Dataset schema to check against (a class decorated with
@@ -474,13 +482,9 @@ def check_data_vars(
             data_vars_names = [data_var_schema.name]
 
         for data_var_name in data_vars_names:
-            # coords.get() gives a dimension without coordinate an index
-            if data_var_schema.optional and data_var_name not in data_vars:
-                continue
-
-            data_var = data_vars.get(data_var_name)
-
-            if data_var is None:
+            # Not coords.get(), which gives a dimension without coordinate an
+            # index
+            if data_var_name not in data_vars:
                 if not data_var_schema.optional:
                     if data_var_kind == "coords":
                         message = (
@@ -489,7 +493,7 @@ def check_data_vars(
                     else:
                         message = (
                             f"Required data variable '{data_var_schema.name}' is missing "
-                            f"(have {','.join(data_vars)})!"
+                            f"(have {','.join(map(str, data_vars))})!"
                         )
                     issues.add(
                         SchemaIssue(
@@ -498,6 +502,7 @@ def check_data_vars(
                         )
                     )
                 continue
+            data_var = data_vars[data_var_name]
 
             # Check array schema (of several alternatives, the one the type
             # attribute selects). Report issues under the name of the
@@ -865,9 +870,7 @@ def _check_value(val: typing.Any, schema: metamodel.ValueSchema):
 
 _DATASET_TYPES = {}
 
-# Checks that check_dataset runs after its structural checks, by the
-# schema_name of the dataset schema: functions of the dataset that return
-# SchemaIssues (xradio.measurement_set.schema registers its data group check)
+# Checks of register_dataset_check, by the schema_name of the dataset schema
 _DATASET_CHECKS = {}
 
 
@@ -944,6 +947,28 @@ def register_dataset_type(schema: metamodel.DatasetSchema):
             _DATASET_TYPES[typ] = schema
 
 
+def register_dataset_check(
+    schema: type,
+    dataset_check: typing.Callable[[xarray.Dataset], SchemaIssues],
+):
+    """
+    Registers a check that :py:func:`check_dataset` runs after its structural
+    checks, for rules that the schema cannot express
+
+    The check gets every dataset that is checked against ``schema``, also one
+    with structural issues, which it should not report again. A class derived
+    from ``schema`` does not inherit the check: register it for that class too.
+
+    :param schema: Dataset schema (a class decorated with
+       :py:func:`~xradio.schema.bases.xarray_dataset_schema`)
+    :param dataset_check: Function of the dataset that returns the
+       :py:class:`SchemaIssues` found
+    """
+
+    name = xarray_dataclass_to_dataset_schema(schema).schema_name
+    _DATASET_CHECKS[name] = dataset_check
+
+
 def check_datatree(
     datatree: xarray.DataTree,
 ):
@@ -954,7 +979,9 @@ def check_datatree(
     registed with Xradio.
     This works by looking for a ``type`` attribute in the :py:class:`~xarray.Dataset`, which
     must have a :py:class:`typing.Literal` type annotation specifying
-    the name of the dataset schema.
+    the name of the dataset schema. A schema is registered when its module is
+    imported, for example by ``import xradio.antenna_response_model``: without
+    the import its type is reported as unknown.
 
     Datasets with an extension type (see :py:func:`is_extension_type`) are
     checked if a schema has been registered for that type, and skipped
@@ -974,7 +1001,7 @@ def check_datatree(
 
         # Look up schema
         typ = node.attrs.get("type")
-        schema = _DATASET_TYPES.get(typ)
+        schema = _DATASET_TYPES.get(typ) if isinstance(typ, str) else None
         if schema is None and is_extension_type(typ):
             # Unregistered extension dataset: not ours to check
             warnings.warn(

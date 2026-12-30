@@ -760,12 +760,14 @@ def _l_m_attr_notes() -> dict[str, str]:
         Mapping from coordinate name to explanatory note.
     """
     return {
-        "l": "l is the projection plane coordinate towards the east, measured from "
-        "the reference direction: l = x*cdelt, where x is the pixel offset from the "
-        "reference pixel. For the SIN projection without projection parameters it "
+        "l": "l is the projection plane coordinate towards increasing longitude of "
+        "the frame (the east for right ascension), measured from the reference "
+        "direction: l = x*cdelt, where x is the pixel offset from the reference "
+        "pixel. For the SIN projection without projection parameters it "
         "is the direction cosine l of AIPS Memo #27, Section III.",
-        "m": "m is the projection plane coordinate towards the north, measured from "
-        "the reference direction: m = y*cdelt, where y is the pixel offset from the "
-        "reference pixel. For the SIN projection without projection parameters it "
+        "m": "m is the projection plane coordinate towards increasing latitude of "
+        "the frame (the north for declination), measured from the reference "
+        "direction: m = y*cdelt, where y is the pixel offset from the reference "
+        "pixel. For the SIN projection without projection parameters it "
         "is the direction cosine m of AIPS Memo #27, Section III.",
     }

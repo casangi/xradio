@@ -824,11 +824,11 @@
           "docstring": "Explanatory note on the definition of l. "
         }
       ],
-      "class_docstring": "The l coordinate of the image dataset.\n\nl is the projection plane coordinate (the FITS WCS intermediate world\ncoordinate) towards the east, measured from the reference direction:\nl = x*cdelt, where x is the pixel offset from the reference pixel and\ncdelt the pixel increment in radians. For the SIN projection without\nprojection parameters, the usual projection of interferometric images, l\nis the direction cosine l of AIPS Memo #27 (Section III). For other\nprojections l is neither the direction cosine nor the angular offset (for\nTAN they differ from l by 1% to 1.5% at 10 degrees from the reference\ndirection); the ``projection`` of ``coordinate_system_info`` defines it.",
-      "data_docstring": "Projection plane coordinate towards the east, in radians (the\ndimensionless direction cosine for the SIN projection). ",
+      "class_docstring": "The l coordinate of the image dataset.\n\nl is the projection plane coordinate (the FITS WCS intermediate world\ncoordinate) towards increasing longitude of the frame of the reference\ndirection, measured from the reference direction: l = x*cdelt, where x is\nthe pixel offset from the reference pixel and cdelt the pixel increment in\nradians. The longitude is the right ascension in an equatorial frame,\nwhere l increases towards the east, the galactic longitude in the galactic\nframe and the azimuth in the ``altaz`` frame. For the SIN projection without\nprojection parameters, the usual projection of interferometric images, l\nis the direction cosine l of AIPS Memo #27 (Section III). For other\nprojections l is neither the direction cosine nor the angular offset (for\nTAN they differ from l by 1% to 1.5% at 10 degrees from the reference\ndirection); the ``projection`` of ``coordinate_system_info`` defines it.",
+      "data_docstring": "Projection plane coordinate towards increasing longitude of the frame,\nin radians (the dimensionless direction cosine for the SIN projection). ",
       "name": "l",
       "optional": true,
-      "docstring": "Projection plane coordinate towards the east (sky plane images; the\ndirection cosine for the SIN projection). "
+      "docstring": "Projection plane coordinate towards increasing longitude of the frame\n(sky plane images; the direction cosine for the SIN projection). "
     },
     {
       "$class": "ArraySchemaRef",
@@ -851,11 +851,11 @@
           "docstring": "Explanatory note on the definition of m. "
         }
       ],
-      "class_docstring": "The m coordinate of the image dataset.\n\nm is the projection plane coordinate (the FITS WCS intermediate world\ncoordinate) towards the north, measured from the reference direction:\nm = y*cdelt, where y is the pixel offset from the reference pixel and\ncdelt the pixel increment in radians. For the SIN projection without\nprojection parameters, the usual projection of interferometric images, m\nis the direction cosine m of AIPS Memo #27 (Section III). For other\nprojections m is neither the direction cosine nor the angular offset; the\n``projection`` of ``coordinate_system_info`` defines it.",
-      "data_docstring": "Projection plane coordinate towards the north, in radians (the\ndimensionless direction cosine for the SIN projection). ",
+      "class_docstring": "The m coordinate of the image dataset.\n\nm is the projection plane coordinate (the FITS WCS intermediate world\ncoordinate) towards increasing latitude of the frame of the reference\ndirection, measured from the reference direction: m = y*cdelt, where y is\nthe pixel offset from the reference pixel and cdelt the pixel increment in\nradians. The latitude is the declination in an equatorial frame, where m\nincreases towards the north, the galactic latitude in the galactic frame\nand the elevation in the ``altaz`` frame. For the SIN projection without\nprojection parameters, the usual projection of interferometric images, m\nis the direction cosine m of AIPS Memo #27 (Section III). For other\nprojections m is neither the direction cosine nor the angular offset; the\n``projection`` of ``coordinate_system_info`` defines it.",
+      "data_docstring": "Projection plane coordinate towards increasing latitude of the frame,\nin radians (the dimensionless direction cosine for the SIN projection). ",
       "name": "m",
       "optional": true,
-      "docstring": "Projection plane coordinate towards the north (sky plane images; the\ndirection cosine for the SIN projection). "
+      "docstring": "Projection plane coordinate towards increasing latitude of the frame\n(sky plane images; the direction cosine for the SIN projection). "
     },
     {
       "$class": "ArraySchemaRef",
@@ -1404,8 +1404,8 @@
               "docstring": "Explanatory note on the definition of l. "
             }
           ],
-          "class_docstring": "The l coordinate of the image dataset.\n\nl is the projection plane coordinate (the FITS WCS intermediate world\ncoordinate) towards the east, measured from the reference direction:\nl = x*cdelt, where x is the pixel offset from the reference pixel and\ncdelt the pixel increment in radians. For the SIN projection without\nprojection parameters, the usual projection of interferometric images, l\nis the direction cosine l of AIPS Memo #27 (Section III). For other\nprojections l is neither the direction cosine nor the angular offset (for\nTAN they differ from l by 1% to 1.5% at 10 degrees from the reference\ndirection); the ``projection`` of ``coordinate_system_info`` defines it.",
-          "data_docstring": "Projection plane coordinate towards the east, in radians (the\ndimensionless direction cosine for the SIN projection). ",
+          "class_docstring": "The l coordinate of the image dataset.\n\nl is the projection plane coordinate (the FITS WCS intermediate world\ncoordinate) towards increasing longitude of the frame of the reference\ndirection, measured from the reference direction: l = x*cdelt, where x is\nthe pixel offset from the reference pixel and cdelt the pixel increment in\nradians. The longitude is the right ascension in an equatorial frame,\nwhere l increases towards the east, the galactic longitude in the galactic\nframe and the azimuth in the ``altaz`` frame. For the SIN projection without\nprojection parameters, the usual projection of interferometric images, l\nis the direction cosine l of AIPS Memo #27 (Section III). For other\nprojections l is neither the direction cosine nor the angular offset (for\nTAN they differ from l by 1% to 1.5% at 10 degrees from the reference\ndirection); the ``projection`` of ``coordinate_system_info`` defines it.",
+          "data_docstring": "Projection plane coordinate towards increasing longitude of the frame,\nin radians (the dimensionless direction cosine for the SIN projection). ",
           "name": "l",
           "optional": false
         },
@@ -1430,8 +1430,8 @@
               "docstring": "Explanatory note on the definition of m. "
             }
           ],
-          "class_docstring": "The m coordinate of the image dataset.\n\nm is the projection plane coordinate (the FITS WCS intermediate world\ncoordinate) towards the north, measured from the reference direction:\nm = y*cdelt, where y is the pixel offset from the reference pixel and\ncdelt the pixel increment in radians. For the SIN projection without\nprojection parameters, the usual projection of interferometric images, m\nis the direction cosine m of AIPS Memo #27 (Section III). For other\nprojections m is neither the direction cosine nor the angular offset; the\n``projection`` of ``coordinate_system_info`` defines it.",
-          "data_docstring": "Projection plane coordinate towards the north, in radians (the\ndimensionless direction cosine for the SIN projection). ",
+          "class_docstring": "The m coordinate of the image dataset.\n\nm is the projection plane coordinate (the FITS WCS intermediate world\ncoordinate) towards increasing latitude of the frame of the reference\ndirection, measured from the reference direction: m = y*cdelt, where y is\nthe pixel offset from the reference pixel and cdelt the pixel increment in\nradians. The latitude is the declination in an equatorial frame, where m\nincreases towards the north, the galactic latitude in the galactic frame\nand the elevation in the ``altaz`` frame. For the SIN projection without\nprojection parameters, the usual projection of interferometric images, m\nis the direction cosine m of AIPS Memo #27 (Section III). For other\nprojections m is neither the direction cosine nor the angular offset; the\n``projection`` of ``coordinate_system_info`` defines it.",
+          "data_docstring": "Projection plane coordinate towards increasing latitude of the frame,\nin radians (the dimensionless direction cosine for the SIN projection). ",
           "name": "m",
           "optional": false
         },
@@ -2315,8 +2315,8 @@
                   "docstring": "Explanatory note on the definition of l. "
                 }
               ],
-              "class_docstring": "The l coordinate of the image dataset.\n\nl is the projection plane coordinate (the FITS WCS intermediate world\ncoordinate) towards the east, measured from the reference direction:\nl = x*cdelt, where x is the pixel offset from the reference pixel and\ncdelt the pixel increment in radians. For the SIN projection without\nprojection parameters, the usual projection of interferometric images, l\nis the direction cosine l of AIPS Memo #27 (Section III). For other\nprojections l is neither the direction cosine nor the angular offset (for\nTAN they differ from l by 1% to 1.5% at 10 degrees from the reference\ndirection); the ``projection`` of ``coordinate_system_info`` defines it.",
-              "data_docstring": "Projection plane coordinate towards the east, in radians (the\ndimensionless direction cosine for the SIN projection). ",
+              "class_docstring": "The l coordinate of the image dataset.\n\nl is the projection plane coordinate (the FITS WCS intermediate world\ncoordinate) towards increasing longitude of the frame of the reference\ndirection, measured from the reference direction: l = x*cdelt, where x is\nthe pixel offset from the reference pixel and cdelt the pixel increment in\nradians. The longitude is the right ascension in an equatorial frame,\nwhere l increases towards the east, the galactic longitude in the galactic\nframe and the azimuth in the ``altaz`` frame. For the SIN projection without\nprojection parameters, the usual projection of interferometric images, l\nis the direction cosine l of AIPS Memo #27 (Section III). For other\nprojections l is neither the direction cosine nor the angular offset (for\nTAN they differ from l by 1% to 1.5% at 10 degrees from the reference\ndirection); the ``projection`` of ``coordinate_system_info`` defines it.",
+              "data_docstring": "Projection plane coordinate towards increasing longitude of the frame,\nin radians (the dimensionless direction cosine for the SIN projection). ",
               "name": "l",
               "optional": false
             },
@@ -2341,8 +2341,8 @@
                   "docstring": "Explanatory note on the definition of m. "
                 }
               ],
-              "class_docstring": "The m coordinate of the image dataset.\n\nm is the projection plane coordinate (the FITS WCS intermediate world\ncoordinate) towards the north, measured from the reference direction:\nm = y*cdelt, where y is the pixel offset from the reference pixel and\ncdelt the pixel increment in radians. For the SIN projection without\nprojection parameters, the usual projection of interferometric images, m\nis the direction cosine m of AIPS Memo #27 (Section III). For other\nprojections m is neither the direction cosine nor the angular offset; the\n``projection`` of ``coordinate_system_info`` defines it.",
-              "data_docstring": "Projection plane coordinate towards the north, in radians (the\ndimensionless direction cosine for the SIN projection). ",
+              "class_docstring": "The m coordinate of the image dataset.\n\nm is the projection plane coordinate (the FITS WCS intermediate world\ncoordinate) towards increasing latitude of the frame of the reference\ndirection, measured from the reference direction: m = y*cdelt, where y is\nthe pixel offset from the reference pixel and cdelt the pixel increment in\nradians. The latitude is the declination in an equatorial frame, where m\nincreases towards the north, the galactic latitude in the galactic frame\nand the elevation in the ``altaz`` frame. For the SIN projection without\nprojection parameters, the usual projection of interferometric images, m\nis the direction cosine m of AIPS Memo #27 (Section III). For other\nprojections m is neither the direction cosine nor the angular offset; the\n``projection`` of ``coordinate_system_info`` defines it.",
+              "data_docstring": "Projection plane coordinate towards increasing latitude of the frame,\nin radians (the dimensionless direction cosine for the SIN projection). ",
               "name": "m",
               "optional": false
             },
@@ -3497,8 +3497,8 @@
               "docstring": "Explanatory note on the definition of l. "
             }
           ],
-          "class_docstring": "The l coordinate of the image dataset.\n\nl is the projection plane coordinate (the FITS WCS intermediate world\ncoordinate) towards the east, measured from the reference direction:\nl = x*cdelt, where x is the pixel offset from the reference pixel and\ncdelt the pixel increment in radians. For the SIN projection without\nprojection parameters, the usual projection of interferometric images, l\nis the direction cosine l of AIPS Memo #27 (Section III). For other\nprojections l is neither the direction cosine nor the angular offset (for\nTAN they differ from l by 1% to 1.5% at 10 degrees from the reference\ndirection); the ``projection`` of ``coordinate_system_info`` defines it.",
-          "data_docstring": "Projection plane coordinate towards the east, in radians (the\ndimensionless direction cosine for the SIN projection). ",
+          "class_docstring": "The l coordinate of the image dataset.\n\nl is the projection plane coordinate (the FITS WCS intermediate world\ncoordinate) towards increasing longitude of the frame of the reference\ndirection, measured from the reference direction: l = x*cdelt, where x is\nthe pixel offset from the reference pixel and cdelt the pixel increment in\nradians. The longitude is the right ascension in an equatorial frame,\nwhere l increases towards the east, the galactic longitude in the galactic\nframe and the azimuth in the ``altaz`` frame. For the SIN projection without\nprojection parameters, the usual projection of interferometric images, l\nis the direction cosine l of AIPS Memo #27 (Section III). For other\nprojections l is neither the direction cosine nor the angular offset (for\nTAN they differ from l by 1% to 1.5% at 10 degrees from the reference\ndirection); the ``projection`` of ``coordinate_system_info`` defines it.",
+          "data_docstring": "Projection plane coordinate towards increasing longitude of the frame,\nin radians (the dimensionless direction cosine for the SIN projection). ",
           "name": "l",
           "optional": true
         },
@@ -3523,8 +3523,8 @@
               "docstring": "Explanatory note on the definition of m. "
             }
           ],
-          "class_docstring": "The m coordinate of the image dataset.\n\nm is the projection plane coordinate (the FITS WCS intermediate world\ncoordinate) towards the north, measured from the reference direction:\nm = y*cdelt, where y is the pixel offset from the reference pixel and\ncdelt the pixel increment in radians. For the SIN projection without\nprojection parameters, the usual projection of interferometric images, m\nis the direction cosine m of AIPS Memo #27 (Section III). For other\nprojections m is neither the direction cosine nor the angular offset; the\n``projection`` of ``coordinate_system_info`` defines it.",
-          "data_docstring": "Projection plane coordinate towards the north, in radians (the\ndimensionless direction cosine for the SIN projection). ",
+          "class_docstring": "The m coordinate of the image dataset.\n\nm is the projection plane coordinate (the FITS WCS intermediate world\ncoordinate) towards increasing latitude of the frame of the reference\ndirection, measured from the reference direction: m = y*cdelt, where y is\nthe pixel offset from the reference pixel and cdelt the pixel increment in\nradians. The latitude is the declination in an equatorial frame, where m\nincreases towards the north, the galactic latitude in the galactic frame\nand the elevation in the ``altaz`` frame. For the SIN projection without\nprojection parameters, the usual projection of interferometric images, m\nis the direction cosine m of AIPS Memo #27 (Section III). For other\nprojections m is neither the direction cosine nor the angular offset; the\n``projection`` of ``coordinate_system_info`` defines it.",
+          "data_docstring": "Projection plane coordinate towards increasing latitude of the frame,\nin radians (the dimensionless direction cosine for the SIN projection). ",
           "name": "m",
           "optional": true
         },
@@ -4041,8 +4041,8 @@
                   "docstring": "Explanatory note on the definition of l. "
                 }
               ],
-              "class_docstring": "The l coordinate of the image dataset.\n\nl is the projection plane coordinate (the FITS WCS intermediate world\ncoordinate) towards the east, measured from the reference direction:\nl = x*cdelt, where x is the pixel offset from the reference pixel and\ncdelt the pixel increment in radians. For the SIN projection without\nprojection parameters, the usual projection of interferometric images, l\nis the direction cosine l of AIPS Memo #27 (Section III). For other\nprojections l is neither the direction cosine nor the angular offset (for\nTAN they differ from l by 1% to 1.5% at 10 degrees from the reference\ndirection); the ``projection`` of ``coordinate_system_info`` defines it.",
-              "data_docstring": "Projection plane coordinate towards the east, in radians (the\ndimensionless direction cosine for the SIN projection). ",
+              "class_docstring": "The l coordinate of the image dataset.\n\nl is the projection plane coordinate (the FITS WCS intermediate world\ncoordinate) towards increasing longitude of the frame of the reference\ndirection, measured from the reference direction: l = x*cdelt, where x is\nthe pixel offset from the reference pixel and cdelt the pixel increment in\nradians. The longitude is the right ascension in an equatorial frame,\nwhere l increases towards the east, the galactic longitude in the galactic\nframe and the azimuth in the ``altaz`` frame. For the SIN projection without\nprojection parameters, the usual projection of interferometric images, l\nis the direction cosine l of AIPS Memo #27 (Section III). For other\nprojections l is neither the direction cosine nor the angular offset (for\nTAN they differ from l by 1% to 1.5% at 10 degrees from the reference\ndirection); the ``projection`` of ``coordinate_system_info`` defines it.",
+              "data_docstring": "Projection plane coordinate towards increasing longitude of the frame,\nin radians (the dimensionless direction cosine for the SIN projection). ",
               "name": "l",
               "optional": true
             },
@@ -4067,8 +4067,8 @@
                   "docstring": "Explanatory note on the definition of m. "
                 }
               ],
-              "class_docstring": "The m coordinate of the image dataset.\n\nm is the projection plane coordinate (the FITS WCS intermediate world\ncoordinate) towards the north, measured from the reference direction:\nm = y*cdelt, where y is the pixel offset from the reference pixel and\ncdelt the pixel increment in radians. For the SIN projection without\nprojection parameters, the usual projection of interferometric images, m\nis the direction cosine m of AIPS Memo #27 (Section III). For other\nprojections m is neither the direction cosine nor the angular offset; the\n``projection`` of ``coordinate_system_info`` defines it.",
-              "data_docstring": "Projection plane coordinate towards the north, in radians (the\ndimensionless direction cosine for the SIN projection). ",
+              "class_docstring": "The m coordinate of the image dataset.\n\nm is the projection plane coordinate (the FITS WCS intermediate world\ncoordinate) towards increasing latitude of the frame of the reference\ndirection, measured from the reference direction: m = y*cdelt, where y is\nthe pixel offset from the reference pixel and cdelt the pixel increment in\nradians. The latitude is the declination in an equatorial frame, where m\nincreases towards the north, the galactic latitude in the galactic frame\nand the elevation in the ``altaz`` frame. For the SIN projection without\nprojection parameters, the usual projection of interferometric images, m\nis the direction cosine m of AIPS Memo #27 (Section III). For other\nprojections m is neither the direction cosine nor the angular offset; the\n``projection`` of ``coordinate_system_info`` defines it.",
+              "data_docstring": "Projection plane coordinate towards increasing latitude of the frame,\nin radians (the dimensionless direction cosine for the SIN projection). ",
               "name": "m",
               "optional": true
             },
@@ -5235,8 +5235,8 @@
               "docstring": "Explanatory note on the definition of l. "
             }
           ],
-          "class_docstring": "The l coordinate of the image dataset.\n\nl is the projection plane coordinate (the FITS WCS intermediate world\ncoordinate) towards the east, measured from the reference direction:\nl = x*cdelt, where x is the pixel offset from the reference pixel and\ncdelt the pixel increment in radians. For the SIN projection without\nprojection parameters, the usual projection of interferometric images, l\nis the direction cosine l of AIPS Memo #27 (Section III). For other\nprojections l is neither the direction cosine nor the angular offset (for\nTAN they differ from l by 1% to 1.5% at 10 degrees from the reference\ndirection); the ``projection`` of ``coordinate_system_info`` defines it.",
-          "data_docstring": "Projection plane coordinate towards the east, in radians (the\ndimensionless direction cosine for the SIN projection). ",
+          "class_docstring": "The l coordinate of the image dataset.\n\nl is the projection plane coordinate (the FITS WCS intermediate world\ncoordinate) towards increasing longitude of the frame of the reference\ndirection, measured from the reference direction: l = x*cdelt, where x is\nthe pixel offset from the reference pixel and cdelt the pixel increment in\nradians. The longitude is the right ascension in an equatorial frame,\nwhere l increases towards the east, the galactic longitude in the galactic\nframe and the azimuth in the ``altaz`` frame. For the SIN projection without\nprojection parameters, the usual projection of interferometric images, l\nis the direction cosine l of AIPS Memo #27 (Section III). For other\nprojections l is neither the direction cosine nor the angular offset (for\nTAN they differ from l by 1% to 1.5% at 10 degrees from the reference\ndirection); the ``projection`` of ``coordinate_system_info`` defines it.",
+          "data_docstring": "Projection plane coordinate towards increasing longitude of the frame,\nin radians (the dimensionless direction cosine for the SIN projection). ",
           "name": "l",
           "optional": false
         },
@@ -5261,8 +5261,8 @@
               "docstring": "Explanatory note on the definition of m. "
             }
           ],
-          "class_docstring": "The m coordinate of the image dataset.\n\nm is the projection plane coordinate (the FITS WCS intermediate world\ncoordinate) towards the north, measured from the reference direction:\nm = y*cdelt, where y is the pixel offset from the reference pixel and\ncdelt the pixel increment in radians. For the SIN projection without\nprojection parameters, the usual projection of interferometric images, m\nis the direction cosine m of AIPS Memo #27 (Section III). For other\nprojections m is neither the direction cosine nor the angular offset; the\n``projection`` of ``coordinate_system_info`` defines it.",
-          "data_docstring": "Projection plane coordinate towards the north, in radians (the\ndimensionless direction cosine for the SIN projection). ",
+          "class_docstring": "The m coordinate of the image dataset.\n\nm is the projection plane coordinate (the FITS WCS intermediate world\ncoordinate) towards increasing latitude of the frame of the reference\ndirection, measured from the reference direction: m = y*cdelt, where y is\nthe pixel offset from the reference pixel and cdelt the pixel increment in\nradians. The latitude is the declination in an equatorial frame, where m\nincreases towards the north, the galactic latitude in the galactic frame\nand the elevation in the ``altaz`` frame. For the SIN projection without\nprojection parameters, the usual projection of interferometric images, m\nis the direction cosine m of AIPS Memo #27 (Section III). For other\nprojections m is neither the direction cosine nor the angular offset; the\n``projection`` of ``coordinate_system_info`` defines it.",
+          "data_docstring": "Projection plane coordinate towards increasing latitude of the frame,\nin radians (the dimensionless direction cosine for the SIN projection). ",
           "name": "m",
           "optional": false
         }
@@ -6004,8 +6004,8 @@
               "docstring": "Explanatory note on the definition of l. "
             }
           ],
-          "class_docstring": "The l coordinate of the image dataset.\n\nl is the projection plane coordinate (the FITS WCS intermediate world\ncoordinate) towards the east, measured from the reference direction:\nl = x*cdelt, where x is the pixel offset from the reference pixel and\ncdelt the pixel increment in radians. For the SIN projection without\nprojection parameters, the usual projection of interferometric images, l\nis the direction cosine l of AIPS Memo #27 (Section III). For other\nprojections l is neither the direction cosine nor the angular offset (for\nTAN they differ from l by 1% to 1.5% at 10 degrees from the reference\ndirection); the ``projection`` of ``coordinate_system_info`` defines it.",
-          "data_docstring": "Projection plane coordinate towards the east, in radians (the\ndimensionless direction cosine for the SIN projection). ",
+          "class_docstring": "The l coordinate of the image dataset.\n\nl is the projection plane coordinate (the FITS WCS intermediate world\ncoordinate) towards increasing longitude of the frame of the reference\ndirection, measured from the reference direction: l = x*cdelt, where x is\nthe pixel offset from the reference pixel and cdelt the pixel increment in\nradians. The longitude is the right ascension in an equatorial frame,\nwhere l increases towards the east, the galactic longitude in the galactic\nframe and the azimuth in the ``altaz`` frame. For the SIN projection without\nprojection parameters, the usual projection of interferometric images, l\nis the direction cosine l of AIPS Memo #27 (Section III). For other\nprojections l is neither the direction cosine nor the angular offset (for\nTAN they differ from l by 1% to 1.5% at 10 degrees from the reference\ndirection); the ``projection`` of ``coordinate_system_info`` defines it.",
+          "data_docstring": "Projection plane coordinate towards increasing longitude of the frame,\nin radians (the dimensionless direction cosine for the SIN projection). ",
           "name": "l",
           "optional": false
         },
@@ -6030,8 +6030,8 @@
               "docstring": "Explanatory note on the definition of m. "
             }
           ],
-          "class_docstring": "The m coordinate of the image dataset.\n\nm is the projection plane coordinate (the FITS WCS intermediate world\ncoordinate) towards the north, measured from the reference direction:\nm = y*cdelt, where y is the pixel offset from the reference pixel and\ncdelt the pixel increment in radians. For the SIN projection without\nprojection parameters, the usual projection of interferometric images, m\nis the direction cosine m of AIPS Memo #27 (Section III). For other\nprojections m is neither the direction cosine nor the angular offset; the\n``projection`` of ``coordinate_system_info`` defines it.",
-          "data_docstring": "Projection plane coordinate towards the north, in radians (the\ndimensionless direction cosine for the SIN projection). ",
+          "class_docstring": "The m coordinate of the image dataset.\n\nm is the projection plane coordinate (the FITS WCS intermediate world\ncoordinate) towards increasing latitude of the frame of the reference\ndirection, measured from the reference direction: m = y*cdelt, where y is\nthe pixel offset from the reference pixel and cdelt the pixel increment in\nradians. The latitude is the declination in an equatorial frame, where m\nincreases towards the north, the galactic latitude in the galactic frame\nand the elevation in the ``altaz`` frame. For the SIN projection without\nprojection parameters, the usual projection of interferometric images, m\nis the direction cosine m of AIPS Memo #27 (Section III). For other\nprojections m is neither the direction cosine nor the angular offset; the\n``projection`` of ``coordinate_system_info`` defines it.",
+          "data_docstring": "Projection plane coordinate towards increasing latitude of the frame,\nin radians (the dimensionless direction cosine for the SIN projection). ",
           "name": "m",
           "optional": false
         }
@@ -6787,8 +6787,8 @@
                   "docstring": "Explanatory note on the definition of l. "
                 }
               ],
-              "class_docstring": "The l coordinate of the image dataset.\n\nl is the projection plane coordinate (the FITS WCS intermediate world\ncoordinate) towards the east, measured from the reference direction:\nl = x*cdelt, where x is the pixel offset from the reference pixel and\ncdelt the pixel increment in radians. For the SIN projection without\nprojection parameters, the usual projection of interferometric images, l\nis the direction cosine l of AIPS Memo #27 (Section III). For other\nprojections l is neither the direction cosine nor the angular offset (for\nTAN they differ from l by 1% to 1.5% at 10 degrees from the reference\ndirection); the ``projection`` of ``coordinate_system_info`` defines it.",
-              "data_docstring": "Projection plane coordinate towards the east, in radians (the\ndimensionless direction cosine for the SIN projection). ",
+              "class_docstring": "The l coordinate of the image dataset.\n\nl is the projection plane coordinate (the FITS WCS intermediate world\ncoordinate) towards increasing longitude of the frame of the reference\ndirection, measured from the reference direction: l = x*cdelt, where x is\nthe pixel offset from the reference pixel and cdelt the pixel increment in\nradians. The longitude is the right ascension in an equatorial frame,\nwhere l increases towards the east, the galactic longitude in the galactic\nframe and the azimuth in the ``altaz`` frame. For the SIN projection without\nprojection parameters, the usual projection of interferometric images, l\nis the direction cosine l of AIPS Memo #27 (Section III). For other\nprojections l is neither the direction cosine nor the angular offset (for\nTAN they differ from l by 1% to 1.5% at 10 degrees from the reference\ndirection); the ``projection`` of ``coordinate_system_info`` defines it.",
+              "data_docstring": "Projection plane coordinate towards increasing longitude of the frame,\nin radians (the dimensionless direction cosine for the SIN projection). ",
               "name": "l",
               "optional": false
             },
@@ -6813,8 +6813,8 @@
                   "docstring": "Explanatory note on the definition of m. "
                 }
               ],
-              "class_docstring": "The m coordinate of the image dataset.\n\nm is the projection plane coordinate (the FITS WCS intermediate world\ncoordinate) towards the north, measured from the reference direction:\nm = y*cdelt, where y is the pixel offset from the reference pixel and\ncdelt the pixel increment in radians. For the SIN projection without\nprojection parameters, the usual projection of interferometric images, m\nis the direction cosine m of AIPS Memo #27 (Section III). For other\nprojections m is neither the direction cosine nor the angular offset; the\n``projection`` of ``coordinate_system_info`` defines it.",
-              "data_docstring": "Projection plane coordinate towards the north, in radians (the\ndimensionless direction cosine for the SIN projection). ",
+              "class_docstring": "The m coordinate of the image dataset.\n\nm is the projection plane coordinate (the FITS WCS intermediate world\ncoordinate) towards increasing latitude of the frame of the reference\ndirection, measured from the reference direction: m = y*cdelt, where y is\nthe pixel offset from the reference pixel and cdelt the pixel increment in\nradians. The latitude is the declination in an equatorial frame, where m\nincreases towards the north, the galactic latitude in the galactic frame\nand the elevation in the ``altaz`` frame. For the SIN projection without\nprojection parameters, the usual projection of interferometric images, m\nis the direction cosine m of AIPS Memo #27 (Section III). For other\nprojections m is neither the direction cosine nor the angular offset; the\n``projection`` of ``coordinate_system_info`` defines it.",
+              "data_docstring": "Projection plane coordinate towards increasing latitude of the frame,\nin radians (the dimensionless direction cosine for the SIN projection). ",
               "name": "m",
               "optional": false
             },
@@ -7833,8 +7833,8 @@
               "docstring": "Explanatory note on the definition of l. "
             }
           ],
-          "class_docstring": "The l coordinate of the image dataset.\n\nl is the projection plane coordinate (the FITS WCS intermediate world\ncoordinate) towards the east, measured from the reference direction:\nl = x*cdelt, where x is the pixel offset from the reference pixel and\ncdelt the pixel increment in radians. For the SIN projection without\nprojection parameters, the usual projection of interferometric images, l\nis the direction cosine l of AIPS Memo #27 (Section III). For other\nprojections l is neither the direction cosine nor the angular offset (for\nTAN they differ from l by 1% to 1.5% at 10 degrees from the reference\ndirection); the ``projection`` of ``coordinate_system_info`` defines it.",
-          "data_docstring": "Projection plane coordinate towards the east, in radians (the\ndimensionless direction cosine for the SIN projection). ",
+          "class_docstring": "The l coordinate of the image dataset.\n\nl is the projection plane coordinate (the FITS WCS intermediate world\ncoordinate) towards increasing longitude of the frame of the reference\ndirection, measured from the reference direction: l = x*cdelt, where x is\nthe pixel offset from the reference pixel and cdelt the pixel increment in\nradians. The longitude is the right ascension in an equatorial frame,\nwhere l increases towards the east, the galactic longitude in the galactic\nframe and the azimuth in the ``altaz`` frame. For the SIN projection without\nprojection parameters, the usual projection of interferometric images, l\nis the direction cosine l of AIPS Memo #27 (Section III). For other\nprojections l is neither the direction cosine nor the angular offset (for\nTAN they differ from l by 1% to 1.5% at 10 degrees from the reference\ndirection); the ``projection`` of ``coordinate_system_info`` defines it.",
+          "data_docstring": "Projection plane coordinate towards increasing longitude of the frame,\nin radians (the dimensionless direction cosine for the SIN projection). ",
           "name": "l",
           "optional": false
         },
@@ -7859,8 +7859,8 @@
               "docstring": "Explanatory note on the definition of m. "
             }
           ],
-          "class_docstring": "The m coordinate of the image dataset.\n\nm is the projection plane coordinate (the FITS WCS intermediate world\ncoordinate) towards the north, measured from the reference direction:\nm = y*cdelt, where y is the pixel offset from the reference pixel and\ncdelt the pixel increment in radians. For the SIN projection without\nprojection parameters, the usual projection of interferometric images, m\nis the direction cosine m of AIPS Memo #27 (Section III). For other\nprojections m is neither the direction cosine nor the angular offset; the\n``projection`` of ``coordinate_system_info`` defines it.",
-          "data_docstring": "Projection plane coordinate towards the north, in radians (the\ndimensionless direction cosine for the SIN projection). ",
+          "class_docstring": "The m coordinate of the image dataset.\n\nm is the projection plane coordinate (the FITS WCS intermediate world\ncoordinate) towards increasing latitude of the frame of the reference\ndirection, measured from the reference direction: m = y*cdelt, where y is\nthe pixel offset from the reference pixel and cdelt the pixel increment in\nradians. The latitude is the declination in an equatorial frame, where m\nincreases towards the north, the galactic latitude in the galactic frame\nand the elevation in the ``altaz`` frame. For the SIN projection without\nprojection parameters, the usual projection of interferometric images, m\nis the direction cosine m of AIPS Memo #27 (Section III). For other\nprojections m is neither the direction cosine nor the angular offset; the\n``projection`` of ``coordinate_system_info`` defines it.",
+          "data_docstring": "Projection plane coordinate towards increasing latitude of the frame,\nin radians (the dimensionless direction cosine for the SIN projection). ",
           "name": "m",
           "optional": false
         }
@@ -8595,8 +8595,8 @@
               "docstring": "Explanatory note on the definition of l. "
             }
           ],
-          "class_docstring": "The l coordinate of the image dataset.\n\nl is the projection plane coordinate (the FITS WCS intermediate world\ncoordinate) towards the east, measured from the reference direction:\nl = x*cdelt, where x is the pixel offset from the reference pixel and\ncdelt the pixel increment in radians. For the SIN projection without\nprojection parameters, the usual projection of interferometric images, l\nis the direction cosine l of AIPS Memo #27 (Section III). For other\nprojections l is neither the direction cosine nor the angular offset (for\nTAN they differ from l by 1% to 1.5% at 10 degrees from the reference\ndirection); the ``projection`` of ``coordinate_system_info`` defines it.",
-          "data_docstring": "Projection plane coordinate towards the east, in radians (the\ndimensionless direction cosine for the SIN projection). ",
+          "class_docstring": "The l coordinate of the image dataset.\n\nl is the projection plane coordinate (the FITS WCS intermediate world\ncoordinate) towards increasing longitude of the frame of the reference\ndirection, measured from the reference direction: l = x*cdelt, where x is\nthe pixel offset from the reference pixel and cdelt the pixel increment in\nradians. The longitude is the right ascension in an equatorial frame,\nwhere l increases towards the east, the galactic longitude in the galactic\nframe and the azimuth in the ``altaz`` frame. For the SIN projection without\nprojection parameters, the usual projection of interferometric images, l\nis the direction cosine l of AIPS Memo #27 (Section III). For other\nprojections l is neither the direction cosine nor the angular offset (for\nTAN they differ from l by 1% to 1.5% at 10 degrees from the reference\ndirection); the ``projection`` of ``coordinate_system_info`` defines it.",
+          "data_docstring": "Projection plane coordinate towards increasing longitude of the frame,\nin radians (the dimensionless direction cosine for the SIN projection). ",
           "name": "l",
           "optional": false
         },
@@ -8621,8 +8621,8 @@
               "docstring": "Explanatory note on the definition of m. "
             }
           ],
-          "class_docstring": "The m coordinate of the image dataset.\n\nm is the projection plane coordinate (the FITS WCS intermediate world\ncoordinate) towards the north, measured from the reference direction:\nm = y*cdelt, where y is the pixel offset from the reference pixel and\ncdelt the pixel increment in radians. For the SIN projection without\nprojection parameters, the usual projection of interferometric images, m\nis the direction cosine m of AIPS Memo #27 (Section III). For other\nprojections m is neither the direction cosine nor the angular offset; the\n``projection`` of ``coordinate_system_info`` defines it.",
-          "data_docstring": "Projection plane coordinate towards the north, in radians (the\ndimensionless direction cosine for the SIN projection). ",
+          "class_docstring": "The m coordinate of the image dataset.\n\nm is the projection plane coordinate (the FITS WCS intermediate world\ncoordinate) towards increasing latitude of the frame of the reference\ndirection, measured from the reference direction: m = y*cdelt, where y is\nthe pixel offset from the reference pixel and cdelt the pixel increment in\nradians. The latitude is the declination in an equatorial frame, where m\nincreases towards the north, the galactic latitude in the galactic frame\nand the elevation in the ``altaz`` frame. For the SIN projection without\nprojection parameters, the usual projection of interferometric images, m\nis the direction cosine m of AIPS Memo #27 (Section III). For other\nprojections m is neither the direction cosine nor the angular offset; the\n``projection`` of ``coordinate_system_info`` defines it.",
+          "data_docstring": "Projection plane coordinate towards increasing latitude of the frame,\nin radians (the dimensionless direction cosine for the SIN projection). ",
           "name": "m",
           "optional": false
         }
@@ -9385,8 +9385,8 @@
                   "docstring": "Explanatory note on the definition of l. "
                 }
               ],
-              "class_docstring": "The l coordinate of the image dataset.\n\nl is the projection plane coordinate (the FITS WCS intermediate world\ncoordinate) towards the east, measured from the reference direction:\nl = x*cdelt, where x is the pixel offset from the reference pixel and\ncdelt the pixel increment in radians. For the SIN projection without\nprojection parameters, the usual projection of interferometric images, l\nis the direction cosine l of AIPS Memo #27 (Section III). For other\nprojections l is neither the direction cosine nor the angular offset (for\nTAN they differ from l by 1% to 1.5% at 10 degrees from the reference\ndirection); the ``projection`` of ``coordinate_system_info`` defines it.",
-              "data_docstring": "Projection plane coordinate towards the east, in radians (the\ndimensionless direction cosine for the SIN projection). ",
+              "class_docstring": "The l coordinate of the image dataset.\n\nl is the projection plane coordinate (the FITS WCS intermediate world\ncoordinate) towards increasing longitude of the frame of the reference\ndirection, measured from the reference direction: l = x*cdelt, where x is\nthe pixel offset from the reference pixel and cdelt the pixel increment in\nradians. The longitude is the right ascension in an equatorial frame,\nwhere l increases towards the east, the galactic longitude in the galactic\nframe and the azimuth in the ``altaz`` frame. For the SIN projection without\nprojection parameters, the usual projection of interferometric images, l\nis the direction cosine l of AIPS Memo #27 (Section III). For other\nprojections l is neither the direction cosine nor the angular offset (for\nTAN they differ from l by 1% to 1.5% at 10 degrees from the reference\ndirection); the ``projection`` of ``coordinate_system_info`` defines it.",
+              "data_docstring": "Projection plane coordinate towards increasing longitude of the frame,\nin radians (the dimensionless direction cosine for the SIN projection). ",
               "name": "l",
               "optional": false
             },
@@ -9411,8 +9411,8 @@
                   "docstring": "Explanatory note on the definition of m. "
                 }
               ],
-              "class_docstring": "The m coordinate of the image dataset.\n\nm is the projection plane coordinate (the FITS WCS intermediate world\ncoordinate) towards the north, measured from the reference direction:\nm = y*cdelt, where y is the pixel offset from the reference pixel and\ncdelt the pixel increment in radians. For the SIN projection without\nprojection parameters, the usual projection of interferometric images, m\nis the direction cosine m of AIPS Memo #27 (Section III). For other\nprojections m is neither the direction cosine nor the angular offset; the\n``projection`` of ``coordinate_system_info`` defines it.",
-              "data_docstring": "Projection plane coordinate towards the north, in radians (the\ndimensionless direction cosine for the SIN projection). ",
+              "class_docstring": "The m coordinate of the image dataset.\n\nm is the projection plane coordinate (the FITS WCS intermediate world\ncoordinate) towards increasing latitude of the frame of the reference\ndirection, measured from the reference direction: m = y*cdelt, where y is\nthe pixel offset from the reference pixel and cdelt the pixel increment in\nradians. The latitude is the declination in an equatorial frame, where m\nincreases towards the north, the galactic latitude in the galactic frame\nand the elevation in the ``altaz`` frame. For the SIN projection without\nprojection parameters, the usual projection of interferometric images, m\nis the direction cosine m of AIPS Memo #27 (Section III). For other\nprojections m is neither the direction cosine nor the angular offset; the\n``projection`` of ``coordinate_system_info`` defines it.",
+              "data_docstring": "Projection plane coordinate towards increasing latitude of the frame,\nin radians (the dimensionless direction cosine for the SIN projection). ",
               "name": "m",
               "optional": false
             },
@@ -15268,8 +15268,8 @@
               "docstring": "Explanatory note on the definition of l. "
             }
           ],
-          "class_docstring": "The l coordinate of the image dataset.\n\nl is the projection plane coordinate (the FITS WCS intermediate world\ncoordinate) towards the east, measured from the reference direction:\nl = x*cdelt, where x is the pixel offset from the reference pixel and\ncdelt the pixel increment in radians. For the SIN projection without\nprojection parameters, the usual projection of interferometric images, l\nis the direction cosine l of AIPS Memo #27 (Section III). For other\nprojections l is neither the direction cosine nor the angular offset (for\nTAN they differ from l by 1% to 1.5% at 10 degrees from the reference\ndirection); the ``projection`` of ``coordinate_system_info`` defines it.",
-          "data_docstring": "Projection plane coordinate towards the east, in radians (the\ndimensionless direction cosine for the SIN projection). ",
+          "class_docstring": "The l coordinate of the image dataset.\n\nl is the projection plane coordinate (the FITS WCS intermediate world\ncoordinate) towards increasing longitude of the frame of the reference\ndirection, measured from the reference direction: l = x*cdelt, where x is\nthe pixel offset from the reference pixel and cdelt the pixel increment in\nradians. The longitude is the right ascension in an equatorial frame,\nwhere l increases towards the east, the galactic longitude in the galactic\nframe and the azimuth in the ``altaz`` frame. For the SIN projection without\nprojection parameters, the usual projection of interferometric images, l\nis the direction cosine l of AIPS Memo #27 (Section III). For other\nprojections l is neither the direction cosine nor the angular offset (for\nTAN they differ from l by 1% to 1.5% at 10 degrees from the reference\ndirection); the ``projection`` of ``coordinate_system_info`` defines it.",
+          "data_docstring": "Projection plane coordinate towards increasing longitude of the frame,\nin radians (the dimensionless direction cosine for the SIN projection). ",
           "name": "l",
           "optional": false
         },
@@ -15294,8 +15294,8 @@
               "docstring": "Explanatory note on the definition of m. "
             }
           ],
-          "class_docstring": "The m coordinate of the image dataset.\n\nm is the projection plane coordinate (the FITS WCS intermediate world\ncoordinate) towards the north, measured from the reference direction:\nm = y*cdelt, where y is the pixel offset from the reference pixel and\ncdelt the pixel increment in radians. For the SIN projection without\nprojection parameters, the usual projection of interferometric images, m\nis the direction cosine m of AIPS Memo #27 (Section III). For other\nprojections m is neither the direction cosine nor the angular offset; the\n``projection`` of ``coordinate_system_info`` defines it.",
-          "data_docstring": "Projection plane coordinate towards the north, in radians (the\ndimensionless direction cosine for the SIN projection). ",
+          "class_docstring": "The m coordinate of the image dataset.\n\nm is the projection plane coordinate (the FITS WCS intermediate world\ncoordinate) towards increasing latitude of the frame of the reference\ndirection, measured from the reference direction: m = y*cdelt, where y is\nthe pixel offset from the reference pixel and cdelt the pixel increment in\nradians. The latitude is the declination in an equatorial frame, where m\nincreases towards the north, the galactic latitude in the galactic frame\nand the elevation in the ``altaz`` frame. For the SIN projection without\nprojection parameters, the usual projection of interferometric images, m\nis the direction cosine m of AIPS Memo #27 (Section III). For other\nprojections m is neither the direction cosine nor the angular offset; the\n``projection`` of ``coordinate_system_info`` defines it.",
+          "data_docstring": "Projection plane coordinate towards increasing latitude of the frame,\nin radians (the dimensionless direction cosine for the SIN projection). ",
           "name": "m",
           "optional": false
         }
@@ -16032,8 +16032,8 @@
               "docstring": "Explanatory note on the definition of l. "
             }
           ],
-          "class_docstring": "The l coordinate of the image dataset.\n\nl is the projection plane coordinate (the FITS WCS intermediate world\ncoordinate) towards the east, measured from the reference direction:\nl = x*cdelt, where x is the pixel offset from the reference pixel and\ncdelt the pixel increment in radians. For the SIN projection without\nprojection parameters, the usual projection of interferometric images, l\nis the direction cosine l of AIPS Memo #27 (Section III). For other\nprojections l is neither the direction cosine nor the angular offset (for\nTAN they differ from l by 1% to 1.5% at 10 degrees from the reference\ndirection); the ``projection`` of ``coordinate_system_info`` defines it.",
-          "data_docstring": "Projection plane coordinate towards the east, in radians (the\ndimensionless direction cosine for the SIN projection). ",
+          "class_docstring": "The l coordinate of the image dataset.\n\nl is the projection plane coordinate (the FITS WCS intermediate world\ncoordinate) towards increasing longitude of the frame of the reference\ndirection, measured from the reference direction: l = x*cdelt, where x is\nthe pixel offset from the reference pixel and cdelt the pixel increment in\nradians. The longitude is the right ascension in an equatorial frame,\nwhere l increases towards the east, the galactic longitude in the galactic\nframe and the azimuth in the ``altaz`` frame. For the SIN projection without\nprojection parameters, the usual projection of interferometric images, l\nis the direction cosine l of AIPS Memo #27 (Section III). For other\nprojections l is neither the direction cosine nor the angular offset (for\nTAN they differ from l by 1% to 1.5% at 10 degrees from the reference\ndirection); the ``projection`` of ``coordinate_system_info`` defines it.",
+          "data_docstring": "Projection plane coordinate towards increasing longitude of the frame,\nin radians (the dimensionless direction cosine for the SIN projection). ",
           "name": "l",
           "optional": false
         },
@@ -16058,8 +16058,8 @@
               "docstring": "Explanatory note on the definition of m. "
             }
           ],
-          "class_docstring": "The m coordinate of the image dataset.\n\nm is the projection plane coordinate (the FITS WCS intermediate world\ncoordinate) towards the north, measured from the reference direction:\nm = y*cdelt, where y is the pixel offset from the reference pixel and\ncdelt the pixel increment in radians. For the SIN projection without\nprojection parameters, the usual projection of interferometric images, m\nis the direction cosine m of AIPS Memo #27 (Section III). For other\nprojections m is neither the direction cosine nor the angular offset; the\n``projection`` of ``coordinate_system_info`` defines it.",
-          "data_docstring": "Projection plane coordinate towards the north, in radians (the\ndimensionless direction cosine for the SIN projection). ",
+          "class_docstring": "The m coordinate of the image dataset.\n\nm is the projection plane coordinate (the FITS WCS intermediate world\ncoordinate) towards increasing latitude of the frame of the reference\ndirection, measured from the reference direction: m = y*cdelt, where y is\nthe pixel offset from the reference pixel and cdelt the pixel increment in\nradians. The latitude is the declination in an equatorial frame, where m\nincreases towards the north, the galactic latitude in the galactic frame\nand the elevation in the ``altaz`` frame. For the SIN projection without\nprojection parameters, the usual projection of interferometric images, m\nis the direction cosine m of AIPS Memo #27 (Section III). For other\nprojections m is neither the direction cosine nor the angular offset; the\n``projection`` of ``coordinate_system_info`` defines it.",
+          "data_docstring": "Projection plane coordinate towards increasing latitude of the frame,\nin radians (the dimensionless direction cosine for the SIN projection). ",
           "name": "m",
           "optional": false
         }
@@ -16796,8 +16796,8 @@
               "docstring": "Explanatory note on the definition of l. "
             }
           ],
-          "class_docstring": "The l coordinate of the image dataset.\n\nl is the projection plane coordinate (the FITS WCS intermediate world\ncoordinate) towards the east, measured from the reference direction:\nl = x*cdelt, where x is the pixel offset from the reference pixel and\ncdelt the pixel increment in radians. For the SIN projection without\nprojection parameters, the usual projection of interferometric images, l\nis the direction cosine l of AIPS Memo #27 (Section III). For other\nprojections l is neither the direction cosine nor the angular offset (for\nTAN they differ from l by 1% to 1.5% at 10 degrees from the reference\ndirection); the ``projection`` of ``coordinate_system_info`` defines it.",
-          "data_docstring": "Projection plane coordinate towards the east, in radians (the\ndimensionless direction cosine for the SIN projection). ",
+          "class_docstring": "The l coordinate of the image dataset.\n\nl is the projection plane coordinate (the FITS WCS intermediate world\ncoordinate) towards increasing longitude of the frame of the reference\ndirection, measured from the reference direction: l = x*cdelt, where x is\nthe pixel offset from the reference pixel and cdelt the pixel increment in\nradians. The longitude is the right ascension in an equatorial frame,\nwhere l increases towards the east, the galactic longitude in the galactic\nframe and the azimuth in the ``altaz`` frame. For the SIN projection without\nprojection parameters, the usual projection of interferometric images, l\nis the direction cosine l of AIPS Memo #27 (Section III). For other\nprojections l is neither the direction cosine nor the angular offset (for\nTAN they differ from l by 1% to 1.5% at 10 degrees from the reference\ndirection); the ``projection`` of ``coordinate_system_info`` defines it.",
+          "data_docstring": "Projection plane coordinate towards increasing longitude of the frame,\nin radians (the dimensionless direction cosine for the SIN projection). ",
           "name": "l",
           "optional": false
         },
@@ -16822,8 +16822,8 @@
               "docstring": "Explanatory note on the definition of m. "
             }
           ],
-          "class_docstring": "The m coordinate of the image dataset.\n\nm is the projection plane coordinate (the FITS WCS intermediate world\ncoordinate) towards the north, measured from the reference direction:\nm = y*cdelt, where y is the pixel offset from the reference pixel and\ncdelt the pixel increment in radians. For the SIN projection without\nprojection parameters, the usual projection of interferometric images, m\nis the direction cosine m of AIPS Memo #27 (Section III). For other\nprojections m is neither the direction cosine nor the angular offset; the\n``projection`` of ``coordinate_system_info`` defines it.",
-          "data_docstring": "Projection plane coordinate towards the north, in radians (the\ndimensionless direction cosine for the SIN projection). ",
+          "class_docstring": "The m coordinate of the image dataset.\n\nm is the projection plane coordinate (the FITS WCS intermediate world\ncoordinate) towards increasing latitude of the frame of the reference\ndirection, measured from the reference direction: m = y*cdelt, where y is\nthe pixel offset from the reference pixel and cdelt the pixel increment in\nradians. The latitude is the declination in an equatorial frame, where m\nincreases towards the north, the galactic latitude in the galactic frame\nand the elevation in the ``altaz`` frame. For the SIN projection without\nprojection parameters, the usual projection of interferometric images, m\nis the direction cosine m of AIPS Memo #27 (Section III). For other\nprojections m is neither the direction cosine nor the angular offset; the\n``projection`` of ``coordinate_system_info`` defines it.",
+          "data_docstring": "Projection plane coordinate towards increasing latitude of the frame,\nin radians (the dimensionless direction cosine for the SIN projection). ",
           "name": "m",
           "optional": false
         }

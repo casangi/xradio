@@ -114,8 +114,8 @@ Code Organization
 Each data schema supported by XRADIO is organized into its own
 sub-package, with a shared ``_utils`` directory that contains code
 common to multiple sub-packages as shown in Figure 1. The current
-architecture includes the ``measurement_set`` and ``image`` sub-packages
-(`see the list of planned XRADIO
+architecture includes the ``measurement_set``, ``image`` and
+``antenna_response_model`` sub-packages (`see the list of planned XRADIO
 schemas <overview.rst#Dataset-types>`__).
 
 The user-facing API is implemented in the ``.py`` files located at the

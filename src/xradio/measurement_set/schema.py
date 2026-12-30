@@ -11,7 +11,7 @@ from xradio.schema.bases import (
     xarray_dataarray_schema,
     xarray_dataset_schema,
 )
-from xradio.schema.check import _DATASET_CHECKS
+from xradio.schema.check import register_dataset_check
 
 # Shared schema building blocks (also used by xradio.image.schema) and the
 # bases the classes below derive from. The dimensions and measures that
@@ -24,7 +24,6 @@ from xradio.schema.coordinates import (
     ScanArrayBase,
     TimeCoordArrayBase,
 )
-from xradio.schema.dataclass import xarray_dataclass_to_dataset_schema
 from xradio.schema.dimensions import (  # noqa: F401
     ZD,
     AntennaName,
@@ -1934,16 +1933,13 @@ _DATA_GROUP_ROLE_SCHEMAS = {
 # datasets and the data variables that their roles name; the attribute schema
 # of data_groups covers only the 'base' group. Keys that DataGroupDict does not
 # define are allowed in every group, as in 'base'.
-_DATASET_CHECKS.update(
-    {
-        xarray_dataclass_to_dataset_schema(dataset_schema).schema_name: (
-            functools.partial(
-                check_data_groups,
-                schema=dataset_schema,
-                role_schemas=role_schemas,
-                report_unknown_roles=False,
-            )
-        )
-        for dataset_schema, role_schemas in _DATA_GROUP_ROLE_SCHEMAS.items()
-    }
-)
+for _dataset_schema, _role_schemas in _DATA_GROUP_ROLE_SCHEMAS.items():
+    register_dataset_check(
+        _dataset_schema,
+        functools.partial(
+            check_data_groups,
+            schema=_dataset_schema,
+            role_schemas=_role_schemas,
+            report_unknown_roles=False,
+        ),
+    )

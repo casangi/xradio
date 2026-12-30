@@ -1479,8 +1479,8 @@ def _legacy_image_xds():
             "data": 0.0,
             "dims": [],
         }
-    for name, note in _LEGACY_L_M_NOTES.items():
-        xds[name].attrs = {**xds[name].attrs, "note": note}
+    for name, notes in _LEGACY_L_M_NOTES.items():
+        xds[name].attrs = {**xds[name].attrs, "note": notes[0]}
     return xds
 
 
@@ -1548,7 +1548,20 @@ class TestLegacyUpgrade:
         assert "schema_version" not in legacy.attrs
         assert "frame" not in legacy.frequency.attrs
         assert "obsdate" in legacy.SKY.attrs
-        assert legacy.l.attrs["note"] == _LEGACY_L_M_NOTES["l"]
+        assert legacy.l.attrs["note"] == _LEGACY_L_M_NOTES["l"][0]
+
+    @pytest.mark.parametrize("version", [0, 1])
+    def test_l_m_notes(self, version):
+        """Every earlier note is replaced, another one is kept"""
+        xds = make_empty_sky_image(*_FACTORY_ARGS)
+        for name, notes in _LEGACY_L_M_NOTES.items():
+            xds[name].attrs["note"] = notes[version]
+        upgraded = upgrade_legacy_image_attrs(xds)
+        for name, note in _l_m_attr_notes().items():
+            assert upgraded[name].attrs["note"] == note
+        xds.l.attrs["note"] = "l increases with the azimuth"
+        upgraded = upgrade_legacy_image_attrs(xds)
+        assert upgraded.l.attrs["note"] == "l increases with the azimuth"
 
     def test_current_datasets_are_unchanged(self):
         xds = make_empty_lmuv_image(*_FACTORY_ARGS)

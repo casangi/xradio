@@ -45,4 +45,4 @@ jobs:
         pip install .
 
     - name: Test that schemas are importable
-      run: python -c "import xradio.measurement_set; import xradio.schema.check"
+      run: python -c "import xradio.measurement_set; import xradio.antenna_response_model; import xradio.schema.check"

@@ -9,6 +9,10 @@ SCHEMA_MAP = {
     "VisibilityXds": ("xradio.measurement_set.schema", "VisibilityXds"),
     "SpectrumXds": ("xradio.measurement_set.schema", "SpectrumXds"),
     "ImageXds": ("xradio.image.schema", "ImageXds"),
+    "ZernikePolynomialCoefficientsXds": (
+        "xradio.antenna_response_model.schema",
+        "ZernikePolynomialCoefficientsXds",
+    ),
 }
 
 # Enough arguments?
